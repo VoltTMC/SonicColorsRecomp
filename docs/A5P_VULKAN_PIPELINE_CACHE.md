@@ -14,7 +14,7 @@ Atomic replace: write `pipeline_cache.bin.tmp`, then `rename`.
 
 Save bound: skip persist if `vkGetPipelineCacheData` exceeds 32 MiB.
 
-Save timing: shutdown only (not every draw). First-run absence is normal.
+Save timing: on shutdown, and at most every 256 presents while dirty (survives `timeout` kills without blocking draws). First-run absence is normal.
 
 ## File format
 

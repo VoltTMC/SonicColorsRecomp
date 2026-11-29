@@ -8,7 +8,7 @@
 
 **Shipped:** exclusive A5p counters (key memcmp / hash-skip / last-N / cache load-save); `SCR_A5P_VULKAN_SHADER_LOOKUP_OPT` (default off) — last-key memcmp skips `HashKeyBytes` + 4-slot last-hash module/pipe fast path before `unordered_map`; `SCR_A5P_VULKAN_PIPELINE_CACHE_OPT` (default off) — persistent `VkPipelineCache` under `shadercache_vk/pipeline_cache.bin` with device UUID / Vulkan header validation + atomic save; `scr_a5p_vulkan_shader_pipeline_cache_test`; `tools/a5p_tr1_bench.sh`; docs `A5P_*`. A5o switches unchanged and independently controllable. No geom word-copy revisit; no async prewarm.
 
-**Evidence:** see `docs/A5P_VULKAN_SHADER_PIPELINE_PERFORMANCE.md` (matched TR1 arms). AMD/RADV deferred; Win Vulkan unverified unless tested.
+**Evidence (RTX 3080, ~1.5M-draw windows, A5l+A5m+A5n+A5o on):** lookup `shHashMs` 465→73 (−85%); fingerprint+cmp ≈302→74 ns/draw (−76%); `drawMs/draw` ≈3.48→2.69 µs (−23%); hashSkip≈83%. Warm disk cache: load 12.9 MiB `cacheOk=1`; early `pipeCreateMs` 13.9→1.9; ~1.5M-draw `pipeCreateMs` 571→259 (−55%). Title unique_xfb≈59; guest VI≈60. Unit A5c–A5p OK; Linux/MinGW OK; D3D11 smoke OK. Validation not claimed. AMD/RADV **deferred**. Win Vulkan **UNVERIFIED**. Both A5p switches default off.
 
 ## 2026-11-29 — A5o: Vulkan shader/pipeline + geometry copy
 

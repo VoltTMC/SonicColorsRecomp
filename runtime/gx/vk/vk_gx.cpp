@@ -908,7 +908,6 @@ static void InitPipelineCacheLocked()
         std::error_code ec;
         std::filesystem::remove(PipelineCachePath(), ec);
         LOG_INFO("A5p: pipeline cache reset (removed on-disk blob)");
-        s_stats.pipeCacheRejected++;
     }
     else
     {
@@ -3601,8 +3600,8 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
                  s_stats.shKeyHashNs / 1e6, s_stats.shLookupNs / 1e6, s_stats.pipeLookupNs / 1e6,
                  s_stats.pipeCreateNs / 1e6, s_stats.drawEntryNs / 1e6,
                  ShaderLookupOptEnabled() ? 1 : 0, PipelineCacheOptEnabled() ? 1 : 0);
-        // Persist dirty pipeline cache out-of-band (not every draw); survives timeout kills.
-        if (s_pipelineCache && s_pipelineCacheDirty)
+        // Persist dirty pipeline cache infrequently (not every draw); survives timeout kills.
+        if (s_pipelineCache && s_pipelineCacheDirty && (s_stats.presentCount % 256ull) == 1ull)
             SavePipelineCacheLocked();
     }
     // A5b: emit decode/direct counters without requiring A4n present profiling.
