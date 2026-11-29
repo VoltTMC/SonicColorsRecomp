@@ -2959,8 +2959,33 @@ static bool FlushVulkan()
         // Guest may have overwritten an EFB-copy destination with a CPU texture.
         VkGx_InvalidateEfbCopy(addr);
 
+        // A5q: match D3D GetTexture identity (isCI bit, not map index). Map index in the
+        // key forced duplicate entries and still could not detect guest RAM overwrites.
+        const bool isCI = fmt == TF_C4 || fmt == TF_C8 || fmt == TF_C14X2;
         const uint64_t key = (uint64_t)addr | ((uint64_t)fmt << 32) | ((uint64_t)w << 36) |
-                             ((uint64_t)h << 47) | ((uint64_t)(levels > 1) << 58) | ((uint64_t)m << 59);
+                             ((uint64_t)h << 47) | ((uint64_t)(levels > 1) << 58) | ((uint64_t)isCI << 59);
+
+        // Content fingerprint before decode (D3D dataHash + TLUT). Required for safe cache hits.
+        uint32_t totalBytes = 0;
+        {
+            uint32_t lw = w, lh = h;
+            for (uint32_t lv = 0; lv < levels; lv++)
+            {
+                totalBytes += GXTex_Size(fmt, lw, lh);
+                lw = std::max(1u, lw / 2);
+                lh = std::max(1u, lh / 2);
+            }
+        }
+        const uint8_t* src = PhysPtr(addr);
+        uint64_t contentHash = Hash64(src, totalBytes);
+        if (isCI)
+        {
+            const uint32_t palSize = fmt == TF_C4 ? 32u : fmt == TF_C8 ? 512u : 0x8000u;
+            const uint32_t tOff = tlutOff & (sizeof(s_tmem) - 1);
+            contentHash = Hash64(pal, std::min<uint32_t>(palSize, (uint32_t)sizeof(s_tmem) - tOff), contentHash) ^
+                          tlutFmt;
+        }
+
         batch.tex[m].w = w;
         batch.tex[m].h = h;
         batch.tex[m].levels = levels;
@@ -2968,6 +2993,7 @@ static bool FlushVulkan()
         batch.tex[m].minLod = 0.0f;
         batch.tex[m].maxLod = levels > 1 ? (float)(levels - 1) : 0.0f;
         batch.tex[m].key = key;
+        batch.tex[m].contentHash = contentHash;
         batch.tex[m].use = true;
         batch.tex[m].wrapU = (uint8_t)(mode0 & 3);
         batch.tex[m].wrapV = (uint8_t)((mode0 >> 2) & 3);
@@ -2976,17 +3002,14 @@ static bool FlushVulkan()
         texW[m] = w;
         texH[m] = h;
 
-        // A5k: UploadTex already returns the cached view when the key hits — re-decode
-        // was discarded. Skip GXTex_Decode when the opt is on and the cache has the key.
-        // Legacy path (opt off) always decodes (reference / fallback).
-        if (GfxNative_IndexedXfFlushOptEnabled() && VkGx_TexCacheHas(key))
+        // A5k+A5q: skip GXTex_Decode only when cache already holds this content hash.
+        if (GfxNative_IndexedXfFlushOptEnabled() && VkGx_TexCacheValid(key, contentHash))
         {
             texDecodeSkip++;
             continue;
         }
 
         const uint64_t tDec = freq ? Platform_PerfCounter() : 0;
-        const uint8_t* src = PhysPtr(addr);
         uint32_t lw = w, lh = h, off = 0;
         for (uint32_t lv = 0; lv < levels; lv++)
         {
@@ -4070,13 +4093,15 @@ static void DoEFBCopy()
                 {
                     auto st = VkGx_Stats();
                     LOG_INFO("vulkan gx: frames={} draws={} verts={} idx={} pipes hit/miss={}/{} "
-                             "shader hit/miss={}/{} spv ok/fail={}/{} texUp={} mipUp={} efbCopy={} "
+                             "shader hit/miss={}/{} spv ok/fail={}/{} texUp={} texCacheHit/hashMiss={}/{} "
+                             "mipUp={} efbCopy={} "
                              "(inline/sync={}/{} softFlush={} fenceWaitMs={:.1f}) xfUp={} xfDedup={} "
                              "xfBytes={} xfMemcpyMs={:.1f} descUp={} descHit/miss={}/{} "
                              "presentWaitMs={:.1f} drawFlushMs={:.1f} xfHW={} unsup={}",
                              g_framesPresented, st.draws, st.vertices, st.indices, st.pipelineHits,
                              st.pipelineMisses, st.shaderCacheHits, st.shaderCacheMisses, st.spvCompileOk,
-                             st.spvCompileFail, st.texUploads, st.texMipUploads, st.efbCopies,
+                             st.spvCompileFail, st.texUploads, st.texCacheHits, st.texCacheHashMiss,
+                             st.texMipUploads, st.efbCopies,
                              st.efbCopyInline, st.efbCopySynced, st.efbCopySoftFlushes,
                              st.efbCopyFenceWaitNs / 1e6, st.xfUploads, st.xfDedupHits, st.xfBytesUploaded,
                              st.xfMemcpyNs / 1e6, st.descUpdates, st.descCacheHits, st.descCacheMisses,

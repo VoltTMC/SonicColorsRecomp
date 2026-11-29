@@ -1,5 +1,17 @@
 # Progress log
 
+## 2026-11-29 — A5q: Vulkan rendering correctness (texture content hash)
+
+**Goal:** Stop performance work; isolate longstanding Vulkan visual corruption (texture flicker, missing objects, bad transforms). Correctness before A5r.
+
+**Base:** stacked on open PR #10 / A5p `6a03f73`; PR #9 A5o `7e257ca` open; `origin/main` `048efca` (PR #8 merged). Branch `a5q-vulkan-rendering-correctness` — do not push to A5o/A5p.
+
+**Root cause (texture flicker):** Vulkan RAM tex cache keyed by EA/fmt/size without guest content hash (D3D hashes RAM+TLUT). Key also used map index instead of `isCI`. A5k key-only skip-decode worsened stale hits.
+
+**Fix:** D3D-aligned key (`isCI`); `contentHash` on bind/entry; validated hits only; retire+sticky invalidate on hash miss; A5k uses `VkGx_TexCacheValid`. **Lifetime:** Present/drain retire deferred tex/EFB images only after `WaitAllFrameFences` (was after present fence alone). Harness `tools/a5q_vulkan_visual_regression.sh` (D3D collects CWD `shot_*.bmp`); test `scr_a5q_vulkan_render_state_test`; docs `A5Q_*`.
+
+**Evidence:** Unopt Vulkan 50 shots (world map intact; TR1 outdoor still wrong character/HUD). D3D/VK same-ordinal MAE misleading (XFB-rate desync). Temporal title band meanAbsRGB≈4–7. Unit test OK. **Sign-off incomplete** — residual TR1 defects remain. A5o/A5p opts unchanged (default off).
+
 ## 2026-11-29 — A5p: Vulkan shader lookup + pipeline cache
 
 **Goal:** After A5o sticky reuse (~83% hit, −24% drawMs), separately profile remaining warm key-hash/map costs and cold SPIR-V/module/pipeline creation; implement smallest safe opts without weakening keys or undoing A5o/PR #8/#9.

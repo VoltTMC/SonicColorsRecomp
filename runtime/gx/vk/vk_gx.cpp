@@ -234,8 +234,12 @@ struct TexCacheEntry
 {
     Img img{};
     uint64_t key = 0;
+    uint64_t hash = 0; // A5q: guest content (+ TLUT) fingerprint; 0 = unset
     uint32_t w = 0, h = 0;
 };
+
+// Deferred destroy of replaced RAM textures (may still be referenced by in-flight CBs).
+std::vector<Img> s_texRetire;
 
 std::mutex s_mu;
 bool s_active = false;
@@ -1063,12 +1067,32 @@ static void DestroyPipelineCacheLocked()
     }
 }
 
+static void RetireTexImgs()
+{
+    for (auto& im : s_texRetire)
+        DestroyImg(im);
+    s_texRetire.clear();
+}
+
+// A5q: retired VkImages may still be sampled by any in-flight frame-slot CB.
+static void WaitAllFrameFences()
+{
+    VkFence fs[kFrames];
+    uint32_t n = 0;
+    for (int i = 0; i < kFrames; i++)
+        if (s_frames[i].fence)
+            fs[n++] = s_frames[i].fence;
+    if (n)
+        pfn_vkWaitForFences(Vk_GetDevice(), n, fs, VK_TRUE, UINT64_MAX);
+}
+
 static void RetireEfbCopyEntries()
 {
     for (auto& e : s_efbCopyRetire)
         DestroyEfbCopyEntry(e);
     s_efbCopyRetire.clear();
-    // Any destroyed EFB view invalidates cached descriptor writes that referenced it.
+    RetireTexImgs();
+    // Any destroyed EFB/tex view invalidates cached descriptor writes that referenced it.
     s_descCache.clear();
     InvalidateStickyDesc();
 }
@@ -1450,6 +1474,9 @@ static bool DrainFrameSlot(FrameSlot& fr, std::string& error, bool accountEfbCop
         s_stats.efbCopyFenceWaits++;
         s_stats.efbCopyFenceWaitNs += MonoNs() - tw0;
     }
+    // A5q: other slots may still sample images queued in s_texRetire / s_efbCopyRetire.
+    if (!s_texRetire.empty() || !s_efbCopyRetire.empty())
+        WaitAllFrameFences();
     RetireEfbCopyEntries();
     // GPU idle for this slot — recycle host-visible arenas (do not wrap into live ranges).
     ResetFrameDescriptors();
@@ -1498,6 +1525,8 @@ static bool SoftSubmitContinue(FrameSlot& fr, std::string& error, bool accountEf
         s_stats.efbCopyFenceWaitNs += MonoNs() - tw0;
         s_stats.efbCopySoftFlushes++;
     }
+    if (!s_texRetire.empty() || !s_efbCopyRetire.empty())
+        WaitAllFrameFences();
     RetireEfbCopyEntries(); // also clears s_descCache
     ResetInlineCopyBudget();
     // Re-open the same slot; keep vb/ib/xf/dynUbo positions (GPU retired prior ranges).
@@ -1715,15 +1744,20 @@ static bool UploadTex(const GfxTexBind& t, VkImageView& outView, std::string& er
         outView = s_whiteTex.view;
         return true;
     }
-    // A5k: cache lookup before rgba requirement so Flush can skip GXTex_Decode on hits
-    // (legacy UploadTex already returned the cached view and discarded re-decoded pixels).
+    // A5q: content-hash validated cache (D3D GetTexture parity). Key alone is insufficient —
+    // guest RAM at the same EA/fmt/size is routinely overwritten (texture flicker).
     {
         auto it = s_texCache.find(t.key);
-        if (it != s_texCache.end() && it->second.img.view)
+        if (it != s_texCache.end() && it->second.img.view && t.contentHash != 0 &&
+            it->second.hash == t.contentHash)
         {
             outView = it->second.img.view;
+            s_stats.texCacheHits++;
             return true;
         }
+        if (it != s_texCache.end() && it->second.img.view && t.contentHash != 0 &&
+            it->second.hash != t.contentHash)
+            s_stats.texCacheHashMiss++;
     }
     if (!t.rgba || t.w == 0 || t.h == 0)
     {
@@ -1782,6 +1816,7 @@ static bool UploadTex(const GfxTexBind& t, VkImageView& outView, std::string& er
 
     TexCacheEntry e{};
     e.key = t.key;
+    e.hash = t.contentHash;
     e.w = t.w;
     e.h = t.h;
     if (!CreateImg2D(e.img, t.w, t.h, VK_FORMAT_R8G8B8A8_UNORM,
@@ -1799,6 +1834,17 @@ static bool UploadTex(const GfxTexBind& t, VkImageView& outView, std::string& er
             VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
             VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, levels);
 
+    // Retire previous image for this key (in-flight descriptors may still reference it).
+    {
+        auto it = s_texCache.find(t.key);
+        if (it != s_texCache.end() && it->second.img.img)
+        {
+            s_texRetire.push_back(it->second.img);
+            it->second.img = {};
+            InvalidateStickyDesc();
+            s_descCache.clear();
+        }
+    }
     s_texCache[t.key] = std::move(e);
     outView = s_texCache[t.key].img.view;
     s_stats.texUploads++;
@@ -3607,7 +3653,6 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
     // A5b: emit decode/direct counters without requiring A4n present profiling.
     if (GfxNative_ProfEnabled() && (s_stats.presentCount % 64ull) == 1ull)
         GfxNative_LogStats("present");
-    RetireEfbCopyEntries();
     ResetFrameDescriptors();
     s_dynUboPos = 0;
     s_xfRingPos = 0;
@@ -3619,8 +3664,9 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
     s_xfPrevBindOff = ~0ull;
     s_stagingPos = 0;
     ResetInlineCopyBudget();
-    // Draw fence: with chain, present wait already implies draw completion; wait is near-free.
-    // Use a bounded wait so a stuck fence surfaces as an error instead of a silent hang.
+    // A5q: destroy retired tex/EFB images only after every frame-slot fence that may
+    // still sample them has signaled. Retiring after WaitLastSubmit alone (present
+    // fence) raced in-flight draw CBs → flicker / missing textured geometry.
     if (!fr.recording)
     {
         const VkResult wr = pfn_vkWaitForFences(Vk_GetDevice(), 1, &fr.fence, VK_TRUE, 5ull * 1000ull * 1000ull * 1000ull);
@@ -3633,6 +3679,9 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
             return false;
         }
     }
+    if (!s_texRetire.empty() || !s_efbCopyRetire.empty())
+        WaitAllFrameFences();
+    RetireEfbCopyEntries();
     s_frameIdx = (s_frameIdx + 1) % kFrames;
     return true;
 }
@@ -4058,8 +4107,16 @@ void VkGx_InvalidateEfbCopy(uint32_t destAddr)
     s_efbCopyCache.erase(it);
 }
 
+bool VkGx_TexCacheValid(uint64_t key, uint64_t contentHash)
+{
+    if (!contentHash) return false;
+    auto it = s_texCache.find(key);
+    return it != s_texCache.end() && it->second.img.view != VK_NULL_HANDLE && it->second.hash == contentHash;
+}
+
 bool VkGx_TexCacheHas(uint64_t key)
 {
-    auto it = s_texCache.find(key);
-    return it != s_texCache.end() && it->second.img.view != VK_NULL_HANDLE;
+    // Key-only is unsafe for A5k skip-decode; treat as miss so callers re-hash via Valid.
+    (void)key;
+    return false;
 }

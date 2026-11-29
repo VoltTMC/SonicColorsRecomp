@@ -57,7 +57,8 @@ struct GfxTexBind
 {
     const uint32_t* rgba = nullptr; // nullptr → unbound / white
     uint32_t w = 1, h = 1;
-    uint64_t key = 0;               // cache key (addr|fmt|w|h|…)
+    uint64_t key = 0;               // cache key (addr|fmt|w|h|isCI) — matches D3D identity
+    uint64_t contentHash = 0;       // A5q: guest RAM (+ TLUT for CI) hash; required for cache hit
     bool use = false;
     // GX TEX_MODE0 wrap/filter (A4e). wrap: 0=clamp, 1=repeat, 2=mirror, 3=repeat.
     uint8_t wrapU = 0, wrapV = 0;
