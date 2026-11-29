@@ -964,7 +964,10 @@ static void InitPipelineCacheLocked()
             }
         }
         else
-            s_stats.pipeCacheRejected++; // first-run absence
+        {
+            // First-run absence is not a rejection of corrupt data.
+            LOG_INFO("A5p: no on-disk pipeline cache (first run or cleared)");
+        }
         s_stats.pipeCacheLoadNs += MonoNs() - t0;
     }
 
@@ -988,7 +991,7 @@ static void InitPipelineCacheLocked()
 static void SavePipelineCacheLocked()
 {
     if (!s_pipelineCache || !PipelineCacheOptEnabled()) return;
-    if (!s_pipelineCacheDirty && s_stats.pipeCacheCreateUses == 0) return;
+    if (!s_pipelineCacheDirty) return;
 
     const uint64_t t0 = MonoNs();
     size_t sz = 0;
@@ -3598,6 +3601,9 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
                  s_stats.shKeyHashNs / 1e6, s_stats.shLookupNs / 1e6, s_stats.pipeLookupNs / 1e6,
                  s_stats.pipeCreateNs / 1e6, s_stats.drawEntryNs / 1e6,
                  ShaderLookupOptEnabled() ? 1 : 0, PipelineCacheOptEnabled() ? 1 : 0);
+        // Persist dirty pipeline cache out-of-band (not every draw); survives timeout kills.
+        if (s_pipelineCache && s_pipelineCacheDirty)
+            SavePipelineCacheLocked();
     }
     // A5b: emit decode/direct counters without requiring A4n present profiling.
     if (GfxNative_ProfEnabled() && (s_stats.presentCount % 64ull) == 1ull)
