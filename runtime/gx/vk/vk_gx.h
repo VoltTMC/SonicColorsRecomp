@@ -157,6 +157,22 @@ struct VkGxStats
     uint64_t xfSlotReuse = 0;            // dedup hits (alias of content reuse)
     uint64_t xfPeakSlots = 0;            // peak (ringPos / slotBytes) in recording window
     uint64_t xfGenRecorded = 0;          // last generation stored on uploaded slot (stat snapshot)
+    // A5o: exclusive shader/pipeline + geometry-copy staging (CPU only).
+    uint64_t shKeyHashNs = 0;            // VSKey/PSKey fingerprint
+    uint64_t shLookupNs = 0;             // module cache map find (excl. compile)
+    uint64_t shCompileNs = 0;            // GLSL gen + SPIR-V + vkCreateShaderModule
+    uint64_t shStickyHit = 0;            // A5o: reused last in-CB modules
+    uint64_t shStickyMiss = 0;
+    uint64_t pipeKeyNs = 0;              // PipeKey construction
+    uint64_t pipeLookupNs = 0;           // pipeline map find
+    uint64_t pipeCreateNs = 0;           // vkCreateGraphicsPipelines
+    uint64_t pipeStickyHit = 0;          // A5o: reused last in-CB pipeline object
+    uint64_t pipeStickyMiss = 0;
+    uint64_t geomVbCopyNs = 0;           // exclusive VB memcpy
+    uint64_t geomIbCopyNs = 0;           // exclusive IB memcpy
+    uint64_t geomCopySmall = 0;          // copies with payload < 256 B (vb or ib each)
+    uint64_t geomCopyLarge = 0;          // copies with payload >= 256 B
+    uint64_t geomMaxCopy = 0;            // max single VB or IB payload this window
 };
 VkGxStats VkGx_Stats();
 void VkGx_ResetStats();
@@ -168,9 +184,17 @@ bool VkGx_DrawOptEnabled();
 // Default off. Must be set before VkGx_Init for arena size to take effect.
 bool VkGx_GeomStreamOptEnabled();
 
-// A5n: SCR_A5N_VULKAN_XF_UPLOAD_OPT=1 — dirty-range fast-reject + full exact confirm +
-// single post-copy hash. Default off. Preserves A4n 0x680 full-slot bind; never hash-only equality.
+// A5n: SCR_A5N_VULKAN_XF_UPLOAD_OPT=1 — dirty-range fast-reject + full exact confirm vs
+// CPU shadow; no hot-path hash. Default off. Preserves A4n 0x680 full-slot bind.
 bool VkGx_XfUploadOptEnabled();
+
+// A5o: SCR_A5O_VULKAN_SHADER_PIPE_OPT=1 — single key-hash, sticky in-CB module/pipeline reuse.
+// Default off.
+bool VkGx_ShaderPipeOptEnabled();
+
+// A5o: SCR_A5O_VULKAN_GEOMETRY_COPY_OPT=1 — word-oriented VB/IB ring copies for large payloads.
+// Default off.
+bool VkGx_GeomCopyOptEnabled();
 
 // Rate-limited diagnostic for ops not yet on Vulkan.
 void VkGx_NoteUnsupported(const char* op);
