@@ -2,50 +2,48 @@
 
 ## Harness
 
-`tools/a5q_vulkan_visual_regression.sh unopt|d3d11|compare|switches`
+`tools/a5q_vulkan_visual_regression.sh unopt|d3d11|compare|matrix|switches`
 
-- **unopt / vulkan:** `SCR_VK_SHOT_PREFIX=out/a5q_vk_shot` → `out/a5q_<tag>/`
-- **d3d11:** CWD `shot_%04u.bmp` (Vulkan-only prefix ignored); collect 640×480 shots newer than run mark → `out/a5q_d3d11/`
-- **compare:** match by shot **ordinal**, top-down BMP orientation; MAE is advisory when XFB rates diverge
+Default input: `tools/a5q_tr1_enter.txt` (world-map nudge toward Tropical Resort). Override with `SCR_A5Q_INPUT`.
 
-Unit test: `scr_a5q_vulkan_render_state_test` (texture identity / hash miss / sticky invalidate / XF gen model).
+Each `--shots` BMP writes a sidecar `*.bmp.json`:
 
-## Captures (2026-11-29, stacked on A5p `6a03f73`)
+| Field | Meaning |
+|---|---|
+| `renderer` | `vulkan` / `d3d11` |
+| `stage` | `MusicMod_CurrentStage` (music hint and/or disc-path `stg*`) |
+| `xfb` | `g_framesPresented` |
+| `xfb_since_stage` | XFBs since stage enter |
+| `shot_ordinal` | `xfb / shots_every` |
+| draws / tex / efb / xf | Vulkan counters (0 on D3D) |
 
-| Run | Renderer | Config | Shots | Notes |
-|---|---|---|---|---|
-| `out/a5q_unopt` | Vulkan | all A5F–A5P forced 0 | 50 @ 640×480 | timeout 150s; title~47 XFB/s; TR1~7–8; no DEVICE_LOST |
-| `out/a5q_d3d11` | D3D11 | `SCR_SHOTS_FULL=1` | 252 full-res (13 overlap ordinals with unopt) | ~60 unique XFB/s — **state diverges from VK at same ordinal** |
+**compare** pairs by same `stage` + nearest `xfb_since_stage` (not ordinal). Reports sky/geom/hud bands plus `hudTL` and `charC` regions.
 
-### Scene notes (Vulkan unopt, post content-hash)
+## Unit tests
 
-| Scene | Ordinal (approx) | Observation |
-|---|---|---|
-| World map | 60–66 | Geometry + HUD present; looks broadly intact |
-| Area map transition | 83→84 | Large temporal delta = fade/scene change, not flicker |
-| TR1 outdoor | 96–108 | **Residual defects:** character shading/texture wrong; grass/alpha noise; HUD chromatic fringing on some frames |
+| Test | Covers |
+|---|---|
+| `scr_a5q_vulkan_render_state_test` | content hash, sticky, XF gen model |
+| `scr_a5q_texture_identity_test` | isCI/dims/fmt/mips/TLUT/zero-hash |
+| `scr_a5q_texture_retirement_test` | multi-slot retire + skip unsubmitted fences |
 
-### Cross-renderer MAE (same ordinal — **not** same game state)
+## Captures (post deadlock fix)
 
-Early overlap ordinals 60–66: MAE ~70–82 (D3D still loading / different UI timing). Later 67–72: MAE >200 (fully desynced). **Do not treat as parity failure by itself.**
+| Run | Notes |
+|---|---|
+| Unopt smoke ~90s | `unique_xfb` healthy through outdoor; sidecars present; often `stg410` (Planet Wisp) due to world-map cursor vs D3D timing |
+| Earlier unopt | World map OK; outdoor character reddish/flat vs expected lit blue/teal materials |
 
-### Temporal Vulkan (title/world-map band)
+## Residual defects (blocks sign-off)
 
-Consecutive meanAbsRGB ≈ 4–7 on slow-changing frames — no hard alternation signature in that band after content-hash.
+1. **Character shading/textures** on outdoor stages — flat reddish/brown body vs D3D reference (lighting and/or texture bind; not fixed by content-hash alone).
+2. **HUD** — intermittent chromatic fringing / double-image on some outdoor frames (EFB/blend suspect).
+3. **Stage alignment** — menu timing can select Planet Wisp (`stg410`) instead of TR1 (`stg110`); use marker compare, not ordinal MAE.
 
 ## Feature isolation matrix
 
-| Feature | Unopt | Enabled | Correctness result |
-|---|---|---|---|
-| A5F–A5P | forced 0 | pending | Unopt baseline already has residual TR1 defects |
-| A4L sync EFB | 0 (inline) | pending | not yet isolated |
-| Texture content-hash | **always on (A5q)** | n/a | required; see texture doc |
-| Tex retire after all frame fences | **always on (A5q)** | n/a | lifetime race fix |
-
-## Counters (unopt, post-fix, frames≈2701)
-
-`texUp=501 texCacheHit/hashMiss=696231/146` — content-hash reuploads fire when guest RAM changes; validated reuse dominates after warm-up. No DEVICE_LOST in the bounded run.
+See `tools/a5q_vulkan_visual_regression.sh matrix`. Not yet executed end-to-end after outdoor RCA.
 
 ## Sign-off
 
-**Not complete.** Texture content-hash + retire-ordering fixes are in; TR1 outdoor still fails visual acceptance vs D3D11. Need scene-marker-aligned captures and further XF/EFB/TEV isolation before claiming A5q done.
+**Not complete.** Texture identity + lifetime + fence-wait deadlock fixes are in; outdoor character/HUD parity vs D3D11 remains open.

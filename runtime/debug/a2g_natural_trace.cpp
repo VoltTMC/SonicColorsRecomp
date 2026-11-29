@@ -249,13 +249,17 @@ void A2gNat_OnStageHint(const char* stage, const char* via)
 
 void A2gNat_OnDiscPathHint(const char* path)
 {
-    if (!EnvOn() || !path || !path[0]) return;
-    // Log once per distinctive stage asset path substring.
+    if (!path || !path[0]) return;
+    // A5q: always feed stage id into MusicMod_CurrentStage for shot sidecars, even when
+    // natural-trace dump is off. Music script hints alone can lag or mis-fire on world map.
     const char* keys[] = { "stg110", "stg120", "stg210", "stg310", "stg410", "stg510",
                            "stg610", "stg710", nullptr };
     for (int i = 0; keys[i]; i++)
     {
         if (!std::strstr(path, keys[i])) continue;
+        extern void MusicMod_OnStageName(const char*, const char*);
+        MusicMod_OnStageName(keys[i], "disc-path");
+        if (!EnvOn()) return;
         static uint32_t seenBits = 0;
         if (seenBits & (1u << i)) return;
         seenBits |= (1u << i);

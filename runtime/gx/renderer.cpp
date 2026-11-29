@@ -39,11 +39,13 @@
 #include "../debug/a3a_draw_attr.h"
 #include "../debug/a3b_camera_interp.h"
 #include "../debug/a3u_player_composite.h"
+#include "../audio/music_mod.h"
 
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <d3dcompiler.h>
+#include <fstream>
 #include <format>
 #include <unordered_map>
 #include <vector>
@@ -3958,6 +3960,58 @@ uint64_t Render_UniqueMidPresentTotal()
 }
 int g_screenshotEvery = 0;   // frames between automatic screenshots (0 = off)
 uint32_t g_screenshotStart = 0;
+
+// A5q: scene-marker sidecar next to each --shots BMP (stage-aligned compare, not ordinal MAE).
+static char s_shotStage[32]{};
+static uint32_t s_shotStageEnterXfb = 0;
+static void NoteStageForShots()
+{
+    const char* st = MusicMod_CurrentStage();
+    if (!st || !st[0]) return;
+    if (std::strncmp(s_shotStage, st, sizeof(s_shotStage)) == 0) return;
+    std::snprintf(s_shotStage, sizeof(s_shotStage), "%s", st);
+    s_shotStageEnterXfb = g_framesPresented;
+}
+static void WriteShotSidecar(const char* bmpPath, const char* renderer)
+{
+    if (!bmpPath || !bmpPath[0]) return;
+    NoteStageForShots();
+    std::string metaPath = std::string(bmpPath) + ".json";
+    std::ofstream out(metaPath, std::ios::trunc);
+    if (!out) return;
+    uint64_t draws = 0, texUp = 0, hashMiss = 0, texHits = 0, efb = 0, xfUp = 0;
+    if (std::strcmp(renderer, "vulkan") == 0)
+    {
+        auto st = VkGx_Stats();
+        draws = st.draws;
+        texUp = st.texUploads;
+        hashMiss = st.texCacheHashMiss;
+        texHits = st.texCacheHits;
+        efb = st.efbCopies;
+        xfUp = st.xfUploads;
+    }
+    const char* stage = s_shotStage[0] ? s_shotStage : "";
+    const uint32_t since = (s_shotStageEnterXfb && g_framesPresented >= s_shotStageEnterXfb)
+                               ? (g_framesPresented - s_shotStageEnterXfb)
+                               : 0u;
+    out << "{\n"
+        << "  \"path\": \"" << bmpPath << "\",\n"
+        << "  \"renderer\": \"" << renderer << "\",\n"
+        << "  \"stage\": \"" << stage << "\",\n"
+        << "  \"xfb\": " << g_framesPresented << ",\n"
+        << "  \"xfb_since_stage\": " << since << ",\n"
+        << "  \"shot_ordinal\": "
+        << (g_screenshotEvery > 0 ? (g_framesPresented / (uint32_t)g_screenshotEvery) : 0u) << ",\n"
+        << "  \"draws\": " << draws << ",\n"
+        << "  \"texUploads\": " << texUp << ",\n"
+        << "  \"texCacheHits\": " << texHits << ",\n"
+        << "  \"texCacheHashMiss\": " << hashMiss << ",\n"
+        << "  \"efbCopies\": " << efb << ",\n"
+        << "  \"xfUploads\": " << xfUp << "\n"
+        << "}\n";
+    LOG_INFO("A5q-shot-meta: renderer={} stage={} xfb={} since_stage={} path={}", renderer,
+             stage[0] ? stage : "-", g_framesPresented, since, metaPath);
+}
 static std::atomic<bool> s_userScreenshot{ false };
 
 void Renderer_RequestScreenshot() { s_userScreenshot.store(true, std::memory_order_relaxed); }
@@ -4072,6 +4126,7 @@ static void DoEFBCopy()
             else
             {
                 g_framesPresented++;
+                NoteStageForShots();
                 extern void Perf_OnXfbCopy();
                 Perf_OnXfbCopy();
                 if (g_screenshotEvery && g_framesPresented >= g_screenshotStart &&
@@ -4086,7 +4141,10 @@ static void DoEFBCopy()
                     if (!VkGx_SaveEfbBmp(sx, sy, sw, sh, path, shotErr))
                         LOG_WARN("vulkan gx screenshot failed: {}", shotErr);
                     else
+                    {
                         LOG_INFO("vulkan gx screenshot {}", path);
+                        WriteShotSidecar(path, "vulkan");
+                    }
                 }
                 static uint32_t s_vkLog = 0;
                 if ((++s_vkLog % 300) == 1)
@@ -4197,11 +4255,13 @@ static void DoEFBCopy()
         Perf_OnXfbCopy();
         Video_Present(s_xfbSRV, 0, 0, 1, 1);
         g_framesPresented++;
+        NoteStageForShots();
         if (g_screenshotEvery && g_framesPresented >= g_screenshotStart && (g_framesPresented % g_screenshotEvery) == 0)
         {
             char path[64];
             snprintf(path, sizeof(path), "shot_%04u.bmp", g_framesPresented / g_screenshotEvery);
             SaveTextureBMP(s_xfbTex, path);
+            WriteShotSidecar(path, "d3d11");
         }
         if (s_userScreenshot.exchange(false, std::memory_order_relaxed))
         {

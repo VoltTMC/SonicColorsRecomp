@@ -23,8 +23,9 @@ Do not modify A5o/A5p branches. Dependent PR targets A5p.
 |---|---|---|---|
 | Texture flicker / alternating contents | RAM tex cache without content hash; key used map index instead of `isCI` | Bad since A4e/A4f Vulkan tex path (`fb39843`/`c7f4220` era); D3D always hashed | **Fixed in A5q** (content-hash) |
 | Flicker / missing textured draws under reuse | Present retired `s_texRetire` / EFB copies after present fence but **before** all draw-slot fences | Introduced with deferred tex/EFB destroy; latent with `kFrames=3` + chain | **Fixed in A5q** (WaitAllFrameFences before retire) |
-| “Missing” / wrong-looking objects | Often wrong/stale textures (above); residual TR1 character/HUD still wrong after hash | A4g XF ring fixed prior overwrite bug (`3db912d`) | Partial; TR1 outdoor residual open |
-| Wrong transforms | Under investigation if residual after tex+lifetime fixes | A4g ring + A5n shadow | Ongoing |
+| XFB stream death (`unique_xfb=0`) after A5q retire wait | `WaitAllFrameFences` waited Reset-but-unsubmitted slot fences → GX deadlock | Introduced with first WaitAllFrameFences | **Fixed** (`s_frameFenceSubmitted` + skip recording) |
+| Outdoor character wrong colour / flat | Open — lighting and/or texture bind (content-hash insufficient) | Persistent since A4k-era VK outdoor | Open |
+| HUD chromatic double-image | Open — EFB/blend suspect | Intermittent outdoor | Open |
 
 ## Unoptimised baseline switches
 

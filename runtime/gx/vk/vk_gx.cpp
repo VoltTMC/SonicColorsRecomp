@@ -283,6 +283,8 @@ std::unordered_map<uint64_t, TexCacheEntry> s_texCache;
 VkCommandPool s_pool = VK_NULL_HANDLE;
 FrameSlot s_frames[kFrames];
 int s_frameIdx = 0;
+// A5q: fence has been submitted since last ResetFences (safe to wait in WaitAllFrameFences).
+bool s_frameFenceSubmitted[kFrames]{};
 bool s_xfUploaded = false;
 bool s_deviceLost = false;
 VkCommandBuffer s_presentCmd = VK_NULL_HANDLE;
@@ -1074,14 +1076,29 @@ static void RetireTexImgs()
     s_texRetire.clear();
 }
 
-// A5q: retired VkImages may still be sampled by any in-flight frame-slot CB.
+static void MarkFrameSubmitted(const FrameSlot& fr)
+{
+    for (int i = 0; i < kFrames; i++)
+        if (&s_frames[i] == &fr)
+        {
+            s_frameFenceSubmitted[i] = true;
+            return;
+        }
+}
+
+// A5q: retired VkImages may still be sampled by in-flight frame-slot CBs.
+// Only wait fences that have been QueueSubmit'd since ResetFences — never wait a
+// fence that EnsureFrameRecording reset while its CB is still open (deadlock).
 static void WaitAllFrameFences()
 {
     VkFence fs[kFrames];
     uint32_t n = 0;
     for (int i = 0; i < kFrames; i++)
-        if (s_frames[i].fence)
-            fs[n++] = s_frames[i].fence;
+    {
+        if (!s_frames[i].fence || !s_frameFenceSubmitted[i]) continue;
+        if (s_frames[i].recording) continue;
+        fs[n++] = s_frames[i].fence;
+    }
     if (n)
         pfn_vkWaitForFences(Vk_GetDevice(), n, fs, VK_TRUE, UINT64_MAX);
 }
@@ -1396,6 +1413,7 @@ static bool EnsureFrameRecording(FrameSlot& fr, std::string& error)
     if (fr.recording) return true;
     pfn_vkWaitForFences(Vk_GetDevice(), 1, &fr.fence, VK_TRUE, UINT64_MAX);
     pfn_vkResetFences(Vk_GetDevice(), 1, &fr.fence);
+    s_frameFenceSubmitted[s_frameIdx] = false;
     pfn_vkResetCommandBuffer(fr.cmd, 0);
     fr.vbPos = 0;
     fr.ibPos = 0;
@@ -1465,6 +1483,7 @@ static bool DrainFrameSlot(FrameSlot& fr, std::string& error, bool accountEfbCop
         error = "vkQueueSubmit (drain) failed";
         return false;
     }
+    MarkFrameSubmitted(fr);
     const uint64_t tw0 = accountEfbCopy ? MonoNs() : 0;
     pfn_vkWaitForFences(Vk_GetDevice(), 1, &fr.fence, VK_TRUE, UINT64_MAX);
     ResolveGpuTimestamps();
@@ -1515,6 +1534,7 @@ static bool SoftSubmitContinue(FrameSlot& fr, std::string& error, bool accountEf
         error = "vkQueueSubmit (soft) failed";
         return false;
     }
+    MarkFrameSubmitted(fr);
     const uint64_t tw0 = accountEfbCopy ? MonoNs() : 0;
     pfn_vkWaitForFences(Vk_GetDevice(), 1, &fr.fence, VK_TRUE, UINT64_MAX);
     ResolveGpuTimestamps();
@@ -1531,6 +1551,7 @@ static bool SoftSubmitContinue(FrameSlot& fr, std::string& error, bool accountEf
     ResetInlineCopyBudget();
     // Re-open the same slot; keep vb/ib/xf/dynUbo positions (GPU retired prior ranges).
     pfn_vkResetFences(Vk_GetDevice(), 1, &fr.fence);
+    s_frameFenceSubmitted[s_frameIdx] = false;
     pfn_vkResetCommandBuffer(fr.cmd, 0);
     VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -3056,6 +3077,7 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
         si.commandBufferCount = 1;
         si.pCommandBuffers = &fr.cmd;
         LoadDev<PFN_vkQueueSubmit>("vkQueueSubmit")(Vk_GetGraphicsQueue(), 1, &si, fr.fence);
+        MarkFrameSubmitted(fr);
         const uint64_t tw0 = MonoNs();
         pfn_vkWaitForFences(Vk_GetDevice(), 1, &fr.fence, VK_TRUE, UINT64_MAX);
         s_stats.drawFlushWaitNs += MonoNs() - tw0;
@@ -3439,6 +3461,7 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
                     std::to_string(Vk_PresentSerial());
             return false;
         }
+        MarkFrameSubmitted(fr);
         if (drawSignaledSem)
             s_efbReadySemPending = true;
         else
@@ -3720,12 +3743,14 @@ bool VkGx_SaveEfbBmp(int sx, int sy, int sw, int sh, const char* path, std::stri
         si.commandBufferCount = 1;
         si.pCommandBuffers = &fr.cmd;
         LoadDev<PFN_vkQueueSubmit>("vkQueueSubmit")(Vk_GetGraphicsQueue(), 1, &si, fr.fence);
+        MarkFrameSubmitted(fr);
         pfn_vkWaitForFences(Vk_GetDevice(), 1, &fr.fence, VK_TRUE, UINT64_MAX);
     }
     else
         pfn_vkWaitForFences(Vk_GetDevice(), 1, &fr.fence, VK_TRUE, UINT64_MAX);
 
     pfn_vkResetFences(Vk_GetDevice(), 1, &fr.fence);
+    s_frameFenceSubmitted[s_frameIdx] = false;
     pfn_vkResetCommandBuffer(fr.cmd, 0);
     VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -3748,6 +3773,7 @@ bool VkGx_SaveEfbBmp(int sx, int sy, int sw, int sh, const char* path, std::stri
     si.commandBufferCount = 1;
     si.pCommandBuffers = &fr.cmd;
     LoadDev<PFN_vkQueueSubmit>("vkQueueSubmit")(Vk_GetGraphicsQueue(), 1, &si, fr.fence);
+    MarkFrameSubmitted(fr);
     pfn_vkWaitForFences(Vk_GetDevice(), 1, &fr.fence, VK_TRUE, UINT64_MAX);
 
     // Write 24-bit BMP (BGR). EFB is B8G8R8A8_UNORM — byte order B,G,R,A on little-endian.
@@ -4031,6 +4057,7 @@ bool VkGx_CopyEfbToTexture(const GfxEfbCopyRequest& req, std::string& error)
             error = "efb-copy submit failed";
             return false;
         }
+        MarkFrameSubmitted(fr);
         const uint64_t tw1 = MonoNs();
         pfn_vkWaitForFences(Vk_GetDevice(), 1, &fr.fence, VK_TRUE, UINT64_MAX);
         s_stats.efbCopyFenceWaits++;

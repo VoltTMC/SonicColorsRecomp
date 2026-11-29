@@ -10,7 +10,9 @@
 
 **Fix:** D3D-aligned key (`isCI`); `contentHash` on bind/entry; validated hits only; retire+sticky invalidate on hash miss; A5k uses `VkGx_TexCacheValid`. **Lifetime:** Present/drain retire deferred tex/EFB images only after `WaitAllFrameFences` (was after present fence alone). Harness `tools/a5q_vulkan_visual_regression.sh` (D3D collects CWD `shot_*.bmp`); test `scr_a5q_vulkan_render_state_test`; docs `A5Q_*`.
 
-**Evidence:** Unopt Vulkan 50 shots (world map intact; TR1 outdoor still wrong character/HUD). D3D/VK same-ordinal MAE misleading (XFB-rate desync). Temporal title band meanAbsRGB≈4–7. Unit test OK. **Sign-off incomplete** — residual TR1 defects remain. A5o/A5p opts unchanged (default off).
+**Evidence:** Unopt Vulkan shots with content-hash counters (`hashMiss≈146–147`). D3D/VK same-ordinal MAE misleading (XFB-rate desync).
+
+**Follow-up on PR #11:** scene-marker BMP sidecars (`stage`, `xfb_since_stage`); `MusicMod_CurrentStage` + disc-path stage hints; `scr_a5q_texture_identity_test` / `scr_a5q_texture_retirement_test`; fix `WaitAllFrameFences` deadlock (only wait submitted fences — naive all-slot wait zeroed `unique_xfb`). Outdoor character/HUD residual still open (save often enters `stg410` Planet Wisp under VK menu timing). **Sign-off incomplete.** A5o/A5p opts unchanged (default off).
 
 ## 2026-11-29 — A5p: Vulkan shader lookup + pipeline cache
 

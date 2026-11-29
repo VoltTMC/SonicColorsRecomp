@@ -36,6 +36,12 @@ A5q order:
 
 Drain / soft-submit apply the same all-slot wait before retire when queues are non-empty.
 
+### Deadlock fix (follow-up)
+
+Naive `vkWaitForFences` on every slot hung the GX thread: `EnsureFrameRecording` / SoftSubmit **ResetFences** a slot while its CB is still open (unsignaled, not submitted). Waiting that fence never returns → `unique_xfb` drops to 0.
+
+`s_frameFenceSubmitted[kFrames]` tracks QueueSubmit since the last reset. `WaitAllFrameFences` waits only submitted, non-recording slots.
+
 ## Unsafe / disabled
 
 - `SCR_A4N_DESC_CACHE=1` — hang history; default off.
