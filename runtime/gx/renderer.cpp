@@ -40,6 +40,7 @@
 #include "../debug/a3b_camera_interp.h"
 #include "../debug/a3u_player_composite.h"
 #include "../audio/music_mod.h"
+#include "../input/gamepad.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -3081,6 +3082,42 @@ static bool FlushVulkan()
                 s_bgLogLeft--;
             }
         }
+        // A5q: outdoor character/HUD RCA dump (SCR_A5Q_DRAW_DUMP=1). Bounded; no gameplay change.
+        static int s_a5qDump = -1;
+        static uint32_t s_a5qDumpLeft = 0;
+        if (s_a5qDump < 0)
+        {
+            const char* e = std::getenv("SCR_A5Q_DRAW_DUMP");
+            s_a5qDump = (e && e[0] && e[0] != '0') ? 1 : 0;
+            s_a5qDumpLeft = 64;
+            if (s_a5qDump) LOG_INFO("A5q: DRAW_DUMP enabled (bounded outdoor draw state)");
+        }
+        if (s_a5qDump && s_a5qDumpLeft)
+        {
+            const char* st = MusicMod_CurrentStage();
+            const bool outdoor = st && st[0] && std::strncmp(st, "stg", 3) == 0;
+            if (outdoor && g_framesPresented >= 1800)
+            {
+                const bool lit = (batch.vsKey.chan[0] & 2) != 0;
+                const bool hudish = !batch.depthWrite && batch.psKey.numTevStages <= 4;
+                const bool charish = lit && (batch.vsKey.components & VC_NRM) && batch.indexCount >= 64;
+                if (hudish || charish)
+                {
+                    LOG_INFO("A5q-draw f={} stage={} kind={} idx={} tev={} chans={:x}/{:x} fog={:x} bm={:04x} "
+                             "tex0 use={} {}x{} hash={:016x} efb={:08x} mat0=({},{},{},{}) amb0=({},{},{},{}) "
+                             "xfGen={} maps={:02x}",
+                             g_framesPresented, st, charish ? "char" : "hud", batch.indexCount,
+                             batch.psKey.numTevStages, batch.vsKey.chan[0], batch.vsKey.chan[2],
+                             batch.psKey.fogType, (unsigned)batch.blendMode, (int)batch.tex[0].use,
+                             batch.tex[0].w, batch.tex[0].h, (unsigned long long)batch.tex[0].contentHash,
+                             batch.tex[0].efbCopyAddr, batch.vs.materials[2][0], batch.vs.materials[2][1],
+                             batch.vs.materials[2][2], batch.vs.materials[2][3], batch.vs.materials[0][0],
+                             batch.vs.materials[0][1], batch.vs.materials[0][2], batch.vs.materials[0][3],
+                             batch.xfGeneration, batch.usedMaps);
+                    s_a5qDumpLeft--;
+                }
+            }
+        }
     }
     s_drawCalls++;
     s_midDrawIndexed++;
@@ -3980,6 +4017,7 @@ static void WriteShotSidecar(const char* bmpPath, const char* renderer)
     std::ofstream out(metaPath, std::ios::trunc);
     if (!out) return;
     uint64_t draws = 0, texUp = 0, hashMiss = 0, texHits = 0, efb = 0, xfUp = 0;
+    uint64_t xfGen = 0;
     if (std::strcmp(renderer, "vulkan") == 0)
     {
         auto st = VkGx_Stats();
@@ -3989,17 +4027,72 @@ static void WriteShotSidecar(const char* bmpPath, const char* renderer)
         texHits = st.texCacheHits;
         efb = st.efbCopies;
         xfUp = st.xfUploads;
+        xfGen = st.xfGenRecorded;
     }
     const char* stage = s_shotStage[0] ? s_shotStage : "";
     const uint32_t since = (s_shotStageEnterXfb && g_framesPresented >= s_shotStageEnterXfb)
                                ? (g_framesPresented - s_shotStageEnterXfb)
                                : 0u;
+    // Optional A1b pose (SCR_A1B_POSE_CAPTURE=1) — player/camera for marker pairing.
+    // Note: enabling A1b on Vulkan currently hangs the GX thread within ~10s; keep off for VK runs.
+    float ppos[3] = {};
+    float cpos[3] = {};
+    float viewT[3] = {};
+    int playerOk = 0, camOk = 0, viewOk = 0;
+    uint64_t poseSeq = 0, poseSim = 0;
+    if (A1b_PoseCaptureEnabled())
+    {
+        A1bPoseSnap snap{};
+        if (A1b_GetCurrent(snap))
+        {
+            poseSeq = snap.seq;
+            poseSim = snap.simFrameId;
+            if (snap.playerValid)
+            {
+                playerOk = 1;
+                ppos[0] = snap.playerPos[0];
+                ppos[1] = snap.playerPos[1];
+                ppos[2] = snap.playerPos[2];
+            }
+            if (snap.cameraNodeValid)
+            {
+                camOk = 1;
+                cpos[0] = snap.cameraPos[0];
+                cpos[1] = snap.cameraPos[1];
+                cpos[2] = snap.cameraPos[2];
+            }
+            if (snap.viewMtxValid)
+            {
+                viewOk = 1;
+                viewT[0] = snap.viewMtx.m[3];
+                viewT[1] = snap.viewMtx.m[7];
+                viewT[2] = snap.viewMtx.m[11];
+            }
+        }
+    }
+    // XF pos-matrix 0 translation (canonical g_gx.xfmem) — cheap transform fingerprint.
+    float xfT[3] = {};
+    {
+        auto u2f = [](uint32_t u) {
+            float f;
+            std::memcpy(&f, &u, sizeof(f));
+            return f;
+        };
+        xfT[0] = u2f(g_gx.xfmem[3]);
+        xfT[1] = u2f(g_gx.xfmem[7]);
+        xfT[2] = u2f(g_gx.xfmem[11]);
+    }
+    const double scriptT = Gamepad_ScriptElapsedSec();
+    const int scriptXfb = Gamepad_ScriptUsesXfbPace() ? 1 : 0;
     out << "{\n"
         << "  \"path\": \"" << bmpPath << "\",\n"
         << "  \"renderer\": \"" << renderer << "\",\n"
         << "  \"stage\": \"" << stage << "\",\n"
         << "  \"xfb\": " << g_framesPresented << ",\n"
         << "  \"xfb_since_stage\": " << since << ",\n"
+        << "  \"guest_vi\": " << Perf_GuestFrameIndex() << ",\n"
+        << "  \"script_t\": " << scriptT << ",\n"
+        << "  \"script_by_xfb\": " << scriptXfb << ",\n"
         << "  \"shot_ordinal\": "
         << (g_screenshotEvery > 0 ? (g_framesPresented / (uint32_t)g_screenshotEvery) : 0u) << ",\n"
         << "  \"draws\": " << draws << ",\n"
@@ -4007,10 +4100,21 @@ static void WriteShotSidecar(const char* bmpPath, const char* renderer)
         << "  \"texCacheHits\": " << texHits << ",\n"
         << "  \"texCacheHashMiss\": " << hashMiss << ",\n"
         << "  \"efbCopies\": " << efb << ",\n"
-        << "  \"xfUploads\": " << xfUp << "\n"
+        << "  \"xfUploads\": " << xfUp << ",\n"
+        << "  \"xfGen\": " << xfGen << ",\n"
+        << "  \"xfPos0T\": [" << xfT[0] << ", " << xfT[1] << ", " << xfT[2] << "],\n"
+        << "  \"poseSeq\": " << poseSeq << ",\n"
+        << "  \"poseSim\": " << poseSim << ",\n"
+        << "  \"playerOk\": " << playerOk << ",\n"
+        << "  \"playerPos\": [" << ppos[0] << ", " << ppos[1] << ", " << ppos[2] << "],\n"
+        << "  \"camOk\": " << camOk << ",\n"
+        << "  \"camPos\": [" << cpos[0] << ", " << cpos[1] << ", " << cpos[2] << "],\n"
+        << "  \"viewOk\": " << viewOk << ",\n"
+        << "  \"viewT\": [" << viewT[0] << ", " << viewT[1] << ", " << viewT[2] << "]\n"
         << "}\n";
-    LOG_INFO("A5q-shot-meta: renderer={} stage={} xfb={} since_stage={} path={}", renderer,
-             stage[0] ? stage : "-", g_framesPresented, since, metaPath);
+    LOG_INFO("A5q-shot-meta: renderer={} stage={} xfb={} since_stage={} script_t={:.2f} "
+             "playerOk={} path={}",
+             renderer, stage[0] ? stage : "-", g_framesPresented, since, scriptT, playerOk, metaPath);
 }
 static std::atomic<bool> s_userScreenshot{ false };
 

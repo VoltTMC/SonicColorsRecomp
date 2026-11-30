@@ -58,6 +58,10 @@ unopt_env=(
   SCR_A4L_EFB_SYNC=0
   SCR_SHOTS_FULL=1
   SCR_A4M_PROF=1
+  # Pace input by XFB so Vulkan menu slowdown cannot burn world-map navigation early.
+  SCR_A5Q_SCRIPT_BY_XFB=1
+  # SCR_A1B_POSE_CAPTURE hangs the Vulkan GX thread (~10s); leave off unless diagnosing.
+  SCR_A1B_POSE_CAPTURE=0
 )
 
 run_vk() {
@@ -127,7 +131,7 @@ EOF
     touch "$mark"
     set +e
     timeout "$TIMEOUT_S" tools/run_nvidia_clean.sh env SCR_VK_DEVICE=3080 \
-      SCR_SHOTS_FULL=1 \
+      SCR_SHOTS_FULL=1 SCR_A5Q_SCRIPT_BY_XFB=1 SCR_A1B_POSE_CAPTURE=0 \
       "${common[@]}" --renderer d3d11 | tee out/a5q_d3d11/run.log
     rc=$?
     set -e
@@ -237,30 +241,41 @@ print(f'left={L} bmp={len(lc)} meta={sum(1 for _,m in lc if m)} right={R} bmp={l
 if not lc or not rc:
     print('missing captures'); sys.exit(2)
 
-# Prefer stage + xfb_since_stage alignment when sidecars exist.
+# Prefer stage + xfb_since_stage (+ optional playerPos) alignment when sidecars exist.
 l_marked=[(p,m) for p,m in lc if m and m.get('stage')]
 r_marked=[(p,m) for p,m in rc if m and m.get('stage')]
 pairs=[]
+unmatched=[]
+def pos_d(a,b):
+    pa,pb=a.get('playerPos'),b.get('playerPos')
+    if not (a.get('playerOk') and b.get('playerOk') and pa and pb and len(pa)==3 and len(pb)==3):
+        return 0.0
+    return sum(abs(float(pa[i])-float(pb[i])) for i in range(3))
+
 if l_marked and r_marked:
-    # For each right shot, pick left with same stage and nearest xfb_since_stage.
     used=set()
     for rp,rm in r_marked:
         stage=rm.get('stage','')
         since=int(rm.get('xfb_since_stage') or 0)
-        best=None; best_d=10**9
+        best=None; best_score=10**18
         for i,(lp,lm) in enumerate(l_marked):
             if i in used: continue
             if lm.get('stage')!=stage: continue
-            d=abs(int(lm.get('xfb_since_stage') or 0)-since)
-            if d<best_d:
-                best_d=d; best=(i,lp,lm,d)
-        if best is None: continue
+            d_since=abs(int(lm.get('xfb_since_stage') or 0)-since)
+            # Secondary: player position distance when both poses valid.
+            score=d_since*1000.0 + pos_d(lm,rm)
+            if score<best_score:
+                best_score=score; best=(i,lp,lm,d_since)
+        if best is None:
+            unmatched.append((rp.name, stage, since)); continue
         i,lp,lm,d=best
         used.add(i)
         pairs.append((lp,lm,rp,rm,d))
-    print(f'marker pairs={len(pairs)} (stage + nearest xfb_since_stage)')
+    print(f'marker pairs={len(pairs)} unmatched_right={len(unmatched)} (stage + since + pose)')
+    for u in unmatched[:8]:
+        print(f'  unmatched: {u[0]} stage={u[1]} since={u[2]}')
 else:
-    print('WARNING: missing sidecars — falling back to ordinal match (advisory only)')
+    print('WARNING: missing stage sidecars — falling back to ordinal match (advisory only; NOT acceptance)')
     def ordn(p):
         m=re.search(r'(\d+)\.bmp$', p.name); return int(m.group(1)) if m else None
     li={ordn(p):p for p,_ in lc if ordn(p) is not None}
@@ -331,12 +346,57 @@ A5q feature isolation (enable ONE env at a time on top of unopt):
  13) SCR_A5O_VULKAN_GEOMETRY_COPY_OPT=1
  14) SCR_A5P_VULKAN_SHADER_LOOKUP_OPT=1
  15) SCR_A5P_VULKAN_PIPELINE_CACHE_OPT=1
-Run: SCR_A5Q_TIMEOUT=150 tools/a5q_vulkan_visual_regression.sh vulkan
-with the single SCR_* set in the environment, then compare against out/a5q_unopt.
+Run one cell: SCR_A5Q_TIMEOUT=150 SCR_A5L_VULKAN_DRAW_OPT=1 tools/a5q_vulkan_visual_regression.sh vulkan
+Then: SCR_A5Q_RIGHT=out/a5q_vulkan tools/a5q_vulkan_visual_regression.sh compare
+Or: tools/a5q_vulkan_visual_regression.sh matrix-run   # executes each cell sequentially
 EOF
     ;;
+  matrix-run)
+    mkdir -p out/a5q_matrix
+    cells=(
+      "baseline:"
+      "a4l_efb_sync:SCR_A4L_EFB_SYNC=1"
+      "a5f:SCR_A5F_DEFERRED_BP=1"
+      "a5g:SCR_A5G_DIRECT_INDEXED_XF=1"
+      "a5h:SCR_A5H_INDEXED_XF_PLAYBACK=1"
+      "a5i:SCR_A5I_INDEXED_XF_APPLY=1"
+      "a5j:SCR_A5J_INDEXED_XF_DISPATCH=1"
+      "a5k:SCR_A5K_INDEXED_XF_FLUSH_OPT=1"
+      "a5l:SCR_A5L_VULKAN_DRAW_OPT=1"
+      "a5m:SCR_A5M_VULKAN_GEOMETRY_STREAM_OPT=1"
+      "a5n:SCR_A5N_VULKAN_XF_UPLOAD_OPT=1"
+      "a5o_pipe:SCR_A5O_VULKAN_SHADER_PIPE_OPT=1"
+      "a5o_geom:SCR_A5O_VULKAN_GEOMETRY_COPY_OPT=1"
+      "a5p_look:SCR_A5P_VULKAN_SHADER_LOOKUP_OPT=1"
+      "a5p_cache:SCR_A5P_VULKAN_PIPELINE_CACHE_OPT=1"
+    )
+    summary=out/a5q_matrix/summary.txt
+    : > "$summary"
+    for cell in "${cells[@]}"; do
+      name="${cell%%:*}"
+      extra="${cell#*:}"
+      echo "=== matrix cell $name ($extra) ===" | tee -a "$summary"
+      # shellcheck disable=SC2086
+      if [[ -n "$extra" ]]; then
+        env $extra bash "$0" vulkan
+      else
+        bash "$0" unopt
+      fi
+      dest="out/a5q_matrix/$name"
+      rm -rf "$dest"
+      if [[ "$name" == baseline ]]; then
+        cp -a out/a5q_unopt "$dest"
+      else
+        cp -a out/a5q_vulkan "$dest"
+      fi
+      stage=$(rg -o "stage context 'stg[0-9]+'" "$dest/run.log" | tail -1 || true)
+      xfb=$(rg -o "unique_xfb [0-9.]+" "$dest/run.log" | tail -3 | tr '\n' ' ' || true)
+      echo "cell=$name stage=$stage $xfb" | tee -a "$summary"
+    done
+    echo "matrix-run complete → $summary"
+    ;;
   *)
-    echo "usage: $0 unopt|d3d11|vulkan|compare|matrix|switches" >&2
+    echo "usage: $0 unopt|d3d11|vulkan|compare|matrix|matrix-run|switches" >&2
     exit 2
     ;;
 esac

@@ -1,5 +1,15 @@
 # Progress log
 
+## 2026-11-30 — A5q follow-up: XFB-paced markers; TR1 entry parity
+
+**PR #11** still open on `a5q-vulkan-rendering-correctness` (base A5p). **Not visually signed off.**
+
+- Input scripts: `SCR_A5Q_SCRIPT_BY_XFB=1` paces by `g_framesPresented/60` (wall-clock burned map inputs → prior `stg410`; XFB pace reaches `stg110` on D3D+VK).
+- Sidecars enriched (`script_t`, `guest_vi`, `xfPos0T`, optional A1b pose). **Do not enable `SCR_A1B_POSE_CAPTURE` on Vulkan** (GX hang, `unique_xfb=0` ~10s).
+- Marker compare pairs stage+since; loading-card MAE≈0.54. Outdoor walk needs longer post-entry script (updated `tools/a5q_tr1_enter.txt`).
+- New host tests: `scr_a5q_xf_state_correctness_test`, `scr_a5q_tev_hud_state_test`, `scr_a5q_efb_copy_correctness_test`.
+- Feature matrix / outdoor character+HUD RCA still open.
+
 ## 2026-11-29 — A5q: Vulkan rendering correctness (texture content hash)
 
 **Goal:** Stop performance work; isolate longstanding Vulkan visual corruption (texture flicker, missing objects, bad transforms). Correctness before A5r.

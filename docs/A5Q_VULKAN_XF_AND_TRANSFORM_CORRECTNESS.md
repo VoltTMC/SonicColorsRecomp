@@ -23,6 +23,11 @@ A later XF mutation must not change matrix bytes consumed by an earlier recorded
 
 ## A5q status
 
-No separate XF lifetime bug proven yet for the “missing object / wrong transform” symptoms after the texture content-hash fix. Indexed-XF ordering (A5k flush) remains mandatory. Further XF RCA continues if transforms remain wrong after texture correction with the unoptimised baseline.
+No separate XF lifetime bug proven yet for the “missing object / wrong transform” symptoms after the texture content-hash fix. Indexed-XF ordering (A5k flush) remains mandatory.
 
-Regression coverage: generation/reuse model in `scr_a5q_vulkan_render_state_test`.
+Matched early `stg110` loading frames (MAE≈0.5) argue against a global XF ring corruption on the unopt path. Outdoor character shading still needs per-draw XF/lighting dumps once sustained outdoor marker pairs exist (`SCR_A5Q_DRAW_DUMP=1`).
+
+Regression coverage:
+
+- Generation/reuse model in `scr_a5q_vulkan_render_state_test`
+- Dirty-range / slot advance / light bit identity in `scr_a5q_xf_state_correctness_test`

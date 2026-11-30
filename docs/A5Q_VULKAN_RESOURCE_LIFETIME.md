@@ -47,6 +47,7 @@ Naive `vkWaitForFences` on every slot hung the GX thread: `EnsureFrameRecording`
 - `SCR_A4N_DESC_CACHE=1` — hang history; default off.
 - `SCR_A4N_PRESENT_ASYNC=1` — XFB stream death; default off.
 - A4h full-EFB inline queue — DEVICE_LOST; not reintroduced.
+- `SCR_A1B_POSE_CAPTURE=1` on Vulkan — GX hang / `unique_xfb=0` within ~10s (A5q harness forces off).
 
 ## A5p caches
 
