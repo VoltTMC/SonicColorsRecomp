@@ -54,16 +54,18 @@ struct GfxScissor
     int32_t x = 0, y = 0, w = 0, h = 0;
 };
 
-// CPU-side texture bind for the Vulkan path (RGBA8, ownership stays with caller).
+// CPU-side texture bind. After NativeRender_SealDrawBatch (A7c): rgba/mips point at
+// shared host pixel cache (or null for EFB / VkGx cache-hit identity); sampler fields
+// are value snapshots (immutable for the sealed draw). Vulkan owns VkImage/VkSampler.
 struct GfxTexBind
 {
-    const uint32_t* rgba = nullptr; // nullptr → unbound / white
+    const uint32_t* rgba = nullptr; // nullptr → unbound / white / identity-only / EFB
     uint32_t w = 1, h = 1;
     uint64_t key = 0;               // cache key (addr|fmt|w|h|isCI) — matches D3D identity
     uint64_t contentHash = 0;       // A5q: guest RAM (+ TLUT for CI) hash; required for cache hit
     bool use = false;
-    // GX TEX_MODE0 wrap/filter (A4e). wrap: 0=clamp, 1=repeat, 2=mirror, 3=repeat.
-    uint8_t wrapU = 0, wrapV = 0;
+    // Sealed sampler description (from GX TEX_MODE0 at flush). Distinct from image identity.
+    uint8_t wrapU = 0, wrapV = 0;   // 0=clamp, 1=repeat, 2=mirror, 3=repeat
     uint8_t magLinear = 0, minLinear = 0;
     uint32_t levels = 1;
     const uint32_t* mipRgba[16]{}; // level 0..levels-1 RGBA8

@@ -18,7 +18,7 @@ Vulkan records draws from a sealed batch. It must not:
 | Field | Lifetime | Rule |
 |---|---|---|
 | `verts` / `indices` | NativeRender geom slot until reuse (A7b); VK copies during Sync submit | Host snapshot; immutable for lease |
-| `tex[].rgba` / `mipRgba` | Until submit returns | Decode/EFB scratch; UploadTex copies |
+| `tex[]` pixels / sampler | Host pixel cache + value sampler fields (A7c) | Shared by `(key,contentHash)`; no guest texels |
 | `xfmem` | Host snapshot arena after seal | Independent of later `g_gx` / guest mutation |
 | Shader keys / constants | Value copy on batch | Host-owned; IR still GX-named |
 | Resource handles inside VK | Frame/fence lifetime | Host-owned (`VkGx` caches); retirement after fences (A5q) |

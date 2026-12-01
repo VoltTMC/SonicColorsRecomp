@@ -12,7 +12,7 @@
 | CP/BP/XF → `g_gx` | **Keep at compatibility boundary** | Canonical GX state |
 | Vertex load / decode | **Translate once** | Guest → HostVertex; **A7b:** seal into host geom slots before VK |
 | XF matrices for draws | **Translate once** | **A7a done:** seal into host snapshot before VK |
-| Texture decode + cache | **Translate once** | Host RGBA + A5q content hash; decode stays compat |
+| Texture decode + cache | **Translate once** | Decode stays compat; **A7c:** seal host pixels + sampler values; VkGx keeps VkImage/A5q |
 | TEV → shader keys | **Translate once** (later host material IDs) | Keys still GX IR on batch |
 | `GfxDrawBatch` draw submit | **Replace with native implementation** (in progress) | Contract established; seal path live |
 | Pipeline/shader modules | **Replace with native** (already host) | SPIR-V cache; promote opts after A5q |
@@ -22,17 +22,17 @@
 
 ## Priority order
 
-1. **Geometry + XF ownership** — **A7a** XF seal; **A7b** vert/index seal (Sync unchanged). Next: texture snapshot / material IDs.  
-2. **Materials / shaders** — host material handles wrapping sealed TEV IR; stop rebuilding keys from raw BP at submit.  
-3. **Textures / samplers** — already mostly host cache; ensure no guest texel pointers past upload.  
+1. **Geometry + XF ownership** — **A7a** XF; **A7b** vert/index (done).  
+2. **Textures / samplers** — **A7c** done (host pixel cache + sealed sampler values).  
+3. **Materials / shaders** — host material handles wrapping sealed TEV IR.  
 4. **Render-pass / clear / EFB** — `NativeRender` facades over `VkGx` clear/EFB without exposing BP.  
 5. **Presentation** — host swapchain ownership vs guest XFB (study; high risk).
 
-## Next concrete milestone (A7c candidate)
+## Next concrete milestone (A7d candidate)
 
-**Texture / sampler host ownership** at the seal boundary (decode scratch still referenced by `GfxTexBind` today). Keep Sync submit; do not broaden into async queues.
+**Host material / shader-key ownership** — seal `VSKey`/`PSKey` (or stable material IDs) so draw submit does not rebuild from live BP. Keep Sync submit.
 
-**Tests before removing any compatibility path:** `scr_a7a_*`, `scr_a7b_geom_ownership_test`; `scr_a5q_*`; TR1 Vulkan smoke; no visual claim without A5q outdoor harness.
+**Tests:** `scr_a7a_*`, `scr_a7b_*`, `scr_a7c_texture_ownership_test`; `scr_a5q_*`; TR1 Vulkan smoke; no visual claim without A5q outdoor harness.
 
 ## Dependencies that block removal
 

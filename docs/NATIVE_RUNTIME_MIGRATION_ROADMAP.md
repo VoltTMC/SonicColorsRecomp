@@ -25,6 +25,7 @@ Phases are **sequential where dependent**; items marked ∥ may proceed in paral
 | **4** | Input path cleanup ∥ | Pad ABI tests | Single SDL→PAD/WPAD status pipeline | Low |
 | **5a** | Native draw boundary | A7a docs + seal | **Done A7a:** host XF seal + `NativeRender_SubmitDraw`; DL/FIFO kept | Low |
 | **5b** | Geom ownership | A7a | **Done A7b:** vert/index ping-pong seal; Sync unchanged | Low |
+| **5c** | Tex/sampler ownership | A7b | **Done A7c:** host pixel cache + sealed sampler values; A5q preserved | Low–med |
 | **5** | GX transport expansion | Phase 0 + decode profiles | More measured `PPC_OVERRIDE` direct adapters; **keep DL decoder** | Med–high |
 | **6** | Vulkan host CPU (post-correctness) | Phase 0 + A5l–A5p matrix | Opt-in→default only after outdoor parity + isolation matrix | Med |
 | **7** | Present/VI decoupling study | Frame-rate docs + TR1/physics | Formalise what `g_framesPresented` must mean vs swapchain | High |

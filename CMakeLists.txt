@@ -419,6 +419,25 @@ if(WIN32 OR LINUX)
                                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
                                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
 
+    # A7c: texture/sampler seal ownership + A7a/A7b regression (VkGx stubbed; no GPU).
+    add_executable(scr_a7c_texture_ownership_test EXCLUDE_FROM_ALL
+                   tools/a7c_texture_ownership_test/main.cpp runtime/gx/native_render.cpp)
+    target_include_directories(scr_a7c_texture_ownership_test PRIVATE runtime)
+    if(LINUX)
+        target_compile_options(scr_a7c_texture_ownership_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(scr_a7c_texture_ownership_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    if(MINGW)
+        target_compile_options(scr_a7c_texture_ownership_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(scr_a7c_texture_ownership_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    if(MSVC_FRONTEND)
+        target_compile_options(scr_a7c_texture_ownership_test PRIVATE /EHsc /utf-8)
+    endif()
+    set_target_properties(scr_a7c_texture_ownership_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+
     # Header-only nand_paths backup/restore (tests use rootOverride; no IOS/platform link)
     add_executable(scr_nand_backup_test EXCLUDE_FROM_ALL tools/nand_backup_test/main.cpp)
     target_include_directories(scr_nand_backup_test PRIVATE runtime)

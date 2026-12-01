@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-01 — A7c: native texture/sampler ownership
+
+**Direct `main`.** Extends `NativeRender_SealDrawBatch`: shared host RGBA cache keyed by `(key, contentHash)`; sampler fields sealed as values; EFB/identity-only paths drop guest texel pointers. Sync / A5q VkImage retirement unchanged. `scr_a7c_texture_ownership_test` + A7a/A7b regression. Docs `A7C_*`. RTX 3080 smoke; sharing avoids per-draw full copies when identity matches — no speedup claimed. A5q outdoor visuals still unsigned-off.
+
 ## 2026-12-01 — A7b: native vertex/index ownership
 
 **Direct `main`.** Extends A7a `NativeRender_SealDrawBatch`: ping-pong host snapshots for verts/indices so `VkGx_Draw` never reads Flush `s_verts`/`s_indices`. Sync submission / fences unchanged. `scr_a7b_geom_ownership_test` (mutation, destroy, multi-draw slots, fail-clear) + A7a regression. Docs `A7B_*`. RTX 3080 smoke; no speedup claimed (extra geom memcpy). A5q outdoor visuals still unsigned-off.
