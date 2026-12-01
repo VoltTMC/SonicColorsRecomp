@@ -323,6 +323,15 @@ StickyDesc s_stickyDesc{};
 int s_drawOpt = -1; // SCR_A5L_VULKAN_DRAW_OPT
 int s_geomStreamOpt = -1; // SCR_A5M_VULKAN_GEOMETRY_STREAM_OPT
 int s_xfUploadOpt = -1; // SCR_A5N_VULKAN_XF_UPLOAD_OPT
+int s_shaderPipeOpt = -1; // SCR_A5O_VULKAN_SHADER_PIPE_OPT
+int s_geomCopyOpt = -1; // SCR_A5O_VULKAN_GEOMETRY_COPY_OPT
+// A5o: sticky last shader modules / pipeline within the current recording CB.
+uint64_t s_stickyVsHash = 0, s_stickyPsHash = 0;
+VkShaderModule s_stickyVsMod = VK_NULL_HANDLE, s_stickyFsMod = VK_NULL_HANDLE;
+bool s_stickyShValid = false;
+PipeKey s_stickyPipeKey{};
+VkPipeline s_stickyPipeObj = VK_NULL_HANDLE;
+bool s_stickyPipeValid = false;
 // A5l: skip redundant bind cmds within the same CB.
 VkPipeline s_boundPipe = VK_NULL_HANDLE;
 bool s_haveBoundVp = false;
@@ -616,6 +625,11 @@ static void InvalidateStickyDesc()
     s_haveBoundVp = false;
     s_haveBoundSc = false;
     s_xfPrevBindOff = ~0ull; // A5n: bind-reuse counter is per recording CB
+    s_stickyShValid = false;
+    s_stickyVsMod = VK_NULL_HANDLE;
+    s_stickyFsMod = VK_NULL_HANDLE;
+    s_stickyPipeValid = false;
+    s_stickyPipeObj = VK_NULL_HANDLE;
 }
 
 static bool DrawOptEnabled()
@@ -653,6 +667,30 @@ static bool XfUploadOptEnabled()
             LOG_INFO("A5n: XF_UPLOAD_OPT=1 — dirty-range fast-reject + full exact memcmp; no hot-path hash");
     }
     return s_xfUploadOpt != 0;
+}
+
+static bool ShaderPipeOptEnabled()
+{
+    if (s_shaderPipeOpt < 0)
+    {
+        const char* e = std::getenv("SCR_A5O_VULKAN_SHADER_PIPE_OPT");
+        s_shaderPipeOpt = (e && e[0] == '1') ? 1 : 0;
+        if (s_shaderPipeOpt)
+            LOG_INFO("A5o: SHADER_PIPE_OPT=1 — single key-hash + sticky in-CB module/pipeline reuse");
+    }
+    return s_shaderPipeOpt != 0;
+}
+
+static bool GeomCopyOptEnabled()
+{
+    if (s_geomCopyOpt < 0)
+    {
+        const char* e = std::getenv("SCR_A5O_VULKAN_GEOMETRY_COPY_OPT");
+        s_geomCopyOpt = (e && e[0] == '1') ? 1 : 0;
+        if (s_geomCopyOpt)
+            LOG_INFO("A5o: GEOMETRY_COPY_OPT=1 — word-oriented VB/IB ring copies for large payloads");
+    }
+    return s_geomCopyOpt != 0;
 }
 
 static void RetireEfbCopyEntries()
@@ -769,14 +807,65 @@ static VkShaderModule MakeModule(const uint32_t* words, uint32_t count)
 
 static uint64_t HashKeyBytes(const void* p, size_t n)
 {
+    // FNV-1a over key bytes. A5o may call this once per draw (legacy hashed twice).
+    // Word loads feed the same per-byte mixing so fingerprints match the historical loop.
     const uint8_t* b = static_cast<const uint8_t*>(p);
     uint64_t h = 14695981039346656037ull;
-    for (size_t i = 0; i < n; i++)
+    const uint64_t prime = 1099511628211ull;
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8)
+    {
+        uint64_t v;
+        memcpy(&v, b + i, 8);
+        h ^= (uint8_t)v;
+        h *= prime;
+        h ^= (uint8_t)(v >> 8);
+        h *= prime;
+        h ^= (uint8_t)(v >> 16);
+        h *= prime;
+        h ^= (uint8_t)(v >> 24);
+        h *= prime;
+        h ^= (uint8_t)(v >> 32);
+        h *= prime;
+        h ^= (uint8_t)(v >> 40);
+        h *= prime;
+        h ^= (uint8_t)(v >> 48);
+        h *= prime;
+        h ^= (uint8_t)(v >> 56);
+        h *= prime;
+    }
+    for (; i < n; i++)
     {
         h ^= b[i];
-        h *= 1099511628211ull;
+        h *= prime;
     }
     return h;
+}
+
+// A5o geom: copy n bytes; for large n use 8-byte chunks then tail (dst/src may be unaligned).
+static void CopyGeomBytes(void* dst, const void* src, size_t n)
+{
+    if (!GeomCopyOptEnabled() || n < 256)
+    {
+        memcpy(dst, src, n);
+        return;
+    }
+    auto* d = static_cast<uint8_t*>(dst);
+    const auto* s = static_cast<const uint8_t*>(src);
+    size_t i = 0;
+    for (; i + 32 <= n; i += 32)
+    {
+        uint64_t a, b, c, e;
+        memcpy(&a, s + i, 8);
+        memcpy(&b, s + i + 8, 8);
+        memcpy(&c, s + i + 16, 8);
+        memcpy(&e, s + i + 24, 8);
+        memcpy(d + i, &a, 8);
+        memcpy(d + i + 8, &b, 8);
+        memcpy(d + i + 16, &c, 8);
+        memcpy(d + i + 24, &e, 8);
+    }
+    if (i < n) memcpy(d + i, s + i, n - i);
 }
 
 static VkSamplerAddressMode WrapToVk(uint8_t wrap)
@@ -822,13 +911,12 @@ static VkSampler GetOrCreateSampler(const GfxTexBind& t)
 }
 
 static bool GetOrCreateShaderModules(const VSKey& vsKey, const PSKey& psKey, VkShaderModule& vsMod,
-                                     VkShaderModule& fsMod, std::string& err)
+                                     VkShaderModule& fsMod, std::string& err, uint64_t vh, uint64_t ph)
 {
-    const uint64_t vh = HashKeyBytes(&vsKey, sizeof(vsKey));
-    const uint64_t ph = HashKeyBytes(&psKey, sizeof(psKey));
-
     {
+        const uint64_t tL0 = MonoNs();
         auto it = s_vsModuleCache.find(vh);
+        s_stats.shLookupNs += MonoNs() - tL0;
         if (it != s_vsModuleCache.end())
         {
             s_stats.shaderCacheHits++;
@@ -837,6 +925,7 @@ static bool GetOrCreateShaderModules(const VSKey& vsKey, const PSKey& psKey, VkS
         else
         {
             s_stats.shaderCacheMisses++;
+            const uint64_t tC0 = MonoNs();
             std::string glsl = GenerateVertexShaderGLSL(vsKey);
             std::vector<uint32_t> spv;
             if (!VkSpv_CompileGlsl(glsl, "vert", spv, err))
@@ -846,6 +935,7 @@ static bool GetOrCreateShaderModules(const VSKey& vsKey, const PSKey& psKey, VkS
                 return false;
             }
             vsMod = MakeModule(spv.data(), (uint32_t)spv.size());
+            s_stats.shCompileNs += MonoNs() - tC0;
             if (!vsMod)
             {
                 err = "vkCreateShaderModule (VS) failed";
@@ -856,7 +946,9 @@ static bool GetOrCreateShaderModules(const VSKey& vsKey, const PSKey& psKey, VkS
     }
 
     {
+        const uint64_t tL0 = MonoNs();
         auto it = s_fsModuleCache.find(ph);
+        s_stats.shLookupNs += MonoNs() - tL0;
         if (it != s_fsModuleCache.end())
         {
             s_stats.shaderCacheHits++;
@@ -865,6 +957,7 @@ static bool GetOrCreateShaderModules(const VSKey& vsKey, const PSKey& psKey, VkS
         else
         {
             s_stats.shaderCacheMisses++;
+            const uint64_t tC0 = MonoNs();
             std::string glsl = GeneratePixelShaderGLSL(psKey);
             std::vector<uint32_t> spv;
             if (!VkSpv_CompileGlsl(glsl, "frag", spv, err))
@@ -874,6 +967,7 @@ static bool GetOrCreateShaderModules(const VSKey& vsKey, const PSKey& psKey, VkS
                 return false;
             }
             fsMod = MakeModule(spv.data(), (uint32_t)spv.size());
+            s_stats.shCompileNs += MonoNs() - tC0;
             if (!fsMod)
             {
                 err = "vkCreateShaderModule (FS) failed";
@@ -1078,7 +1172,9 @@ static bool LookupEfbCopyLocked(uint32_t destAddr, VkImageView& outView, uint32_
 
 static VkPipeline GetOrCreatePipe(const PipeKey& key, std::string& error)
 {
+    const uint64_t tL0 = MonoNs();
     auto it = s_pipes.find(key);
+    s_stats.pipeLookupNs += MonoNs() - tL0;
     if (it != s_pipes.end())
     {
         s_stats.pipelineHits++;
@@ -1190,6 +1286,7 @@ static VkPipeline GetOrCreatePipe(const PipeKey& key, std::string& error)
         error = "shader modules missing for pipeline";
         return VK_NULL_HANDLE;
     }
+    const uint64_t tC0 = MonoNs();
 
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -1218,10 +1315,12 @@ static VkPipeline GetOrCreatePipe(const PipeKey& key, std::string& error)
     VkPipeline pipe = VK_NULL_HANDLE;
     if (pfn_vkCreateGraphicsPipelines(Vk_GetDevice(), VK_NULL_HANDLE, 1, &pci, nullptr, &pipe) != VK_SUCCESS)
     {
+        s_stats.pipeCreateNs += MonoNs() - tC0;
         error = "pfn_vkCreateGraphicsPipelines (GX) failed";
         return VK_NULL_HANDLE;
     }
     s_pipes[key] = pipe;
+    s_stats.pipeCreateNs += MonoNs() - tC0;
     LOG_INFO("vulkan gx: created pipeline topo={} cull={} blend={:04x} cwm={:x} depth={}/{}", (int)key.topo,
              (int)key.cull, (unsigned)key.blendMode, (unsigned)key.colorWriteMask, (int)key.depthTest,
              (int)key.depthWrite);
@@ -2236,6 +2335,8 @@ bool VkGx_DrawOptEnabled() { return DrawOptEnabled(); }
 
 bool VkGx_GeomStreamOptEnabled() { return GeomStreamOptEnabled(); }
 bool VkGx_XfUploadOptEnabled() { return XfUploadOptEnabled(); }
+bool VkGx_ShaderPipeOptEnabled() { return ShaderPipeOptEnabled(); }
+bool VkGx_GeomCopyOptEnabled() { return GeomCopyOptEnabled(); }
 
 enum class FlushReason : uint8_t { Geom = 0, Xf = 1, Desc = 2 };
 
@@ -2264,11 +2365,33 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
     }
 
     const uint64_t tSh0 = MonoNs();
+    const uint64_t tHash0 = MonoNs();
     const uint64_t vsHash = HashKeyBytes(&batch.vsKey, sizeof(batch.vsKey));
     const uint64_t psHash = HashKeyBytes(&batch.psKey, sizeof(batch.psKey));
+    s_stats.shKeyHashNs += MonoNs() - tHash0;
     VkShaderModule vsMod = VK_NULL_HANDLE, fsMod = VK_NULL_HANDLE;
-    if (!GetOrCreateShaderModules(batch.vsKey, batch.psKey, vsMod, fsMod, error))
-        return true; // skip draw on compile failure
+    const bool a5oSh = ShaderPipeOptEnabled();
+    if (a5oSh && s_stickyShValid && vsHash == s_stickyVsHash && psHash == s_stickyPsHash)
+    {
+        vsMod = s_stickyVsMod;
+        fsMod = s_stickyFsMod;
+        s_stats.shStickyHit++;
+        s_stats.shaderCacheHits += 2;
+    }
+    else
+    {
+        if (a5oSh) s_stats.shStickyMiss++;
+        if (!GetOrCreateShaderModules(batch.vsKey, batch.psKey, vsMod, fsMod, error, vsHash, psHash))
+            return true; // skip draw on compile failure
+        if (a5oSh)
+        {
+            s_stickyVsHash = vsHash;
+            s_stickyPsHash = psHash;
+            s_stickyVsMod = vsMod;
+            s_stickyFsMod = fsMod;
+            s_stickyShValid = true;
+        }
+    }
     (void)vsMod;
     (void)fsMod;
     s_stats.drawShaderNs += MonoNs() - tSh0;
@@ -2581,8 +2704,20 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
     s_stats.drawDescNs += MonoNs() - tDesc0;
 
     const uint64_t tCopy0 = MonoNs();
-    memcpy((uint8_t*)f->vb.mapped + vbOff, batch.verts, (size_t)vbytes);
-    memcpy((uint8_t*)f->ib.mapped + f->ibPos, batch.indices, (size_t)ibytes);
+    {
+        const uint64_t tv0 = MonoNs();
+        CopyGeomBytes((uint8_t*)f->vb.mapped + vbOff, batch.verts, (size_t)vbytes);
+        s_stats.geomVbCopyNs += MonoNs() - tv0;
+        const uint64_t ti0 = MonoNs();
+        CopyGeomBytes((uint8_t*)f->ib.mapped + f->ibPos, batch.indices, (size_t)ibytes);
+        s_stats.geomIbCopyNs += MonoNs() - ti0;
+        if (vbytes < 256) s_stats.geomCopySmall++;
+        else s_stats.geomCopyLarge++;
+        if (ibytes < 256) s_stats.geomCopySmall++;
+        else s_stats.geomCopyLarge++;
+        if (vbytes > s_stats.geomMaxCopy) s_stats.geomMaxCopy = vbytes;
+        if (ibytes > s_stats.geomMaxCopy) s_stats.geomMaxCopy = ibytes;
+    }
     const VkDeviceSize ibOff = f->ibPos;
     f->vbPos = vbOff + vbytes;
     f->ibPos = ibOff + ibytes;
@@ -2598,6 +2733,7 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
     if (!BeginEfbPass(*f, false, nullptr, 1.0f)) return false;
 
     const uint64_t tPipe0 = MonoNs();
+    const uint64_t tPk0 = MonoNs();
     PipeKey pk{};
     pk.topo = (uint8_t)batch.topo;
     pk.cull = (uint8_t)batch.cull;
@@ -2609,7 +2745,26 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
     pk.depthCompare = batch.depthCompare;
     pk.vsHash = vsHash;
     pk.psHash = psHash;
-    VkPipeline pipe = GetOrCreatePipe(pk, error);
+    s_stats.pipeKeyNs += MonoNs() - tPk0;
+    VkPipeline pipe = VK_NULL_HANDLE;
+    const bool a5oPipe = a5oSh; // same switch: sticky pipe rides with shader-pipe opt
+    if (a5oPipe && s_stickyPipeValid && pk == s_stickyPipeKey)
+    {
+        pipe = s_stickyPipeObj;
+        s_stats.pipeStickyHit++;
+        s_stats.pipelineHits++;
+    }
+    else
+    {
+        if (a5oPipe) s_stats.pipeStickyMiss++;
+        pipe = GetOrCreatePipe(pk, error);
+        if (a5oPipe && pipe)
+        {
+            s_stickyPipeKey = pk;
+            s_stickyPipeObj = pipe;
+            s_stickyPipeValid = true;
+        }
+    }
     if (!pipe) return false;
     s_stats.drawPipeNs += MonoNs() - tPipe0;
 
@@ -2985,6 +3140,18 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
                  s_stats.xfDirtyRangeHits, s_stats.xfDirtyRangeMisses, s_stats.xfFullCompareFallbacks,
                  s_stats.xfBindCount, s_stats.xfBindReuse, s_stats.xfPeakSlots,
                  s_stats.drawXfNs / 1e6, s_stats.drawEntryNs / 1e6, XfUploadOptEnabled() ? 1 : 0);
+        LOG_INFO("A5o-present: shHashMs={:.1f} shLookMs={:.1f} shCompMs={:.1f} shStickHit={} shStickMiss={} "
+                 "pipeKeyMs={:.1f} pipeLookMs={:.1f} pipeCreateMs={:.1f} pipeStickHit={} pipeStickMiss={} "
+                 "pipeHit={} pipeMiss={} vbCopyMs={:.1f} ibCopyMs={:.1f} copySmall={} copyLarge={} "
+                 "maxCopy={} shMs={:.1f} pipeMs={:.1f} copyMs={:.1f} drawMs={:.1f} shPipeOpt={} geomCopyOpt={}",
+                 s_stats.shKeyHashNs / 1e6, s_stats.shLookupNs / 1e6, s_stats.shCompileNs / 1e6,
+                 s_stats.shStickyHit, s_stats.shStickyMiss, s_stats.pipeKeyNs / 1e6,
+                 s_stats.pipeLookupNs / 1e6, s_stats.pipeCreateNs / 1e6, s_stats.pipeStickyHit,
+                 s_stats.pipeStickyMiss, s_stats.pipelineHits, s_stats.pipelineMisses,
+                 s_stats.geomVbCopyNs / 1e6, s_stats.geomIbCopyNs / 1e6, s_stats.geomCopySmall,
+                 s_stats.geomCopyLarge, s_stats.geomMaxCopy, s_stats.drawShaderNs / 1e6,
+                 s_stats.drawPipeNs / 1e6, s_stats.drawCopyNs / 1e6, s_stats.drawEntryNs / 1e6,
+                 ShaderPipeOptEnabled() ? 1 : 0, GeomCopyOptEnabled() ? 1 : 0);
     }
     // A5b: emit decode/direct counters without requiring A4n present profiling.
     if (GfxNative_ProfEnabled() && (s_stats.presentCount % 64ull) == 1ull)

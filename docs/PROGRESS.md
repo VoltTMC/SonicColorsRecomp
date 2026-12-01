@@ -1,5 +1,15 @@
 # Progress log
 
+## 2026-11-29 — A5o: Vulkan shader/pipeline + geometry copy
+
+**Goal:** After A5n cut XF to ~1% of draw-entry CPU, profile and reduce shader/pipeline prep and VB/IB copy cost inside `VkGx_Draw`, independently, without rewriting generation or undoing A5l–A5n / PR #8.
+
+**Base:** `origin/main` @ `048efca` (PR #8 RecompLauncher Linux data merge); A5n `737db38` is an ancestor.
+
+**Shipped:** exclusive A5o counters (key hash / module lookup / compile / pipe lookup / create / VB·IB copy); `SCR_A5O_VULKAN_SHADER_PIPE_OPT` (default off) — hash once + sticky in-CB modules/pipeline; `SCR_A5O_VULKAN_GEOMETRY_COPY_OPT` (default off) — word copy for ≥256 B; `scr_a5o_vulkan_shader_geometry_test`; `tools/a5o_tr1_bench.sh`; docs `A5O_*`. PR #8 + A5g–A5n unchanged.
+
+**Evidence (RTX 3080, matched ≈1.22M draws, A5l+A5m+A5n on):** A5o sh/pipe=0 `drawMs≈4543` `shMs≈2424` `pipeMs≈519`; A5o sh/pipe=1 `drawMs≈3471` (−24%) `shMs≈1612` (−33%) sticky ≈83%. Geometry word-copy: no matched copy-time win vs libc. Title unique_xfb ≈59; guest VI≈60. PR #8 intact. Unit A5c–A5o OK; Linux/MinGW OK; D3D11 smoke OK. Validation not claimed. AMD/RADV **deferred**. Win Vulkan **UNVERIFIED**. Both A5o switches default off.
+
 ## 2026-11-27 — A5n: Vulkan XF upload / state-hash optimisation
 
 **Goal:** Measure exclusive XF hash/compare/prep/copy/upload/bind cost inside `VkGx_Draw`; cut the dominant CPU path without weakening A4n `0x680` full-slot bind or inventing unsafe hash-only reuse.
