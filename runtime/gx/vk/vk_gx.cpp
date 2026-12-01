@@ -1512,31 +1512,92 @@ static void EndEfbPass(FrameSlot& fr)
     fr.inEfbPass = false;
 }
 
-// A7s: resolve sealed native target to the live primary EFB (no g_gx / active-EFB inference).
-static bool RequireSealedPrimaryTarget(const NativeRenderTarget::Target* t, const char* what,
-                                       std::string& error)
+// A7t: backend binding of exact host AttachmentRef → Img (no primary-EFB discovery).
+struct AttBackendBind
 {
+    uint64_t imageId = 0;
+    uint64_t generation = 0;
+    Img* img = nullptr;
+    uint32_t w = 0;
+    uint32_t h = 0;
+};
+AttBackendBind s_attColorBind{};
+AttBackendBind s_attDepthBind{};
+
+static void BindAttachmentBackend(const NativeRenderTarget::AttachmentRef& ref, Img* img, bool color)
+{
+    AttBackendBind& b = color ? s_attColorBind : s_attDepthBind;
+    b = {};
+    b.imageId = ref.imageId;
+    b.generation = ref.generation;
+    b.img = img;
+    b.w = ref.width;
+    b.h = ref.height;
+}
+
+static void ClearAttachmentBackendBinds()
+{
+    s_attColorBind = {};
+    s_attDepthBind = {};
+}
+
+// Resolve sealed target attachments by exact (imageId, generation). Never discovers
+// a globally selected primary EFB and never reads g_gx.
+static bool ResolveSealedTargetAttachments(const NativeRenderTarget::Target* t, const char* what,
+                                           Img*& outColor, Img*& outDepth, std::string& error)
+{
+    outColor = nullptr;
+    outDepth = nullptr;
     if (!t || !t->sealed || t->schemaVersion != 1)
     {
         error = std::string("vulkan: ") + what + " missing sealed render target";
         return false;
     }
-    if (!t->isPrimaryEfb || t->targetId != NativeRenderTarget::kPrimaryEfbTargetId)
+    if (!t->color.used || !t->color.acquired)
     {
-        error = std::string("vulkan: ") + what + " target is not the primary EFB";
+        error = std::string("vulkan: ") + what + " colour attachment not retained";
         return false;
     }
-    if (!NativeRenderTarget::MatchesPrimary(*t))
+    // Exact host-table + backend-bind match (stale gen → fail; no silent reuse).
+    NativeRenderTarget::AttachmentRef live{};
+    if (!NativeRenderTarget::LookupAttachment(t->color, &live, &error))
     {
-        error = std::string("vulkan: ") + what + " target generation/size mismatch with live EFB";
+        error = std::string("vulkan: ") + what + " colour " + error;
         return false;
     }
-    // Dimensions / formats come from the sealed description — confirm live FB agrees.
-    if (t->width != s_efbW || t->height != s_efbH)
+    if (s_attColorBind.imageId != t->color.imageId ||
+        s_attColorBind.generation != t->color.generation || !s_attColorBind.img)
     {
-        error = std::string("vulkan: ") + what + " target dimensions disagree with Vulkan EFB";
+        error = std::string("vulkan: ") + what + " colour attachment backend bind missing/stale";
         return false;
     }
+    outColor = s_attColorBind.img;
+    if (t->compat.hasDepth)
+    {
+        if (!t->depth.used || !t->depth.acquired)
+        {
+            error = std::string("vulkan: ") + what + " depth attachment not retained";
+            return false;
+        }
+        if (!NativeRenderTarget::LookupAttachment(t->depth, &live, &error))
+        {
+            error = std::string("vulkan: ") + what + " depth " + error;
+            return false;
+        }
+        if (s_attDepthBind.imageId != t->depth.imageId ||
+            s_attDepthBind.generation != t->depth.generation || !s_attDepthBind.img)
+        {
+            error = std::string("vulkan: ") + what + " depth attachment backend bind missing/stale";
+            return false;
+        }
+        outDepth = s_attDepthBind.img;
+    }
+    if (t->width != s_attColorBind.w || t->height != s_attColorBind.h)
+    {
+        error = std::string("vulkan: ") + what + " sealed target size disagrees with attachment";
+        return false;
+    }
+    (void)outDepth;
     return true;
 }
 
@@ -2561,11 +2622,16 @@ bool VkGx_Init(const VkGxInitOptions& opt, std::string& error)
         }
     }
 
-    // A7s: publish host-native primary EFB identity (formats/dims/generation).
+    // A7t: publish host attachment resources, then bind exact refs → Img*.
     ++s_efbGeneration;
     NativeRenderTarget::PublishPrimary(s_efbW, s_efbH, s_efbGeneration,
                                        NativeRenderTarget::ColorFormat::B8G8R8A8_Unorm,
                                        NativeRenderTarget::DepthFormat::D32_Sfloat);
+    if (const NativeRenderTarget::Target* pub = NativeRenderTarget::CurrentPrimary())
+    {
+        BindAttachmentBackend(pub->color, &s_efbColor, true);
+        BindAttachmentBackend(pub->depth, &s_efbDepth, false);
+    }
 
     // Transition EFB to attachment layouts + clear once.
     {
@@ -2882,7 +2948,8 @@ void VkGx_Shutdown()
         DestroyImg(kv.second.img);
     s_texCache.clear();
     DestroyImg(s_whiteTex);
-    // A7s: drop published primary before destroying attachment images.
+    // A7t: drop attachment binds + published resources before destroying images.
+    ClearAttachmentBackendBinds();
     NativeRenderTarget::ClearPrimary();
     DestroyImg(s_efbColor);
     DestroyImg(s_efbDepth);
@@ -2992,8 +3059,19 @@ bool VkGx_ExecuteFrameCommand(const NativeRender::FrameCommand& cmd, std::string
     case NativeRender::CmdKind::Clear:
     {
         if (!cmd.clear.clearColor && !cmd.clear.clearDepth) return true;
-        if (s_active && !RequireSealedPrimaryTarget(cmd.clear.target, "clear", error))
-            return false;
+        if (s_active)
+        {
+            Img* color = nullptr;
+            Img* depth = nullptr;
+            if (!ResolveSealedTargetAttachments(cmd.clear.target, "clear", color, depth, error))
+                return false;
+            // Single-EFB: resolved attachments must be the live EFB images.
+            if (color != &s_efbColor || (depth && depth != &s_efbDepth))
+            {
+                error = "vulkan: clear attachment resolve mismatch";
+                return false;
+            }
+        }
         return VkGx_ClearEfb(cmd.clear.x0, cmd.clear.y0, cmd.clear.x1, cmd.clear.y1,
                              cmd.clear.color[0], cmd.clear.color[1], cmd.clear.color[2],
                              cmd.clear.color[3], cmd.clear.depth, cmd.clear.clearColor,
@@ -3001,8 +3079,18 @@ bool VkGx_ExecuteFrameCommand(const NativeRender::FrameCommand& cmd, std::string
     }
     case NativeRender::CmdKind::EfbCopy:
     {
-        if (s_active && !RequireSealedPrimaryTarget(cmd.efb.sourceTarget, "efb-copy", error))
-            return false;
+        if (s_active)
+        {
+            Img* color = nullptr;
+            Img* depth = nullptr;
+            if (!ResolveSealedTargetAttachments(cmd.efb.sourceTarget, "efb-copy", color, depth, error))
+                return false;
+            if (color != &s_efbColor || (depth && depth != &s_efbDepth))
+            {
+                error = "vulkan: efb-copy attachment resolve mismatch";
+                return false;
+            }
+        }
         GfxEfbCopyRequest gx{};
         gx.sx = cmd.efb.sx;
         gx.sy = cmd.efb.sy;
@@ -3081,14 +3169,23 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
         VkGx_NoteUnsupported("missing-native-pipeline");
         return true;
     }
-    // A7s: sealed render-target required — resolve primary EFB from identity, not g_gx.
+    // A7t: sealed render-target with exact retained colour/depth attachments.
     if (!packet.renderTarget || !packet.renderTarget->sealed)
     {
         VkGx_NoteUnsupported("missing-native-render-target");
         return true;
     }
-    if (!RequireSealedPrimaryTarget(packet.renderTarget, "draw", error))
-        return false;
+    {
+        Img* color = nullptr;
+        Img* depth = nullptr;
+        if (!ResolveSealedTargetAttachments(packet.renderTarget, "draw", color, depth, error))
+            return false;
+        if (color != &s_efbColor || (depth && depth != &s_efbDepth))
+        {
+            error = "vulkan: draw attachment resolve mismatch";
+            return false;
+        }
+    }
     if (packet.pipeline->colorFormat != packet.renderTarget->compat.colorFormat ||
         packet.pipeline->depthFormat != packet.renderTarget->compat.depthFormat ||
         packet.pipeline->sampleCount != packet.renderTarget->compat.sampleCount)

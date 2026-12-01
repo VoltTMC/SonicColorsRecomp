@@ -215,7 +215,7 @@ bool BuildPacketRetains(const NativeDrawPacket& packet, RetainTable& out, std::s
         }
     }
 
-    // A7s: retain sealed render-target identity (shared across packets).
+    // A7s/A7t: retain sealed render-target set + exact colour/depth attachment resources.
     if (packet.renderTarget && packet.renderTarget->sealed)
     {
         const uint64_t rtId = MixId(packet.renderTarget->targetId, packet.renderTarget->generation);
@@ -223,6 +223,17 @@ bool BuildPacketRetains(const NativeDrawPacket& packet, RetainTable& out, std::s
         if (gen == 0) gen = NextGeneration(Kind::RenderTarget, rtId);
         if (!Push(out, Kind::RenderTarget, rtId, gen)) return fail("retain overflow render target");
         s_stats.sharedReuse++;
+        const auto& rt = *packet.renderTarget;
+        if (rt.color.used && rt.color.acquired)
+        {
+            if (!Push(out, Kind::ColorAttachment, rt.color.imageId, rt.color.generation))
+                return fail("retain overflow color attachment");
+        }
+        if (rt.depth.used && rt.depth.acquired)
+        {
+            if (!Push(out, Kind::DepthAttachment, rt.depth.imageId, rt.depth.generation))
+                return fail("retain overflow depth attachment");
+        }
     }
 
     out.sealed = 1;

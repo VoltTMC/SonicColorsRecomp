@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-01 — A7t: native render-target attachment resource ownership
+
+**Direct `main`.** Extends A7s/A7q: sealed `AttachmentRef` resources (`acquired`, colour/depth roles); host lookup by exact id+generation; Vulkan `ResolveSealedTargetAttachments` replaces `RequireSealedPrimaryTarget`; backend binds map refs→`Img*`. Sync / single-EFB behaviour unchanged. `scr_a7t_native_target_resources_test` + A7a–A7s regression (Linux + Wine/MinGW). Docs `A7T_*`. RTX 3080: `--vk-smoke` OK; ~901 XFB `a7tAttPub=2` `a7tAttLook=154690/154690` `a7tAttMiss=0` `a7sRtFail=0` `a7rFrmFail=0/0` `unsup=0` — no FPS claim. A5q outdoor visuals still unsigned-off.
+
 ## 2026-12-01 — A7s: native render targets and attachments
 
 **Direct `main`.** Extends A7e/A7k/A7l/A7q/A7r: `NativeRenderTarget::Target` seals colour/depth identity; draw/clear/EFB carry sealed targets; pipeline key includes attachment formats; Vulkan `RequireSealedPrimaryTarget` (no active GX/EFB inference). Sync / frame stream unchanged. `scr_a7s_native_render_target_test` + A7a–A7r regression (Linux + Wine/MinGW). Docs `A7S_*`. RTX 3080: `--vk-smoke` OK; ~901 XFB `a7sRtSeal=80354` `a7sPkt/Clr/Efb=65969/900/13485` `a7sRtFail=0` `a7rFrmFail=0/0` `unsup=0` — no FPS claim. A5q outdoor visuals still unsigned-off.

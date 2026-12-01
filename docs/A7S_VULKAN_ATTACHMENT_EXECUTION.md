@@ -8,7 +8,7 @@
 - EFB copy → `cmd.efb.sourceTarget`
 - Draw → `packet.renderTarget`
 
-`RequireSealedPrimaryTarget` checks sealed schema, primary id, generation/size vs `PublishPrimary`, and live `s_efbW/H`. Pipeline colour/depth/sample fields must match the target's `Compatibility`.
+A7s introduced `RequireSealedPrimaryTarget` (primary id + `MatchesPrimary` + live size). **A7t removes that singleton path** in favour of `ResolveSealedTargetAttachments` (exact AttachmentRef id+generation). See [`A7T_VULKAN_TARGET_RESOLUTION.md`](A7T_VULKAN_TARGET_RESOLUTION.md).
 
 ## What Vulkan does not do
 

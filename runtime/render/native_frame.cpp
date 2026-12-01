@@ -250,17 +250,24 @@ bool RecordClear(const NativeClearRequest& req, FrameCommand& out, std::string* 
     cmd.clear = req;
     cmd.retains.schemaVersion = 1;
     cmd.retains.sealed = 1;
-    // A7s: retain exact attachments; also keep a frame-op marker for the rect.
+    // A7t: retain exact colour/depth attachments + target + frame-op marker.
+    uint8_t n = 0;
     const uint64_t rtId = NativeLifetime::MixId(req.target->targetId, req.target->generation);
     uint64_t rtGen = NativeLifetime::CurrentGeneration(NativeLifetime::Kind::RenderTarget, rtId);
     if (rtGen == 0) rtGen = NativeLifetime::NextGeneration(NativeLifetime::Kind::RenderTarget, rtId);
-    cmd.retains.items[0] = {NativeLifetime::Kind::RenderTarget, {}, rtId, rtGen};
+    cmd.retains.items[n++] = {NativeLifetime::Kind::RenderTarget, {}, rtId, rtGen};
+    if (req.target->color.acquired)
+        cmd.retains.items[n++] = {NativeLifetime::Kind::ColorAttachment, {}, req.target->color.imageId,
+                                  req.target->color.generation};
+    if (req.target->depth.acquired)
+        cmd.retains.items[n++] = {NativeLifetime::Kind::DepthAttachment, {}, req.target->depth.imageId,
+                                  req.target->depth.generation};
     const uint64_t id = NativeLifetime::MixId((uint64_t)req.x0 << 32 | (uint32_t)req.y0,
                                               (uint64_t)req.x1 << 32 | (uint32_t)req.y1);
     uint64_t gen = NativeLifetime::CurrentGeneration(NativeLifetime::Kind::FrameOp, id);
     if (gen == 0) gen = NativeLifetime::NextGeneration(NativeLifetime::Kind::FrameOp, id);
-    cmd.retains.items[1] = {NativeLifetime::Kind::FrameOp, {}, id, gen};
-    cmd.retains.count = 2;
+    cmd.retains.items[n++] = {NativeLifetime::Kind::FrameOp, {}, id, gen};
+    cmd.retains.count = n;
     cmd.sealed = 1;
     if (!MergeRetains(s_current.retains, cmd.retains, error))
     {
@@ -290,16 +297,25 @@ bool RecordEfbCopy(const NativeEfbCopyRequest& req, FrameCommand& out, std::stri
     cmd.efb = req;
     cmd.retains.schemaVersion = 1;
     cmd.retains.sealed = 1;
+    uint8_t n = 0;
     const uint64_t rtId =
         NativeLifetime::MixId(req.sourceTarget->targetId, req.sourceTarget->generation);
     uint64_t rtGen = NativeLifetime::CurrentGeneration(NativeLifetime::Kind::RenderTarget, rtId);
     if (rtGen == 0) rtGen = NativeLifetime::NextGeneration(NativeLifetime::Kind::RenderTarget, rtId);
-    cmd.retains.items[0] = {NativeLifetime::Kind::RenderTarget, {}, rtId, rtGen};
+    cmd.retains.items[n++] = {NativeLifetime::Kind::RenderTarget, {}, rtId, rtGen};
+    if (req.sourceTarget->color.acquired)
+        cmd.retains.items[n++] = {NativeLifetime::Kind::ColorAttachment, {},
+                                  req.sourceTarget->color.imageId,
+                                  req.sourceTarget->color.generation};
+    if (req.sourceTarget->depth.acquired)
+        cmd.retains.items[n++] = {NativeLifetime::Kind::DepthAttachment, {},
+                                  req.sourceTarget->depth.imageId,
+                                  req.sourceTarget->depth.generation};
     const uint64_t id = NativeLifetime::MixId(req.destKey, req.ramHash);
     uint64_t gen = NativeLifetime::CurrentGeneration(NativeLifetime::Kind::TexImage, id);
     if (gen == 0) gen = NativeLifetime::NextGeneration(NativeLifetime::Kind::TexImage, id);
-    cmd.retains.items[1] = {NativeLifetime::Kind::TexImage, {}, id, gen};
-    cmd.retains.count = 2;
+    cmd.retains.items[n++] = {NativeLifetime::Kind::TexImage, {}, id, gen};
+    cmd.retains.count = n;
     cmd.sealed = 1;
     if (!MergeRetains(s_current.retains, cmd.retains, error))
     {

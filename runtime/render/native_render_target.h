@@ -1,9 +1,11 @@
 #pragma once
-// A7s — Host-native render-target / attachment description (backend-independent).
+// A7s/A7t — Host-native render-target / attachment ownership (backend-independent).
 //
-// Captures colour + depth identity, formats, dimensions and pipeline compatibility.
-// No Vk* handles, no GX registers, no guest VAs, no mutable g_gx. Vulkan resolves
-// attachment resources from sealed Target identity — never from active GX/EFB globals.
+// A sealed Target retains exact colour/depth AttachmentRef resources (id+generation).
+ // Vulkan resolves those refs through a published attachment table — never via a
+// global “active primary EFB” discovery path, g_gx, or guest memory.
+#include "native_resource_lifetime.h"
+
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -22,6 +24,12 @@ enum class DepthFormat : uint8_t
 {
     None = 0,
     D32_Sfloat = 1, // primary Vulkan EFB depth
+};
+
+enum class AttachmentRole : uint8_t
+{
+    Color = 0,
+    Depth = 1,
 };
 
 // Pipeline-compatible attachment properties (formats + samples). Not image identity.
@@ -45,6 +53,8 @@ struct Compatibility
 };
 
 // Host attachment resource identity (opaque id + generation; no Vk*).
+// A7t: `acquired` means the attachment was published into the host resource table
+// and can be retained / resolved by exact (imageId, generation).
 struct AttachmentRef
 {
     uint64_t imageId = 0;
@@ -53,27 +63,40 @@ struct AttachmentRef
     uint32_t height = 0;
     ColorFormat colorFormat = ColorFormat::None;
     DepthFormat depthFormat = DepthFormat::None;
+    AttachmentRole role = AttachmentRole::Color;
     uint8_t used = 0;
-    uint8_t _pad0[5]{};
+    uint8_t acquired = 0; // 1 after successful Publish / Acquire
+    uint8_t _pad0[3]{};
 
     bool operator==(const AttachmentRef& o) const
     {
         return imageId == o.imageId && generation == o.generation && width == o.width &&
                height == o.height && colorFormat == o.colorFormat &&
-               depthFormat == o.depthFormat && used == o.used;
+               depthFormat == o.depthFormat && role == o.role && used == o.used &&
+               acquired == o.acquired;
     }
     bool operator!=(const AttachmentRef& o) const { return !(*this == o); }
+
+    NativeLifetime::Handle LifetimeHandle() const
+    {
+        NativeLifetime::Handle h{};
+        h.kind = (role == AttachmentRole::Depth) ? NativeLifetime::Kind::DepthAttachment
+                                                   : NativeLifetime::Kind::ColorAttachment;
+        h.id = imageId;
+        h.generation = generation;
+        return h;
+    }
 };
 
-// Immutable sealed render-target description.
+// Immutable sealed render-target description — retains exact attachment resources.
 struct Target
 {
     uint8_t schemaVersion = 1;
     uint8_t sealed = 0;
-    uint8_t isPrimaryEfb = 0;
+    uint8_t isPrimaryEfb = 0; // informational: game uses a single EFB; not a Vulkan lookup key
     uint8_t _pad0 = 0;
-    uint64_t targetId = 0;   // stable set identity (kPrimaryEfbTargetId for EFB)
-    uint64_t generation = 0; // bumped on replace / resize
+    uint64_t targetId = 0;
+    uint64_t generation = 0;
     Compatibility compat{};
     AttachmentRef color{};
     AttachmentRef depth{};
@@ -99,28 +122,41 @@ struct Stats
     uint64_t compatChecks = 0;
     uint64_t compatFails = 0;
     uint64_t replacements = 0;
+    // A7t
+    uint64_t attachmentsPublished = 0;
+    uint64_t attachmentAcquires = 0;
+    uint64_t attachmentLookups = 0;
+    uint64_t attachmentLookupHits = 0;
+    uint64_t attachmentLookupMisses = 0; // stale / wrong gen
+    uint64_t resolveFails = 0;
 };
 
 const Stats& GetStats();
 void ResetStats();
 
-// Vulkan (or tests) publishes the live primary EFB when created / resized.
+// Publish the game EFB attachment set (allocation already succeeded in the backend).
+// Transactional: either both colour+depth are published or neither (on failure).
 void PublishPrimary(uint32_t width, uint32_t height, uint64_t generation,
                     ColorFormat colorFmt = ColorFormat::B8G8R8A8_Unorm,
                     DepthFormat depthFmt = DepthFormat::D32_Sfloat);
 void ClearPrimary();
 
-// Current published primary (null before first Publish / after Clear). Not sealed.
-const Target* CurrentPrimary();
+const Target* CurrentPrimary(); // live published set (not sealed); null if none
 
-// Seal an immutable interned copy of the current primary (or a default EFB for tests).
+// Seal an immutable interned copy retaining exact AttachmentRefs.
 const Target* SealPrimary(std::string* error = nullptr);
-
-// Build + intern an arbitrary sealed target (tests / future multi-target).
 bool SealTarget(const Target& in, const Target*& out, std::string* error = nullptr);
 const Target* Intern(const Target& t);
 
-bool CompatibleWithPipeline(const Target& t, const Compatibility& pipeCompat, std::string* error = nullptr);
+bool CompatibleWithPipeline(const Target& t, const Compatibility& pipeCompat,
+                            std::string* error = nullptr);
+
+// Exact attachment resource lookup (id+generation). Does not fall back to “current primary”.
+bool LookupAttachment(const AttachmentRef& want, AttachmentRef* out = nullptr,
+                      std::string* error = nullptr);
+bool AttachmentsLive(const Target& t, std::string* error = nullptr);
+
+// Informational: whether `t` matches the currently published primary set.
 bool MatchesPrimary(const Target& t);
 
 uint64_t Hash(const Target& t);

@@ -12,6 +12,11 @@ Stats s_stats{};
 Target s_primary{};
 bool s_primaryLive = false;
 
+// Exact published attachment resources (id+generation). Lookup never falls back
+// to a different generation of the same imageId.
+AttachmentRef s_liveColor{};
+AttachmentRef s_liveDepth{};
+
 uint64_t Fnv1a64(const void* data, size_t n, uint64_t h = 14695981039346656037ull)
 {
     const auto* p = static_cast<const uint8_t*>(data);
@@ -28,6 +33,14 @@ struct Bucket
     std::vector<std::unique_ptr<Target>> entries;
 };
 std::unordered_map<uint64_t, Bucket> s_intern;
+
+void SyncLifetimeGen(NativeLifetime::Kind kind, uint64_t id, uint64_t generation)
+{
+    // Advance registry so CurrentGeneration matches the published attachment gen.
+    uint64_t cur = NativeLifetime::CurrentGeneration(kind, id);
+    while (cur < generation)
+        cur = NativeLifetime::NextGeneration(kind, id);
+}
 
 void FillPrimaryBody(Target& t, uint32_t width, uint32_t height, uint64_t generation,
                      ColorFormat colorFmt, DepthFormat depthFmt)
@@ -47,6 +60,8 @@ void FillPrimaryBody(Target& t, uint32_t width, uint32_t height, uint64_t genera
     t.compat.hasDepth = 1;
 
     t.color.used = 1;
+    t.color.acquired = 1;
+    t.color.role = AttachmentRole::Color;
     t.color.imageId = kPrimaryColorImageId;
     t.color.generation = t.generation;
     t.color.width = width;
@@ -54,6 +69,8 @@ void FillPrimaryBody(Target& t, uint32_t width, uint32_t height, uint64_t genera
     t.color.colorFormat = colorFmt;
 
     t.depth.used = 1;
+    t.depth.acquired = 1;
+    t.depth.role = AttachmentRole::Depth;
     t.depth.imageId = kPrimaryDepthImageId;
     t.depth.generation = t.generation;
     t.depth.width = width;
@@ -85,7 +102,8 @@ bool ValidateTarget(const Target& t, std::string* error)
     }
     if (t.compat.hasColor)
     {
-        if (!t.color.used || t.color.colorFormat == ColorFormat::None)
+        if (!t.color.used || !t.color.acquired || t.color.colorFormat == ColorFormat::None ||
+            t.color.role != AttachmentRole::Color || !t.color.imageId)
         {
             if (error) *error = "NativeRenderTarget: colour attachment incomplete";
             return false;
@@ -98,7 +116,8 @@ bool ValidateTarget(const Target& t, std::string* error)
     }
     if (t.compat.hasDepth)
     {
-        if (!t.depth.used || t.depth.depthFormat == DepthFormat::None)
+        if (!t.depth.used || !t.depth.acquired || t.depth.depthFormat == DepthFormat::None ||
+            t.depth.role != AttachmentRole::Depth || !t.depth.imageId)
         {
             if (error) *error = "NativeRenderTarget: depth attachment incomplete";
             return false;
@@ -115,6 +134,34 @@ bool ValidateTarget(const Target& t, std::string* error)
         return false;
     }
     return true;
+}
+
+void PublishLiveAttachments(const Target& t)
+{
+    if (t.compat.hasColor)
+    {
+        if (s_liveColor.used &&
+            (s_liveColor.imageId != t.color.imageId || s_liveColor.generation != t.color.generation))
+        {
+            NativeLifetime::Invalidate(NativeLifetime::Kind::ColorAttachment, s_liveColor.imageId);
+        }
+        s_liveColor = t.color;
+        SyncLifetimeGen(NativeLifetime::Kind::ColorAttachment, t.color.imageId, t.color.generation);
+        s_stats.attachmentsPublished++;
+        s_stats.attachmentAcquires++;
+    }
+    if (t.compat.hasDepth)
+    {
+        if (s_liveDepth.used &&
+            (s_liveDepth.imageId != t.depth.imageId || s_liveDepth.generation != t.depth.generation))
+        {
+            NativeLifetime::Invalidate(NativeLifetime::Kind::DepthAttachment, s_liveDepth.imageId);
+        }
+        s_liveDepth = t.depth;
+        SyncLifetimeGen(NativeLifetime::Kind::DepthAttachment, t.depth.imageId, t.depth.generation);
+        s_stats.attachmentsPublished++;
+        s_stats.attachmentAcquires++;
+    }
 }
 } // namespace
 
@@ -135,13 +182,24 @@ void PublishPrimary(uint32_t width, uint32_t height, uint64_t generation, ColorF
     if (s_primaryLive && (s_primary.width != width || s_primary.height != height ||
                           s_primary.generation != generation))
         s_stats.replacements++;
-    FillPrimaryBody(s_primary, width, height, generation, colorFmt, depthFmt);
+
+    Target body{};
+    FillPrimaryBody(body, width, height, generation, colorFmt, depthFmt);
+    // Publish attachments first; only then expose CurrentPrimary (transactional).
+    PublishLiveAttachments(body);
+    s_primary = body;
     s_primaryLive = true;
     s_stats.publishes++;
 }
 
 void ClearPrimary()
 {
+    if (s_liveColor.used)
+        NativeLifetime::Invalidate(NativeLifetime::Kind::ColorAttachment, s_liveColor.imageId);
+    if (s_liveDepth.used)
+        NativeLifetime::Invalidate(NativeLifetime::Kind::DepthAttachment, s_liveDepth.imageId);
+    s_liveColor = {};
+    s_liveDepth = {};
     s_primary = {};
     s_primaryLive = false;
 }
@@ -153,7 +211,7 @@ uint64_t Hash(const Target& t) { return Fnv1a64(&t, sizeof(t)); }
 const Target* Intern(const Target& t)
 {
     Target key = t;
-    key.sealed = 1; // interned targets are always sealed; hash/eq use sealed=1
+    key.sealed = 1;
     const uint64_t h = Hash(key);
     Bucket& b = s_intern[h];
     for (auto& e : b.entries)
@@ -181,8 +239,12 @@ const Target* SealPrimary(std::string* error)
         body = s_primary;
     else
     {
-        // Unit tests / inactive backend: default GX EFB size, generation 1.
+        // Unit tests / inactive backend: publish a default EFB attachment set.
         FillPrimaryBody(body, 640, 528, 1, ColorFormat::B8G8R8A8_Unorm, DepthFormat::D32_Sfloat);
+        PublishLiveAttachments(body);
+        s_primary = body;
+        s_primaryLive = true;
+        s_stats.publishes++;
     }
     body.sealed = 1;
     if (!ValidateTarget(body, error))
@@ -203,6 +265,19 @@ bool SealTarget(const Target& in, const Target*& out, std::string* error)
     if (!ValidateTarget(body, error))
     {
         s_stats.sealFails++;
+        return false;
+    }
+    // Sealed targets must retain already-acquired attachments (no silent invent).
+    if (body.compat.hasColor && !LookupAttachment(body.color, nullptr, error))
+    {
+        s_stats.sealFails++;
+        s_stats.resolveFails++;
+        return false;
+    }
+    if (body.compat.hasDepth && !LookupAttachment(body.depth, nullptr, error))
+    {
+        s_stats.sealFails++;
+        s_stats.resolveFails++;
         return false;
     }
     out = Intern(body);
@@ -228,12 +303,44 @@ bool CompatibleWithPipeline(const Target& t, const Compatibility& pipeCompat, st
     return true;
 }
 
+bool LookupAttachment(const AttachmentRef& want, AttachmentRef* out, std::string* error)
+{
+    s_stats.attachmentLookups++;
+    if (!want.used || !want.acquired || !want.imageId)
+    {
+        s_stats.attachmentLookupMisses++;
+        if (error) *error = "NativeRenderTarget: attachment not acquired";
+        return false;
+    }
+    const AttachmentRef* live =
+        (want.role == AttachmentRole::Depth) ? &s_liveDepth : &s_liveColor;
+    if (!live->used || live->imageId != want.imageId || live->generation != want.generation)
+    {
+        s_stats.attachmentLookupMisses++;
+        if (error) *error = "NativeRenderTarget: attachment generation mismatch (stale)";
+        return false;
+    }
+    s_stats.attachmentLookupHits++;
+    if (out) *out = *live;
+    return true;
+}
+
+bool AttachmentsLive(const Target& t, std::string* error)
+{
+    if (t.compat.hasColor && !LookupAttachment(t.color, nullptr, error)) return false;
+    if (t.compat.hasDepth && !LookupAttachment(t.depth, nullptr, error)) return false;
+    return true;
+}
+
 bool MatchesPrimary(const Target& t)
 {
-    if (!s_primaryLive) return t.isPrimaryEfb && t.targetId == kPrimaryEfbTargetId;
+    if (!s_primaryLive) return false;
     return t.targetId == s_primary.targetId && t.generation == s_primary.generation &&
-           t.width == s_primary.width && t.height == s_primary.height &&
-           t.compat == s_primary.compat;
+           t.width == s_primary.width && t.height == s_primary.height && t.compat == s_primary.compat &&
+           t.color.imageId == s_primary.color.imageId &&
+           t.color.generation == s_primary.color.generation &&
+           t.depth.imageId == s_primary.depth.imageId &&
+           t.depth.generation == s_primary.depth.generation;
 }
 
 } // namespace NativeRenderTarget
