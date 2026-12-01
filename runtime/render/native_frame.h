@@ -5,12 +5,14 @@
 // still executes each command synchronously (Record → Execute) so VI/XFB timing
 // and Sync submission are unchanged. Vulkan consumes FrameCommand payloads —
 // never mutable GX / guest memory.
-#include "gx/native_render.h"
+#include "native_operations.h"
 #include "native_resource_lifetime.h"
 
 #include <cstdint>
 #include <string>
 #include <vector>
+
+struct NativeDrawPacket;
 
 namespace NativeRender
 {

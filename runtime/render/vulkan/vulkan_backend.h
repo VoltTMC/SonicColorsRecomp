@@ -1,0 +1,224 @@
+#pragma once
+// A7u — Native Vulkan backend public interface.
+//
+// Consumes sealed host-native rendering requests only. Must not include private
+// GX protocol headers (gx_state, FIFO, BP/CP/XF) or mutable g_gx.
+#include "vk_device.h"
+#include "../native_operations.h"
+
+#include <cstdint>
+#include <string>
+
+struct NativeDrawPacket;
+namespace NativeRender
+{
+struct FrameCommand;
+struct Frame;
+}
+
+struct VkGxInitOptions
+{
+    int efbScale = 1; // internal_scale
+    bool enableValidation = false;
+};
+
+bool VkGx_Init(const VkGxInitOptions& opt, std::string& error);
+void VkGx_Shutdown();
+bool VkGx_IsActive();
+void VkGx_ResetSamplers();
+
+bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error);
+bool VkGx_ExecuteFrameCommand(const NativeRender::FrameCommand& cmd, std::string& error);
+bool VkGx_ExecuteFrame(const NativeRender::Frame& frame, std::string& error);
+
+bool VkGx_ClearEfb(int x0, int y0, int x1, int y1, float r, float g, float b, float a, float depth,
+                   bool clearColor, bool clearDepth, std::string& error);
+bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error);
+bool VkGx_SaveEfbBmp(int sx, int sy, int sw, int sh, const char* path, std::string& error);
+
+// A7u: native EFB copy request (no GfxEfbCopyRequest / guest VA).
+bool VkGx_CopyEfbToTexture(const NativeEfbCopyRequest& req, std::string& error);
+
+bool VkGx_QueryEfbCopyMeta(uint32_t destKey, uint32_t& outRamSize, uint32_t& outHashedFrame,
+                           uint32_t& outW, uint32_t& outH);
+bool VkGx_LookupEfbCopy(const NativeEfbCopyLookup& look, VkImageView& outView, uint32_t& outW,
+                        uint32_t& outH);
+void VkGx_InvalidateEfbCopy(uint32_t destKey);
+
+bool VkGx_TexCacheValid(uint64_t key, uint64_t contentHash);
+bool VkGx_TexCacheHas(uint64_t key);
+
+struct VkGxStats
+{
+    uint64_t draws = 0;
+    uint64_t vertices = 0;
+    uint64_t indices = 0;
+    uint64_t uploadBytes = 0;
+    uint64_t bufferAllocs = 0;
+    uint64_t pipelineHits = 0;
+    uint64_t pipelineMisses = 0;
+    uint64_t shaderModules = 0;
+    uint64_t shaderCacheHits = 0;
+    uint64_t shaderCacheMisses = 0;
+    uint64_t spvCompileOk = 0;
+    uint64_t spvCompileFail = 0;
+    uint64_t texUploads = 0;
+    uint64_t texCacheHits = 0;
+    uint64_t texCacheHashMiss = 0;
+    uint64_t efbCopies = 0;
+    uint64_t efbCopyBytes = 0;
+    uint64_t efbLookupAttempts = 0;
+    uint64_t efbLookupHits = 0;
+    uint64_t efbLookupMisses = 0;
+    uint64_t efbFreshSameFrame = 0;
+    uint64_t efbFreshFpMatch = 0;
+    uint64_t efbFreshFpMismatch = 0;
+    uint64_t efbFreshNoFp = 0;
+    uint64_t texMipUploads = 0;
+    uint64_t unsupportedOps = 0;
+    uint64_t xfUploads = 0;
+    uint64_t xfRingWraps = 0;
+    uint64_t xfRingHighWater = 0;
+    uint64_t xfRingBytes = 0;
+    uint64_t efbCopyInline = 0;
+    uint64_t efbCopySynced = 0;
+    uint64_t efbCopySoftFlushes = 0;
+    uint64_t efbCopyFenceWaits = 0;
+    uint64_t efbCopyFenceWaitNs = 0;
+    uint64_t efbCopyRecordNs = 0;
+    uint64_t efbCopySubmitNs = 0;
+    uint64_t xfDedupHits = 0;
+    uint64_t xfBytesUploaded = 0;
+    uint64_t presentDrawFlushNs = 0;
+    uint64_t presentWaitNs = 0;
+    uint64_t presentCount = 0;
+    uint64_t drawRecordNs = 0;
+    uint64_t descUpdates = 0;
+    uint64_t gpuEfbCopyNs = 0;
+    uint64_t gpuEfbCopySamples = 0;
+    uint64_t gpuPresentNs = 0;
+    uint64_t gpuPresentSamples = 0;
+    uint64_t xfMemcpyNs = 0;
+    uint64_t xfHashNs = 0;
+    uint64_t xfDirtyPatches = 0;
+    uint64_t xfBytesAvoided = 0;
+    uint64_t descCacheHits = 0;
+    uint64_t descCacheMisses = 0;
+    uint64_t descUpdateNs = 0;
+    uint64_t descAllocNs = 0;
+    uint64_t drawEntryNs = 0;
+    uint64_t drawShaderNs = 0;
+    uint64_t drawXfNs = 0;
+    uint64_t drawTexNs = 0;
+    uint64_t drawDescNs = 0;
+    uint64_t drawCopyNs = 0;
+    uint64_t drawPipeNs = 0;
+    uint64_t drawRecordNsEx = 0;
+    uint64_t drawFlushWaitNs = 0;
+    uint64_t descStickyFull = 0;
+    uint64_t descStickyPartial = 0;
+    uint64_t descStickyMiss = 0;
+    uint64_t bindPipeSkip = 0;
+    uint64_t bindVpSkip = 0;
+    uint64_t bindScissorSkip = 0;
+    uint64_t midFrameFlushes = 0;
+    uint64_t geomVbBytes = 0;
+    uint64_t geomIbBytes = 0;
+    uint64_t geomVbCopies = 0;
+    uint64_t geomIbCopies = 0;
+    uint64_t geomVbPad = 0;
+    uint64_t geomVbPeak = 0;
+    uint64_t geomIbPeak = 0;
+    uint64_t geomArenaBytes = 0;
+    uint64_t flushGeom = 0;
+    uint64_t flushXf = 0;
+    uint64_t flushDesc = 0;
+    uint64_t flushGeomSoft = 0;
+    uint64_t flushGeomFull = 0;
+    uint64_t xfStateLookups = 0;
+    uint64_t xfCleanSkips = 0;
+    uint64_t xfSlotLookups = 0;
+    uint64_t xfHashCalls = 0;
+    uint64_t xfHashBytes = 0;
+    uint64_t xfMemcmpCalls = 0;
+    uint64_t xfMemcmpBytes = 0;
+    uint64_t xfMemcmpNs = 0;
+    uint64_t xfPrepNs = 0;
+    uint64_t xfDirtyRangeHits = 0;
+    uint64_t xfDirtyRangeMisses = 0;
+    uint64_t xfFullCompareFallbacks = 0;
+    uint64_t xfBindCount = 0;
+    uint64_t xfBindReuse = 0;
+    uint64_t xfSlotReuse = 0;
+    uint64_t xfPeakSlots = 0;
+    uint64_t xfGenRecorded = 0;
+    uint64_t shKeyHashNs = 0;
+    uint64_t shLookupNs = 0;
+    uint64_t shCompileNs = 0;
+    uint64_t shStickyHit = 0;
+    uint64_t shStickyMiss = 0;
+    uint64_t pipeKeyNs = 0;
+    uint64_t pipeLookupNs = 0;
+    uint64_t pipeCreateNs = 0;
+    uint64_t pipeStickyHit = 0;
+    uint64_t pipeStickyMiss = 0;
+    uint64_t geomVbCopyNs = 0;
+    uint64_t geomIbCopyNs = 0;
+    uint64_t geomCopySmall = 0;
+    uint64_t geomCopyLarge = 0;
+    uint64_t geomMaxCopy = 0;
+    uint64_t shKeyCmpNs = 0;
+    uint64_t shHashSkip = 0;
+    uint64_t shLastHit = 0;
+    uint64_t shLastMiss = 0;
+    uint64_t pipeLastHit = 0;
+    uint64_t pipeLastMiss = 0;
+    uint64_t pipeCacheLoadNs = 0;
+    uint64_t pipeCacheSaveNs = 0;
+    uint64_t pipeCacheBytesLoaded = 0;
+    uint64_t pipeCacheBytesSaved = 0;
+    uint64_t pipeCacheAccepted = 0;
+    uint64_t pipeCacheRejected = 0;
+    uint64_t pipeCacheCreateUses = 0;
+    uint64_t texRetireQueued = 0;
+    uint64_t texRetireDestroyed = 0;
+    uint64_t efbRetireQueued = 0;
+    uint64_t efbRetireDestroyed = 0;
+    uint64_t texGenerations = 0;
+    uint64_t retireWaitAll = 0;
+    uint64_t shutdownDrains = 0;
+    // A7u: architecture-boundary diagnostics
+    uint64_t backendInits = 0;
+    uint64_t backendInitFails = 0;
+    uint64_t gxCompatDraws = 0; // draws that entered via GX GfxDrawBatch adapter
+};
+VkGxStats VkGx_Stats();
+void VkGx_ResetStats();
+
+struct VkGxLastDrawInfo
+{
+    uint64_t drawId = 0;
+    int frameSlot = -1;
+    uint64_t xfBindOffset = 0;
+    uint64_t xfSlotBytes = 0;
+    uint64_t xfGeneration = 0;
+    uint64_t xfBufHandle = 0;
+    uint64_t descSetHandle = 0;
+    uint64_t pipelineHandle = 0;
+    uint64_t fenceHandle = 0;
+    bool fenceSubmitted = false;
+    uint64_t vsKeyHash = 0;
+    uint64_t psKeyHash = 0;
+};
+VkGxLastDrawInfo VkGx_LastDrawInfo();
+
+bool VkGx_DrawOptEnabled();
+bool VkGx_GeomStreamOptEnabled();
+bool VkGx_XfUploadOptEnabled();
+bool VkGx_ShaderPipeOptEnabled();
+bool VkGx_GeomCopyOptEnabled();
+bool VkGx_ShaderLookupOptEnabled();
+bool VkGx_PipelineCacheOptEnabled();
+
+void VkGx_NoteUnsupported(const char* op);
+void VkGx_NoteGxCompatDraw();

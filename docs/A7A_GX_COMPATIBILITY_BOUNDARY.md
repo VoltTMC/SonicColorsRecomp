@@ -73,3 +73,7 @@ Guest-visible order is preserved by the GX thread: state updates flush pending g
 ## Unsupported / fallback
 
 Missing shader keys, device-lost, oversized draws: existing `VkGx_Draw` / FlushVulkan behaviour (notes, latches, logs). No new opt-in flags.
+
+## A7u
+
+Native Vulkan backend lives under `runtime/render/vulkan/`. GX compatibility translates into sealed native requests; see `A7U_NATIVE_VULKAN_BACKEND.md`.

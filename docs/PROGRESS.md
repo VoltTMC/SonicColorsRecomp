@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-01 — A7u: separate native Vulkan backend from GX compatibility
+
+**Direct `main`.** Moves Vulkan execution to `runtime/render/vulkan/` (`vulkan_backend.*`, device/SPV). GX staging adapters remain in `runtime/gx/vk/vk_gx_compat.cpp`. EFB copies take `NativeEfbCopyRequest`; `vulkan_backend.h` excludes `gfx_draw` / private GX protocol headers. Ops types in `native_operations.h`. `scr_a7u_vulkan_backend_boundary_test` enforces include/`g_gx` rules. Linux A7a–A7u + Wine A7u/A7t/A7s/A7r PASS; RTX 3080 `--vk-smoke` OK; ~55s gameplay ~3001 XFB `a7tAttPub=2` `a7tAttLook=524364/524364` `a7tAttMiss=0` `a7rFrmFail=0/0` `a7sRtFail=0` `unsup=0` — no FPS claim. A5q outdoor visuals still unsigned-off.
+
 ## 2026-12-01 — A7t: native render-target attachment resource ownership
 
 **Direct `main`.** Extends A7s/A7q: sealed `AttachmentRef` resources (`acquired`, colour/depth roles); host lookup by exact id+generation; Vulkan `ResolveSealedTargetAttachments` replaces `RequireSealedPrimaryTarget`; backend binds map refs→`Img*`. Sync / single-EFB behaviour unchanged. `scr_a7t_native_target_resources_test` + A7a–A7s regression (Linux + Wine/MinGW). Docs `A7T_*`. RTX 3080: `--vk-smoke` OK; ~901 XFB `a7tAttPub=2` `a7tAttLook=154690/154690` `a7tAttMiss=0` `a7sRtFail=0` `a7rFrmFail=0/0` `unsup=0` — no FPS claim. A5q outdoor visuals still unsigned-off.

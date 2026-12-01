@@ -98,3 +98,7 @@ A7a–A7t (native rendering boundary): `docs/A7A_*`…`docs/A7T_*` — seal XF, 
 5. Cursor AppImage can break stock `CMAKE_ROOT`; use `./scripts/cmake.sh`.
 
 Quality inventory: `docs/QUALITY_AUDIT.md`.
+
+## A7u native Vulkan backend
+
+Vulkan execution is under `runtime/render/vulkan/`, separated from GX protocol interpretation in `runtime/gx/`. See `docs/A7U_NATIVE_VULKAN_BACKEND.md`.

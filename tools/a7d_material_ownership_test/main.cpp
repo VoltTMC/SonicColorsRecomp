@@ -33,7 +33,7 @@ bool VkGx_ClearEfb(int, int, int, int, float, float, float, float, float, bool, 
     return true;
 }
 bool VkGx_PresentXfb(int, int, int, int, std::string&) { return true; }
-bool VkGx_CopyEfbToTexture(const GfxEfbCopyRequest&, std::string&) { return true; }
+bool VkGx_CopyEfbToTexture(const NativeEfbCopyRequest&, std::string&) { return true; }
 
 static HostVertex g_v[3]{};
 static uint32_t g_i[3] = {0, 1, 2};

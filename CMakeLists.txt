@@ -980,6 +980,40 @@ if(WIN32 OR LINUX)
                                                                          RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
                                                                          RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
 
+    # A7u: native Vulkan backend boundary (include rules + sealed contracts; no GPU).
+    add_executable(scr_a7u_vulkan_backend_boundary_test EXCLUDE_FROM_ALL
+                   tools/a7u_vulkan_backend_boundary_test/main.cpp
+                   runtime/gx/native_render.cpp
+                   runtime/render/native_resource_layout.cpp
+                   runtime/render/native_resource_lifetime.cpp
+                   runtime/render/native_frame.cpp
+                   runtime/render/native_render_target.cpp
+                   runtime/render/native_shader_parameters.cpp
+                   runtime/gx/texture_decode.cpp
+                   runtime/render/native_texture.cpp
+                   runtime/render/native_shader_ir.cpp
+                   runtime/render/native_vertex_layout.cpp
+                   runtime/render/native_draw.cpp
+                   runtime/render/native_pipeline.cpp
+                   runtime/gx/shadergen_glsl.cpp)
+    target_include_directories(scr_a7u_vulkan_backend_boundary_test PRIVATE runtime)
+    target_compile_definitions(scr_a7u_vulkan_backend_boundary_test PRIVATE
+                               SCR_REPO_ROOT=\"${CMAKE_SOURCE_DIR}\")
+    if(LINUX)
+        target_compile_options(scr_a7u_vulkan_backend_boundary_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(scr_a7u_vulkan_backend_boundary_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    if(MINGW)
+        target_compile_options(scr_a7u_vulkan_backend_boundary_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(scr_a7u_vulkan_backend_boundary_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    if(MSVC_FRONTEND)
+        target_compile_options(scr_a7u_vulkan_backend_boundary_test PRIVATE /EHsc /utf-8)
+    endif()
+    set_target_properties(scr_a7u_vulkan_backend_boundary_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                                         RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                                         RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+
     # A7e: clear / EFB / XFB NativeRender facades (VkGx stubbed; no GPU).
     foreach(a7e_t scr_a7e_clear_facade_test scr_a7e_efb_facade_test scr_a7e_xfb_facade_test)
         if(a7e_t STREQUAL "scr_a7e_clear_facade_test")

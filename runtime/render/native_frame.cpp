@@ -1,4 +1,5 @@
 #include "native_frame.h"
+#include "gx/native_render.h"
 
 #include <cstring>
 

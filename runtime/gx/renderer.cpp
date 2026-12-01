@@ -4572,7 +4572,8 @@ static void DoEFBCopy()
                              "a7qTexGen={} a7qWaitAll={} a7qShutdownDrain={} "
                              "a7rFrmCmd={} a7rFrmEnd={} a7rFrmFail={}/{} "
                              "a7sRtSeal={} a7sPkt/Clr/Efb={}/{}/{} a7sRtFail={} "
-                             "a7tAttPub={} a7tAttLook={}/{} a7tAttMiss={}",
+                             "a7tAttPub={} a7tAttLook={}/{} a7tAttMiss={} "
+                             "a7uInit={}/{} a7uGxCompat={}",
                              g_framesPresented, st.draws, st.vertices, st.indices, st.pipelineHits,
                              st.pipelineMisses, st.shaderCacheHits, st.shaderCacheMisses, st.spvCompileOk,
                              st.spvCompileFail, st.texUploads, st.texCacheHits, st.texCacheHashMiss,
@@ -4622,7 +4623,8 @@ static void DoEFBCopy()
                              nr.rtSealFails, NativeRenderTarget::GetStats().attachmentsPublished,
                              NativeRenderTarget::GetStats().attachmentLookupHits,
                              NativeRenderTarget::GetStats().attachmentLookups,
-                             NativeRenderTarget::GetStats().attachmentLookupMisses);
+                             NativeRenderTarget::GetStats().attachmentLookupMisses,
+                             st.backendInits, st.backendInitFails, st.gxCompatDraws);
                 }
             }
             if (clear) ClearEFB(sx, sy, sx + sw, sy + sh);

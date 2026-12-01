@@ -21,7 +21,7 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error);
 bool VkGx_ClearEfb(int x0, int y0, int x1, int y1, float r, float g, float b, float a, float depth,
                    bool clearColor, bool clearDepth, std::string& error);
 bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error);
-bool VkGx_CopyEfbToTexture(const GfxEfbCopyRequest& req, std::string& error);
+bool VkGx_CopyEfbToTexture(const NativeEfbCopyRequest& req, std::string& error);
 
 namespace
 {

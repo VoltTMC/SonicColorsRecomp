@@ -22,6 +22,7 @@
 | GPU resource lifetime | **Formalise** | **A7q:** packet `RetainTable` + A5q fence retire; invalidation ≠ destroy |
 | Frame execution boundary | **Formalise** | **A7r:** ordered `FrameCommand` stream; VK `ExecuteFrameCommand` (Sync) |
 | Render targets / attachments | **Translate once** | **A7s/A7t:** `NativeRenderTarget::Target` + exact AttachmentRefs; VK `ResolveSealedTargetAttachments` (no primary singleton) |
+| Vulkan backend organisation | **Separate** | **A7u:** `runtime/render/vulkan/` executes sealed native requests; GX adapters in `runtime/gx/vk/` |
 | `GfxDrawBatch` draw submit | **Replace with native implementation** (in progress) | Contract established; seal path live |
 | Pipeline/shader modules | **Replace with native** (already host) | A5o/A5p + A7k native pipe key; SPIR-V cache; promote opts after A5q |
 | EFB/XFB present | **Translate once** (A7e facades) | Guest PE/VI orchestration retained; VK gets sealed host requests |
@@ -36,11 +37,11 @@
 4. **Render-pass / clear / EFB / XFB** — **A7e** done; **A7m** EFB freshness.  
 5. **Presentation depth** — further host swapchain ownership vs guest XFB (study; high risk; VI pacing stays guest).
 
-## Next concrete milestone (post-A7t)
+## Next concrete milestone (post-A7u)
 
 IR-keyed module cache / D3D HLSL migration; deeper host present — after A5q outdoor visual sign-off. Keep Sync submit; no render-graph rewrite.
 
-**Tests:** `scr_a7a`–`scr_a7t_*`; `scr_a5q_*`; TR1 Vulkan smoke; no visual claim without A5q outdoor harness.
+**Tests:** `scr_a7a`–`scr_a7u_*`; `scr_a5q_*`; TR1 Vulkan smoke; no visual claim without A5q outdoor harness.
 
 ## Dependencies that block removal
 

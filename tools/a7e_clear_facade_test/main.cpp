@@ -39,7 +39,7 @@ bool VkGx_ClearEfb(int x0, int y0, int x1, int y1, float r, float g, float b, fl
     return true;
 }
 bool VkGx_PresentXfb(int, int, int, int, std::string&) { return true; }
-bool VkGx_CopyEfbToTexture(const GfxEfbCopyRequest&, std::string&) { return true; }
+bool VkGx_CopyEfbToTexture(const NativeEfbCopyRequest&, std::string&) { return true; }
 
 bool VkGx_ExecuteFrameCommand(const NativeRender::FrameCommand& cmd, std::string& error)
 {
@@ -54,15 +54,7 @@ bool VkGx_ExecuteFrameCommand(const NativeRender::FrameCommand& cmd, std::string
                              cmd.clear.clearDepth, error);
     }
     if (cmd.kind == NativeRender::CmdKind::EfbCopy)
-    {
-        GfxEfbCopyRequest gx{};
-        gx.sx = cmd.efb.sx; gx.sy = cmd.efb.sy; gx.sw = cmd.efb.sw; gx.sh = cmd.efb.sh;
-        gx.destAddr = cmd.efb.destKey; gx.fmt = cmd.efb.fmt; gx.intensity = cmd.efb.intensity;
-        gx.depthSrc = cmd.efb.depthSrc; gx.half = cmd.efb.half; gx.gxFrame = cmd.efb.gxFrame;
-        gx.ramHash = cmd.efb.ramHash; gx.ramSize = cmd.efb.ramSize;
-        gx.hasRamFingerprint = cmd.efb.hasRamFingerprint;
-        return VkGx_CopyEfbToTexture(gx, error);
-    }
+        return VkGx_CopyEfbToTexture(cmd.efb, error);
     if (cmd.kind == NativeRender::CmdKind::XfbPresent)
         return VkGx_PresentXfb(cmd.xfb.sx, cmd.xfb.sy, cmd.xfb.sw, cmd.xfb.sh, error);
     return true;

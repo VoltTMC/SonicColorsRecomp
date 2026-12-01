@@ -1,5 +1,5 @@
 // A4e TEV: GX Flush → Vulkan DrawIndexed (generated TEV shaders, 8× texture).
-#include "vk_gx.h"
+#include "vulkan_backend.h"
 #include "vk_device.h"
 #include "vk_spv_embed.h"
 #include "vk_spv_compile.h"
@@ -10,21 +10,19 @@
 #include "../../ios/nand_autosave.h"
 #include "../../ui/overlay.h"
 #include "../../ui/overlay_vk.h"
-#include "../gfx_native.h"
-#include "../native_render.h"
-#include "../present_layout.h"
-#include "../video.h"
-#include "../shadergen.h"
-#include "../shadergen_glsl.h"
-#include "../../render/native_draw.h"
-#include "../../render/native_pipeline.h"
-#include "../../render/native_frame.h"
-#include "../../render/native_render_target.h"
-#include "../../render/native_resource_layout.h"
-#include "../../render/native_shader_ir.h"
-#include "../../render/native_shader_parameters.h"
-#include "../../render/native_vertex_layout.h"
-#include "../vertex_loader.h"
+#include "../../gx/gfx_native.h"
+#include "../../gx/native_render.h"
+#include "../../gx/present_layout.h"
+#include "../../gx/video.h"
+#include "../../gx/shadergen.h"
+#include "../native_draw.h"
+#include "../native_pipeline.h"
+#include "../native_frame.h"
+#include "../native_render_target.h"
+#include "../native_resource_layout.h"
+#include "../native_shader_ir.h"
+#include "../native_shader_parameters.h"
+#include "../native_vertex_layout.h"
 
 #include <algorithm>
 #include <chrono>
@@ -2535,11 +2533,13 @@ bool VkGx_Init(const VkGxInitOptions& opt, std::string& error)
     if (!Vk_IsReady())
     {
         error = "Vk_Init must succeed before VkGx_Init";
+        s_stats.backendInitFails++;
         return false;
     }
     if (!LoadFns())
     {
         error = "failed to load Vulkan device functions for GX";
+        s_stats.backendInitFails++;
         return false;
     }
     s_scale = std::max(1, opt.efbScale);
@@ -2918,6 +2918,7 @@ bool VkGx_Init(const VkGxInitOptions& opt, std::string& error)
     ClearLastLookupCaches();
     InitPipelineCacheLocked();
     s_active = true;
+    s_stats.backendInits++;
     s_deviceLost = false;
     s_frameIdx = 0;
     s_xfUploaded = false;
@@ -3091,21 +3092,7 @@ bool VkGx_ExecuteFrameCommand(const NativeRender::FrameCommand& cmd, std::string
                 return false;
             }
         }
-        GfxEfbCopyRequest gx{};
-        gx.sx = cmd.efb.sx;
-        gx.sy = cmd.efb.sy;
-        gx.sw = cmd.efb.sw;
-        gx.sh = cmd.efb.sh;
-        gx.destAddr = cmd.efb.destKey;
-        gx.fmt = cmd.efb.fmt;
-        gx.intensity = cmd.efb.intensity;
-        gx.depthSrc = cmd.efb.depthSrc;
-        gx.half = cmd.efb.half;
-        gx.gxFrame = cmd.efb.gxFrame;
-        gx.ramHash = cmd.efb.ramHash;
-        gx.ramSize = cmd.efb.ramSize;
-        gx.hasRamFingerprint = cmd.efb.hasRamFingerprint;
-        return VkGx_CopyEfbToTexture(gx, error);
+        return VkGx_CopyEfbToTexture(cmd.efb, error);
     }
     case NativeRender::CmdKind::XfbPresent:
         return VkGx_PresentXfb(cmd.xfb.sx, cmd.xfb.sy, cmd.xfb.sw, cmd.xfb.sh, error);
@@ -3199,11 +3186,15 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
         return false; // caller may log; latch prevents further GPU work
     }
 
-    // A7h: stride comes from sealed packed layout (not sizeof(HostVertex)).
-    const uint32_t vstride = packet.layout
-                                 ? packet.layout->stride
-                                 : (packet.vertStride ? packet.vertStride : (uint32_t)sizeof(HostVertex));
-    if (!vstride || (packet.vertCount && !packet.layout))
+    // A7u: stride from sealed packet / layout only (no HostVertex / GX loader).
+    const uint32_t vstride = packet.layout ? packet.layout->stride
+                                   : (packet.vertStride ? packet.vertStride : 0u);
+    if (!vstride)
+    {
+        error = "vulkan: draw packet missing vertex stride";
+        return false;
+    }
+    if (packet.vertCount && !packet.layout)
     {
         VkGx_NoteUnsupported("missing-native-vertex-layout");
         return true;
@@ -3772,18 +3763,6 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
     return true;
 }
 
-bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
-{
-    // Compatibility path: sealed batch → packet → DrawPacket (not the Sync hot path).
-    NativeDrawPacket packet{};
-    if (!NativeRender_AssembleDrawPacket(batch, packet))
-    {
-        if (batch.indexCount == 0) return true;
-        error = "VkGx_Draw: incomplete sealed batch for packet";
-        return false;
-    }
-    return VkGx_DrawPacket(packet, error);
-}
 
 bool VkGx_ClearEfb(int x0, int y0, int x1, int y1, float r, float g, float b, float a, float depth,
                    bool clearColor, bool clearDepth, std::string& error)
@@ -4311,6 +4290,11 @@ void VkGx_ResetStats()
 
 VkGxLastDrawInfo VkGx_LastDrawInfo() { return s_lastDraw; }
 
+void VkGx_NoteGxCompatDraw()
+{
+    s_stats.gxCompatDraws++;
+}
+
 void VkGx_NoteUnsupported(const char* op)
 {
     if (!op) return;
@@ -4323,7 +4307,7 @@ void VkGx_NoteUnsupported(const char* op)
 
 // Record region snap + format convert into an already-begun command buffer.
 // Caller owns EFB-pass state (must EndEfbPass first) and submission/retirement.
-static void RecordEfbCopyCommands(FrameSlot& fr, const GfxEfbCopyRequest& req, EfbCopyCacheEntry& entry,
+static void RecordEfbCopyCommands(FrameSlot& fr, const NativeEfbCopyRequest& req, EfbCopyCacheEntry& entry,
                                   uint32_t rw, uint32_t rh)
 {
     const int tsQ = TsBegin(fr.cmd, 0);
@@ -4430,7 +4414,7 @@ static void RecordEfbCopyCommands(FrameSlot& fr, const GfxEfbCopyRequest& req, E
     TsEnd(fr.cmd, tsQ);
 }
 
-bool VkGx_CopyEfbToTexture(const GfxEfbCopyRequest& req, std::string& error)
+bool VkGx_CopyEfbToTexture(const NativeEfbCopyRequest& req, std::string& error)
 {
     std::lock_guard lk(s_mu);
     if (!s_active)
@@ -4443,7 +4427,7 @@ bool VkGx_CopyEfbToTexture(const GfxEfbCopyRequest& req, std::string& error)
         error = "vulkan device previously lost";
         return false;
     }
-    if (req.sw <= 0 || req.sh <= 0 || !req.destAddr)
+    if (req.sw <= 0 || req.sh <= 0 || !req.destKey)
     {
         error = "invalid efb copy request";
         return false;
@@ -4452,7 +4436,7 @@ bool VkGx_CopyEfbToTexture(const GfxEfbCopyRequest& req, std::string& error)
     const uint32_t tw = req.half ? (uint32_t)std::max(1, req.sw / 2) : (uint32_t)req.sw;
     const uint32_t th = req.half ? (uint32_t)std::max(1, req.sh / 2) : (uint32_t)req.sh;
     const uint32_t rw = tw * (uint32_t)s_scale, rh = th * (uint32_t)s_scale;
-    const uint32_t key = EfbCopyKey(req.destAddr);
+    const uint32_t key = EfbCopyKey(req.destKey);
     const uint64_t regionPixels =
         (uint64_t)std::max(1, req.sw * s_scale) * (uint64_t)std::max(1, req.sh * s_scale);
 

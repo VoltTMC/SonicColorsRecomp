@@ -36,7 +36,7 @@ bool VkGx_ClearEfb(int, int, int, int, float, float, float, float, float, bool, 
     return true;
 }
 bool VkGx_PresentXfb(int, int, int, int, std::string&) { return true; }
-bool VkGx_CopyEfbToTexture(const GfxEfbCopyRequest&, std::string&) { return true; }
+bool VkGx_CopyEfbToTexture(const NativeEfbCopyRequest&, std::string&) { return true; }
 bool VkGx_QueryEfbCopyMeta(uint32_t, uint32_t&, uint32_t&, uint32_t&, uint32_t&) { return false; }
 bool VkGx_LookupEfbCopy(const NativeEfbCopyLookup&, VkImageView&, uint32_t&, uint32_t&)
 {

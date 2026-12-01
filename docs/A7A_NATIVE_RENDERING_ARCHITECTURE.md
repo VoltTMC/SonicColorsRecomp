@@ -112,3 +112,7 @@ A7a does **not** claim a speedup vs pre-seal Vulkan. Seal cost is one XF snapsho
 - [`A7E_NATIVE_CLEAR_OPERATIONS.md`](A7E_NATIVE_CLEAR_OPERATIONS.md) / [`A7E_NATIVE_EFB_OPERATIONS.md`](A7E_NATIVE_EFB_OPERATIONS.md) / [`A7E_NATIVE_XFB_PRESENTATION.md`](A7E_NATIVE_XFB_PRESENTATION.md) / [`A7E_OPERATION_OWNERSHIP_AND_LIFETIME.md`](A7E_OPERATION_OWNERSHIP_AND_LIFETIME.md)  
 - [`A5A_NATIVE_GRAPHICS_ARCHITECTURE_AUDIT.md`](A5A_NATIVE_GRAPHICS_ARCHITECTURE_AUDIT.md)  
 - [`A4C_VULKAN_GX_DRAW_PIPELINE.md`](A4C_VULKAN_GX_DRAW_PIPELINE.md)
+
+## A7u
+
+Native Vulkan backend lives under `runtime/render/vulkan/`. GX compatibility translates into sealed native requests; see `A7U_NATIVE_VULKAN_BACKEND.md`.

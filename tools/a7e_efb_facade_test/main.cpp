@@ -25,9 +25,9 @@ bool VkGx_ClearEfb(int, int, int, int, float, float, float, float, float, bool, 
     return true;
 }
 bool VkGx_PresentXfb(int, int, int, int, std::string&) { return true; }
-static GfxEfbCopyRequest g_lastGxReq{};
+static NativeEfbCopyRequest g_lastGxReq{};
 static int g_copyCalls = 0;
-bool VkGx_CopyEfbToTexture(const GfxEfbCopyRequest& req, std::string&)
+bool VkGx_CopyEfbToTexture(const NativeEfbCopyRequest& req, std::string&)
 {
     g_copyCalls++;
     g_lastGxReq = req;
@@ -47,15 +47,7 @@ bool VkGx_ExecuteFrameCommand(const NativeRender::FrameCommand& cmd, std::string
                              cmd.clear.clearDepth, error);
     }
     if (cmd.kind == NativeRender::CmdKind::EfbCopy)
-    {
-        GfxEfbCopyRequest gx{};
-        gx.sx = cmd.efb.sx; gx.sy = cmd.efb.sy; gx.sw = cmd.efb.sw; gx.sh = cmd.efb.sh;
-        gx.destAddr = cmd.efb.destKey; gx.fmt = cmd.efb.fmt; gx.intensity = cmd.efb.intensity;
-        gx.depthSrc = cmd.efb.depthSrc; gx.half = cmd.efb.half; gx.gxFrame = cmd.efb.gxFrame;
-        gx.ramHash = cmd.efb.ramHash; gx.ramSize = cmd.efb.ramSize;
-        gx.hasRamFingerprint = cmd.efb.hasRamFingerprint;
-        return VkGx_CopyEfbToTexture(gx, error);
-    }
+        return VkGx_CopyEfbToTexture(cmd.efb, error);
     if (cmd.kind == NativeRender::CmdKind::XfbPresent)
         return VkGx_PresentXfb(cmd.xfb.sx, cmd.xfb.sy, cmd.xfb.sw, cmd.xfb.sh, error);
     return true;
@@ -139,17 +131,9 @@ int main()
     Expect(g_copyCalls == 0, "no VkGx copy when inactive");
     Expect(NativeRender_Stats().efbExecs >= 1, "efb exec counted");
 
-    // Simulate active path conversion fields by calling seal→Gfx mapping via Clear inactive:
-    // When active, NativeRender maps destKey→destAddr + fingerprint. Unit-check mapping here:
-    GfxEfbCopyRequest mapped{};
-    mapped.destAddr = sealed.destKey;
-    mapped.ramHash = sealed.ramHash;
-    mapped.ramSize = sealed.ramSize;
-    mapped.hasRamFingerprint = sealed.hasRamFingerprint;
-    mapped.sx = sealed.sx;
-    mapped.sw = sealed.sw;
-    Expect(mapped.destAddr == 0x1000 && mapped.hasRamFingerprint && mapped.ramHash == 0xABCDEFULL,
-           "host mapping retains fingerprint");
+    // A7u: sealed NativeEfbCopyRequest is the Vulkan input (no GfxEfbCopyRequest).
+    Expect(sealed.destKey == 0x1000 && sealed.hasRamFingerprint && sealed.ramHash == 0xABCDEFULL,
+           "sealed native request retains fingerprint");
 
     if (g_fails)
     {
