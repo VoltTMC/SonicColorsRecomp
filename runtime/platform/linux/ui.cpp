@@ -190,8 +190,34 @@ bool UiWindow_GetPixelSize(uint32_t& outW, uint32_t& outH)
 
 void UiWindow_Destroy()
 {
-    if (s_launcher) SDL_DestroyWindow(s_launcher);
+    if (s_launcher)
+    {
+        // A7w: hide before destroy so a lingering mapped surface cannot sit beside the game window.
+        SDL_HideWindow(s_launcher);
+        SDL_DestroyWindow(s_launcher);
+    }
     s_launcher = nullptr;
+    // Drain deferred destroy/unmap events so the next game window is the only live surface.
+    SDL_Event e;
+    while (SDL_PollEvent(&e))
+    {
+    }
+    int n = 0;
+    SDL_Window** wins = SDL_GetWindows(&n);
+    if (n > 0)
+    {
+        for (int i = 0; i < n; i++)
+        {
+            int lw = 0, lh = 0, pw = 0, ph = 0;
+            SDL_GetWindowSize(wins[i], &lw, &lh);
+            SDL_GetWindowSizeInPixels(wins[i], &pw, &ph);
+            LOG_WARN("launcher handoff: leftover SDL window id={} title='{}' logical={}x{} pixel={}x{} flags=0x{:x}",
+                     (unsigned)SDL_GetWindowID(wins[i]), SDL_GetWindowTitle(wins[i]), lw, lh, pw, ph,
+                     (unsigned)SDL_GetWindowFlags(wins[i]));
+        }
+    }
+    else
+        LOG_INFO("launcher handoff: no leftover SDL windows");
 }
 
 // ---------------------------------------------------------------- the desktop

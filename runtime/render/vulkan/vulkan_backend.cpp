@@ -7,6 +7,7 @@
 #include "../../config.h"
 #include "../../log.h"
 #include "../../platform/platform.h"
+#include "../../platform/window.h"
 #include "../../ios/nand_autosave.h"
 #include "../../ui/overlay.h"
 #include "../../ui/overlay_vk.h"
@@ -3987,6 +3988,20 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
     int32_t dx1 = (int32_t)(lb.x + lb.w), dy1 = (int32_t)(lb.y + lb.h);
     if (dx1 <= dx0) dx1 = dx0 + 1;
     if (dy1 <= dy0) dy1 = dy0 + 1;
+    // A7w: one-shot present geometry log (window vs swapchain vs letterbox).
+    {
+        static bool s_loggedPresentGeom = false;
+        if (!s_loggedPresentGeom)
+        {
+            s_loggedPresentGeom = true;
+            int cw = 0, ch = 0;
+            Window_ClientSize(cw, ch);
+            LOG_INFO("vulkan present: window={}x{} swapchain={}x{} xfb={}x{}@{},{} letterbox=({},{}){}x{} "
+                     "widescreen={} integerScale={}",
+                     cw, ch, ext.width, ext.height, sw, sh, sx, sy, dx0, dy0, dx1 - dx0, dy1 - dy0,
+                     g_videoConfig.widescreen ? 1 : 0, g_videoConfig.integerScale ? 1 : 0);
+        }
+    }
     blit.dstOffsets[0] = { dx0, dy0, 0 };
     blit.dstOffsets[1] = { dx1, dy1, 1 };
     // Clear letterbox bars (blit alone leaves stale edge pixels).

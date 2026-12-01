@@ -144,7 +144,39 @@ static void CreateOnMain(void* userdata)
     if (p->fullscreen)
         SDL_SetWindowFullscreen(s_window, true);
     SDL_HideCursor();   // the game draws its own Wii Remote pointer
+    // A7w: Wayland applies fullscreen asynchronously. Pump until the drawable size
+    // settles so the first Vulkan swapchain is not created at the pre-fullscreen size
+    // (which shows as a small top-left buffer on a black fullscreen shell).
     UpdateSize();
+    const int wantW = s_pixelW, wantH = s_pixelH;
+    for (int i = 0; i < 120; i++)
+    {
+        SDL_Event e;
+        while (SDL_PollEvent(&e))
+        {
+            if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || e.type == SDL_EVENT_WINDOW_RESIZED)
+                UpdateSize();
+        }
+        UpdateSize();
+        if (p->fullscreen)
+        {
+            const Uint32 flags = SDL_GetWindowFlags(s_window);
+            if ((flags & SDL_WINDOW_FULLSCREEN) && (s_pixelW != wantW || s_pixelH != wantH) &&
+                s_pixelW >= 320 && s_pixelH >= 240)
+                break;
+            if ((flags & SDL_WINDOW_FULLSCREEN) && i >= 8 && s_pixelW >= 320 && s_pixelH >= 240)
+                break;
+        }
+        else if (s_pixelW >= 320 && s_pixelH >= 240)
+            break;
+        SDL_Delay(8);
+    }
+    UpdateSize();
+    if (p->fullscreen || s_pixelW != wantW || s_pixelH != wantH)
+        s_resized = true; // first present re-syncs swapchain if Vk_Init raced the settle
+    LOG_INFO("window: created id={} title='{}' logical={}x{} pixel={}x{} flags=0x{:x} fullscreen={}",
+             (unsigned)SDL_GetWindowID(s_window), title, s_windowW, s_windowH, (int)s_pixelW, (int)s_pixelH,
+             (unsigned)SDL_GetWindowFlags(s_window), p->fullscreen ? 1 : 0);
     s_lastWindowedW = p->width;
     s_lastWindowedH = p->height;
     s_focused = (SDL_GetWindowFlags(s_window) & SDL_WINDOW_INPUT_FOCUS) != 0;

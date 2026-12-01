@@ -61,6 +61,9 @@ uint64_t Vk_PresentSerial();
 
 // Recreate swapchain after resize (or out-of-date). Safe no-op if not ready.
 bool Vk_RecreateSwapchain(std::string& error);
+// A7w: if the host drawable changed (Window_TakeResized / size mismatch), recreate.
+// Call before acquire/present so letterbox + blit target the live window.
+bool Vk_SyncSwapchainToWindow(std::string& error);
 // Called after a successful swapchain recreate (overlay framebuffers, etc.).
 void Vk_SetSwapchainRecreateHook(void (*fn)());
 // Live vsync/present-mode change (recreates swapchain). A6f launcher ApplyLive.

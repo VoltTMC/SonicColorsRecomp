@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-01 — A7w: duplicate windows + Vulkan fullscreen presentation
+
+**Direct `main`.** Root causes: (1) launcher handoff could leave a mapped SDL surface; hide+destroy + event drain. (2) Vulkan never polled `Window_TakeResized` (D3D11 did), and Wayland fullscreen settle raced the first swapchain — a stale small extent under a fullscreen shell looked like a second 640×480 top-left surface on a dark/empty display. Fix: pump settle in `Window_Create`, `Vk_SyncSwapchainToWindow` on acquire, `Scr_ChooseSwapchainExtent`. Docs `A7W_WINDOW_AND_PRESENTATION.md`; `scr_a7w_*` tests. Linux+Wine A7w PASS; RTX 3080 fullscreen 1920×1080 window=swapchain, letterbox fill 1920×1080; windowed 1912×1040 matched; EFB shots show menus/cutscenes with normal brightness (`out/a7w_shots/`). A5q outdoor visuals still unsigned-off — no FPS claim.
+
 ## 2026-12-01 — A7v: Vulkan-only renderer / D3D11 retirement
 
 **Direct `main`.** Removes D3D11/DXGI/DXVK/vkd3d from the app; `Flush` is Vulkan-only; launcher uses SDL3 Renderer ImGui; A5l–A5p opts default on; `scr_a7v_*` tests. Linux A7a–A7v + Wine A7v PASS; RTX 3080 `--vk-smoke` + ~70s `--skip-launcher` gameplay: device RTX 3080, swapchain 1280×720 mailbox, `unsup=0`, A5l–A5p logged on, overlay=ok — no FPS claim. A5q outdoor visuals still unsigned-off.

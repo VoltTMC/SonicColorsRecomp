@@ -1,5 +1,6 @@
 #include "vk_device.h"
 
+#include "../../gx/swapchain_extent.h"
 #include "../../log.h"
 #include "../../platform/window.h"
 
@@ -490,14 +491,24 @@ static bool CreateSwapchainObjects(std::string& error)
                 if (m == VK_PRESENT_MODE_IMMEDIATE_KHR) { presentMode = m; break; }
     }
 
-    if (caps.currentExtent.width != UINT32_MAX)
-        s_extent = caps.currentExtent;
-    else
+    // A7w: honour WSI currentExtent when set; for 0×0 / UINT32_MAX fall back to the
+    // host drawable (Window_ClientSize). Avoids a stale pre-fullscreen extent on Wayland.
     {
-        int cw = 1280, ch = 720;
+        int cw = 0, ch = 0;
         Window_ClientSize(cw, ch);
-        s_extent.width = std::clamp((uint32_t)cw, caps.minImageExtent.width, caps.maxImageExtent.width);
-        s_extent.height = std::clamp((uint32_t)ch, caps.minImageExtent.height, caps.maxImageExtent.height);
+        const ScrSwapchainExtent chosen =
+            Scr_ChooseSwapchainExtent(caps.currentExtent.width, caps.currentExtent.height,
+                                      caps.minImageExtent.width, caps.minImageExtent.height,
+                                      caps.maxImageExtent.width, caps.maxImageExtent.height, cw, ch);
+        s_extent.width = chosen.width;
+        s_extent.height = chosen.height;
+        if ((caps.currentExtent.width == 0 && caps.currentExtent.height == 0) ||
+            (cw > 0 && ch > 0 && ((uint32_t)cw != s_extent.width || (uint32_t)ch != s_extent.height)))
+        {
+            LOG_INFO("vulkan: swapchain extent pick caps={}x{} client={}x{} → {}x{}",
+                     caps.currentExtent.width, caps.currentExtent.height, cw, ch, s_extent.width,
+                     s_extent.height);
+        }
     }
 
     uint32_t imageCount = std::max(caps.minImageCount, s_preferredImageCount);
@@ -931,6 +942,21 @@ bool Vk_RecreateSwapchain(std::string& error)
     return true;
 }
 
+bool Vk_SyncSwapchainToWindow(std::string& error)
+{
+    if (!s_device || !s_swapchain) return true;
+    // Match pre-A7v D3D11 Video_Present: only recreate when the window reports a resize.
+    // Continuous client-vs-extent compares can thrash when WSI currentExtent lags SDL.
+    if (!Window_TakeResized()) return true;
+    int cw = 0, ch = 0;
+    Window_ClientSize(cw, ch);
+    if (cw < 1 || ch < 1) return true; // minimized
+    if ((uint32_t)cw == s_extent.width && (uint32_t)ch == s_extent.height) return true;
+    LOG_INFO("vulkan: sync swapchain to window (was {}x{}, client={}x{})", s_extent.width, s_extent.height, cw,
+             ch);
+    return Vk_RecreateSwapchain(error);
+}
+
 void Vk_SetSwapchainRecreateHook(void (*fn)()) { s_swapchainRecreateHook = fn; }
 
 bool Vk_SamplerAnisotropyEnabled() { return s_samplerAnisotropy; }
@@ -1068,6 +1094,10 @@ bool Vk_AcquireImage(uint32_t& imageIndex, std::string& error)
         error = "Vulkan not ready";
         return false;
     }
+    // A7w: D3D11 Video_Present polled Window_TakeResized every frame; Vulkan must too.
+    // NVIDIA Wayland often returns SUCCESS (not OUT_OF_DATE) with a stale extent.
+    if (!Vk_SyncSwapchainToWindow(error)) return false;
+
     const uint32_t fi = s_syncFrame % kSyncFrames;
     pfn_vkWaitForFences(s_device, 1, &s_inFlight[fi], VK_TRUE, UINT64_MAX);
     VkResult ar =

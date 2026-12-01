@@ -172,8 +172,16 @@ bool UiWindow_GetPixelSize(uint32_t& outW, uint32_t& outH)
 
 void UiWindow_Destroy()
 {
-    if (s_launcher) SDL_DestroyWindow(s_launcher);
+    if (s_launcher)
+    {
+        SDL_HideWindow(s_launcher);
+        SDL_DestroyWindow(s_launcher);
+    }
     s_launcher = nullptr;
+    SDL_Event e;
+    while (SDL_PollEvent(&e))
+    {
+    }
     if (SUCCEEDED(s_co)) CoUninitialize();
     s_co = E_FAIL;
 }

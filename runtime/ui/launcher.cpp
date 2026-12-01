@@ -771,10 +771,12 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     ImGui_ImplSDLRenderer3_Shutdown();
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext(imgui);
+    // A7w: tear down SDL_Renderer before the window; hide+destroy is owned by UiWindow_Destroy.
     if (s_renderer) { SDL_DestroyRenderer(s_renderer); s_renderer = nullptr; }
+    if (s_window) SDL_HideWindow(s_window);
     UiWindow_Destroy();
     s_window = nullptr;
     if (play) dataDir = st.data.string();
-    LOG_INFO("launcher: {}", play ? "play" : "quit");
+    LOG_INFO("launcher: {}", play ? "play (handoff to game window)" : "quit");
     return play;
 }

@@ -303,8 +303,17 @@ void Renderer_Init()
     if (g_config.texturePack) HiRes_Init(g_config.texturePackDir);
     g_asyncShaders = g_config.asyncShaders;
     s_ready = true;
-    LOG_INFO("renderer=vulkan: GX path active on '{}' (overlay={})",
-             Vk_SelectedDeviceName(), Overlay_Ready() ? "ok" : "off");
+    {
+        // A7w: catch a drawable settle that completed after Vk_Init (Wayland fullscreen).
+        std::string syncErr;
+        if (!Vk_SyncSwapchainToWindow(syncErr) && !syncErr.empty())
+            LOG_WARN("renderer: initial swapchain sync: {}", syncErr);
+        int cw = 0, ch = 0;
+        Window_ClientSize(cw, ch);
+        const VkExtent2D ext = Vk_GetSwapchainExtent();
+        LOG_INFO("renderer=vulkan: GX path active on '{}' (overlay={}) window={}x{} swapchain={}x{}",
+                 Vk_SelectedDeviceName(), Overlay_Ready() ? "ok" : "off", cw, ch, ext.width, ext.height);
+    }
 }
 
 // ------------------------------------------------------------------ state -> keys
