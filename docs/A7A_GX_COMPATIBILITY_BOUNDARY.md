@@ -24,6 +24,7 @@ Vulkan records draws from a sealed batch and executes clear/EFB/XFB from sealed
 | `xfmem` | Host snapshot arena after seal | Independent of later `g_gx` / guest mutation |
 | `vsKey` / `psKey` | Shared host shader-identity cache (A7d) | Equality via `memcmp`; hash accelerator only |
 | `nativeShader` | Interned `NativeShader::Program` (A7f) | Typed IR; GLSL gen must not read GX keys |
+| `nativeVertexLayout` | Interned `NativeVertex::Layout` (A7g) | HostVertex schema + presence; VK VI from layout |
 | `vs` / `ps` + blend/depth/cull/vp | Per-draw material slot (A7d) | Independent when identities are shared |
 | Resource handles inside VK | Frame/fence lifetime | Host-owned (`VkGx` caches); retirement after fences (A5q) |
 
@@ -34,7 +35,7 @@ Keep here while guest semantics require it:
 - Write-gather FIFO, PI watermarks, PE token/finish  
 - Display-list record/playback (`0x40`)  
 - CP / BP / XF register decode into `g_gx`  
-- Vertex attribute layout from VAT/CP  
+- Vertex attribute layout from VAT/CP → `NativeVertex::Layout` (A7g)  
 - TEV/BP → `VSKey`/`PSKey` generation  
 - Texture format decode (CMPR/CI/etc.)  
 - EFB copy triggers and XFB present orchestration (parameter capture → NativeRender)  

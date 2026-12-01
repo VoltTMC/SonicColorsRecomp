@@ -2828,6 +2828,7 @@ static bool FlushVulkan()
     batch.vertCount = (uint32_t)s_verts.size();
     batch.indices = s_indices.data();
     batch.indexCount = (uint32_t)s_indices.size();
+    // A7g: SealGeom interns NativeVertex::Layout from vsKey.components (same as s_batchComponents).
     batch.xfmem = reinterpret_cast<const float*>(g_gx.xfmem);
     // A4n: D3D uploads 0x680 floats; Vulkan previously copied 0x1000 (xfregs live elsewhere).
     // SCR_A4N_XF_FULL=1 restores the A4m 0x1000 payload for A/B byte comparisons.
@@ -3779,6 +3780,7 @@ void Render_Draw(int prim, int vat, uint32_t count, const uint8_t* data, const V
         Flush();
     s_topo = topo;
     s_batchComponents = comps;
+    s_batchLayout = layout; // retained for diagnostics; host layout uses components
 
     // A3v: skip non-player draws BEFORE vertex decode during player-only mid.
     // Interleaved env draws (~23k) were dominating mid CPU via Decode.
@@ -4406,7 +4408,8 @@ static void DoEFBCopy()
                              "a7cTexIdOnly={} a7cTexEfb={} a7cSamp={} a7cTexFail={} a7cTexEnt={} "
                              "a7dMatSeal={} a7dMatShare={} a7dMatFail={} a7dShaderIds={} "
                              "a7eClear={}/{} a7eEfb={}/{} a7eXfb={}/{} a7eFail={}/{}/{} "
-                             "a7fIr={} a7fHit/miss={}/{} a7fUnique={} a7fFail={}",
+                             "a7fIr={} a7fHit/miss={}/{} a7fUnique={} a7fFail={} "
+                             "a7gLay={} a7gHit/miss={}/{} a7gUnique={} a7gFail={} a7gMatchFail={}",
                              g_framesPresented, st.draws, st.vertices, st.indices, st.pipelineHits,
                              st.pipelineMisses, st.shaderCacheHits, st.shaderCacheMisses, st.spvCompileOk,
                              st.spvCompileFail, st.texUploads, st.texCacheHits, st.texCacheHashMiss,
@@ -4426,7 +4429,10 @@ static void DoEFBCopy()
                              nr.clearSeals, nr.clearExecs, nr.efbSeals, nr.efbExecs, nr.xfbSeals,
                              nr.xfbExecs, nr.clearFails, nr.efbFails, nr.xfbFails,
                              nr.shaderIrTranslations, nr.shaderIrInternHits, nr.shaderIrInternMisses,
-                             nr.shaderIrUnique, nr.shaderIrFails);
+                             nr.shaderIrUnique, nr.shaderIrFails,
+                             nr.vertLayoutTranslations, nr.vertLayoutInternHits,
+                             nr.vertLayoutInternMisses, nr.vertLayoutUnique, nr.vertLayoutFails,
+                             nr.vertLayoutMatchFails);
                 }
             }
             if (clear) ClearEFB(sx, sy, sx + sw, sy + sh);

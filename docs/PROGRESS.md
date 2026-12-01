@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-01 — A7g: native vertex layout
+
+**Direct `main`.** Introduces `runtime/render/native_vertex_layout.*`: GX VCD/VAT → typed immutable `NativeVertex::Layout` (HostVertex schema + presence); Vulkan pipeline vertex input derived from layout (no live VCD/VAT). SealGeom interns layout onto `GfxDrawBatch`; PipeKey includes layout identity (collision-safe). Sync / A5o–A5p / A7a–A7f unchanged. `scr_a7g_native_vertex_layout_test` + A7a–A7f regression. Docs `A7G_*`. RTX 3080 smoke; no speedup claimed. A5q outdoor visuals still unsigned-off. D3D11 still uses fixed HostVertex input without the IR.
+
 ## 2026-12-01 — A7f: host-native shader / material IR
 
 **Direct `main`.** Introduces `runtime/render/native_shader_ir.*`: GX `VSKey`/`PSKey` → typed immutable `NativeShader::Program`; Vulkan GLSL generation consumes IR only (no live `g_gx` / key bitfields). SealMaterial interns IR onto `GfxDrawBatch`. Sync / A5o–A5p caches / A7a–A7e ownership unchanged. `scr_a7f_native_shader_ir_test` + A7a–A7e regression. Docs `A7F_*`. RTX 3080 smoke; no speedup claimed. A5q outdoor visuals still unsigned-off.

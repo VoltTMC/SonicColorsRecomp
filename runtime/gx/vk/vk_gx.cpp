@@ -17,6 +17,7 @@
 #include "../shadergen.h"
 #include "../shadergen_glsl.h"
 #include "../../render/native_shader_ir.h"
+#include "../../render/native_vertex_layout.h"
 #include "../vertex_loader.h"
 
 #include <algorithm>
@@ -155,12 +156,20 @@ struct PipeKey
     uint8_t hasDestAlpha = 0; // GX pixel format RGBA6
     uint16_t blendMode = 0;   // GX BP 0x41 & 0xFFFF (enable + factors + subtract)
     uint64_t vsHash = 0, psHash = 0;
+    // A7g: interned layout pointer is identity (hash is lookup accelerator only).
+    uint64_t layoutHash = 0;
+    const NativeVertex::Layout* layout = nullptr;
     bool operator==(const PipeKey& o) const
     {
-        return topo == o.topo && cull == o.cull && depthWrite == o.depthWrite && depthTest == o.depthTest &&
-               depthCompare == o.depthCompare && colorWriteMask == o.colorWriteMask &&
-               hasDestAlpha == o.hasDestAlpha && blendMode == o.blendMode && vsHash == o.vsHash &&
-               psHash == o.psHash;
+        if (!(topo == o.topo && cull == o.cull && depthWrite == o.depthWrite && depthTest == o.depthTest &&
+              depthCompare == o.depthCompare && colorWriteMask == o.colorWriteMask &&
+              hasDestAlpha == o.hasDestAlpha && blendMode == o.blendMode && vsHash == o.vsHash &&
+              psHash == o.psHash && layoutHash == o.layoutHash))
+            return false;
+        // Collision-safe: pointer identity after Intern, else deep compare.
+        if (layout == o.layout) return true;
+        if (!layout || !o.layout) return false;
+        return *layout == *o.layout;
     }
 };
 struct PipeKeyHash
@@ -173,9 +182,22 @@ struct PipeKeyHash
         h ^= (size_t)k.blendMode + 0x9e3779b9u + (h << 6) + (h >> 2);
         h ^= k.vsHash + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
         h ^= k.psHash + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+        h ^= k.layoutHash + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
         return h;
     }
 };
+
+static VkFormat HostFormatToVk(NativeVertex::HostFormat f)
+{
+    switch (f)
+    {
+    case NativeVertex::HostFormat::F32x3: return VK_FORMAT_R32G32B32_SFLOAT;
+    case NativeVertex::HostFormat::F32x2: return VK_FORMAT_R32G32_SFLOAT;
+    case NativeVertex::HostFormat::Unorm8x4: return VK_FORMAT_R8G8B8A8_UNORM;
+    case NativeVertex::HostFormat::U32x3: return VK_FORMAT_R32G32B32_UINT;
+    }
+    return VK_FORMAT_UNDEFINED;
+}
 
 static VkBlendFactor GxBlendSrcToVk(uint32_t f, bool hasAlpha)
 {
@@ -1626,7 +1648,8 @@ static bool LookupEfbCopyLocked(uint32_t destAddr, VkImageView& outView, uint32_
     return true;
 }
 
-static VkPipeline GetOrCreatePipe(const PipeKey& key, std::string& error)
+static VkPipeline GetOrCreatePipe(const PipeKey& key, const NativeVertex::Layout* layout,
+                                  std::string& error)
 {
     const uint64_t tL0 = MonoNs();
     auto it = s_pipes.find(key);
@@ -1638,33 +1661,51 @@ static VkPipeline GetOrCreatePipe(const PipeKey& key, std::string& error)
     }
     s_stats.pipelineMisses++;
 
-    VkVertexInputBindingDescription bind{};
-    bind.binding = 0;
-    bind.stride = sizeof(HostVertex);
-    bind.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+    // A7g: derive Vulkan vertex input from host-native layout (not GX VCD/VAT).
+    NativeVertex::Layout fallback{};
+    if (!layout)
+    {
+        if (!NativeVertex::FromHostComponents(0, fallback))
+        {
+            error = "native vertex layout missing";
+            return VK_NULL_HANDLE;
+        }
+        layout = &fallback;
+    }
+    if (layout->stride == 0 || layout->attrCount == 0 || layout->attrCount > 16)
+    {
+        error = "invalid native vertex layout";
+        return VK_NULL_HANDLE;
+    }
 
-    VkVertexInputAttributeDescription attrs[] = {
-        { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, (uint32_t)offsetof(HostVertex, pos) },
-        { 1, 0, VK_FORMAT_R32G32B32_SFLOAT, (uint32_t)offsetof(HostVertex, nrm) },
-        { 2, 0, VK_FORMAT_R32G32B32_SFLOAT, (uint32_t)offsetof(HostVertex, bin) },
-        { 3, 0, VK_FORMAT_R32G32B32_SFLOAT, (uint32_t)offsetof(HostVertex, tan) },
-        { 4, 0, VK_FORMAT_R8G8B8A8_UNORM, (uint32_t)offsetof(HostVertex, col[0]) },
-        { 5, 0, VK_FORMAT_R8G8B8A8_UNORM, (uint32_t)offsetof(HostVertex, col[1]) },
-        { 6, 0, VK_FORMAT_R32G32_SFLOAT, (uint32_t)offsetof(HostVertex, tex[0]) },
-        { 7, 0, VK_FORMAT_R32G32_SFLOAT, (uint32_t)offsetof(HostVertex, tex[1]) },
-        { 8, 0, VK_FORMAT_R32G32_SFLOAT, (uint32_t)offsetof(HostVertex, tex[2]) },
-        { 9, 0, VK_FORMAT_R32G32_SFLOAT, (uint32_t)offsetof(HostVertex, tex[3]) },
-        { 10, 0, VK_FORMAT_R32G32_SFLOAT, (uint32_t)offsetof(HostVertex, tex[4]) },
-        { 11, 0, VK_FORMAT_R32G32_SFLOAT, (uint32_t)offsetof(HostVertex, tex[5]) },
-        { 12, 0, VK_FORMAT_R32G32_SFLOAT, (uint32_t)offsetof(HostVertex, tex[6]) },
-        { 13, 0, VK_FORMAT_R32G32_SFLOAT, (uint32_t)offsetof(HostVertex, tex[7]) },
-        { 14, 0, VK_FORMAT_R32G32B32_UINT, (uint32_t)offsetof(HostVertex, mtx) },
-    };
+    VkVertexInputBindingDescription bind{};
+    bind.binding = layout->binding;
+    bind.stride = layout->stride;
+    bind.inputRate = layout->rate == NativeVertex::InputRate::PerVertex ? VK_VERTEX_INPUT_RATE_VERTEX
+                                                                         : VK_VERTEX_INPUT_RATE_INSTANCE;
+
+    VkVertexInputAttributeDescription attrs[16]{};
+    uint32_t nAttr = 0;
+    for (uint32_t i = 0; i < layout->attrCount && i < 16; i++)
+    {
+        const NativeVertex::Attribute& a = layout->attrs[i];
+        const VkFormat fmt = HostFormatToVk(a.format);
+        if (fmt == VK_FORMAT_UNDEFINED)
+        {
+            error = "unsupported host vertex format";
+            return VK_NULL_HANDLE;
+        }
+        attrs[nAttr].location = a.location;
+        attrs[nAttr].binding = layout->binding;
+        attrs[nAttr].format = fmt;
+        attrs[nAttr].offset = a.offset;
+        nAttr++;
+    }
 
     VkPipelineVertexInputStateCreateInfo vi{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
     vi.vertexBindingDescriptionCount = 1;
     vi.pVertexBindingDescriptions = &bind;
-    vi.vertexAttributeDescriptionCount = (uint32_t)(sizeof(attrs) / sizeof(attrs[0]));
+    vi.vertexAttributeDescriptionCount = nAttr;
     vi.pVertexAttributeDescriptions = attrs;
 
     VkPipelineInputAssemblyStateCreateInfo ia{ VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
@@ -3281,6 +3322,8 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
     pk.depthCompare = batch.depthCompare;
     pk.vsHash = vsHash;
     pk.psHash = psHash;
+    pk.layout = batch.nativeVertexLayout;
+    pk.layoutHash = batch.nativeVertexLayout ? NativeVertex::Hash(*batch.nativeVertexLayout) : 0;
     s_stats.pipeKeyNs += MonoNs() - tPk0;
     VkPipeline pipe = VK_NULL_HANDLE;
     const bool a5oPipe = a5oSh; // same switch: sticky pipe rides with shader-pipe opt
@@ -3303,7 +3346,7 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
     {
         if (a5oPipe) s_stats.pipeStickyMiss++;
         if (a5pLook) s_stats.pipeLastMiss++;
-        pipe = GetOrCreatePipe(pk, error);
+        pipe = GetOrCreatePipe(pk, batch.nativeVertexLayout, error);
         pipeResolved = pipe != VK_NULL_HANDLE;
     }
     if (a5oPipe && pipe)

@@ -71,6 +71,14 @@ struct NativeRenderStats
     uint64_t shaderIrUnique = 0;
     uint64_t shaderIrFails = 0;
 
+    // A7g native vertex layout
+    uint64_t vertLayoutTranslations = 0;
+    uint64_t vertLayoutInternHits = 0;
+    uint64_t vertLayoutInternMisses = 0;
+    uint64_t vertLayoutUnique = 0;
+    uint64_t vertLayoutFails = 0;
+    uint64_t vertLayoutMatchFails = 0;
+
     // A7e clear / EFB / XFB facades
     uint64_t clearSeals = 0;
     uint64_t clearExecs = 0;

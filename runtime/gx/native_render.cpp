@@ -1,5 +1,6 @@
 #include "native_render.h"
 #include "../render/native_shader_ir.h"
+#include "../render/native_vertex_layout.h"
 
 #include <algorithm>
 #include <cstring>
@@ -114,6 +115,7 @@ void ClearGeomPointers(GfxDrawBatch& batch)
     batch.vertCount = 0;
     batch.indices = nullptr;
     batch.indexCount = 0;
+    batch.nativeVertexLayout = nullptr;
 }
 
 bool SealXf(GfxDrawBatch& batch)
@@ -184,6 +186,34 @@ bool SealGeom(GfxDrawBatch& batch)
     std::memcpy(dst.indices.data(), batch.indices, (size_t)ibytes);
     batch.verts = batch.vertCount ? dst.verts.data() : nullptr;
     batch.indices = dst.indices.data();
+
+    // A7g: seal host-native vertex layout (immutable; independent of later VCD/VAT).
+    {
+        NativeVertex::Layout lay{};
+        std::string err;
+        uint32_t mask = 0;
+        if (batch.nativeVertexLayout)
+            mask = batch.nativeVertexLayout->attribMask;
+        else if (batch.hasShaderKeys)
+            mask = batch.vsKey.components;
+        if (!NativeVertex::FromHostComponents(mask, lay, &err))
+        {
+            s_stats.vertLayoutFails++;
+            ClearGeomPointers(batch);
+            batch.nativeVertexLayout = nullptr;
+            return false;
+        }
+        const uint64_t beforeHits = NativeVertex::Stats().cacheHits;
+        const uint64_t beforeMiss = NativeVertex::Stats().cacheMisses;
+        batch.nativeVertexLayout = NativeVertex::Intern(lay);
+        s_stats.vertLayoutTranslations++;
+        if (NativeVertex::Stats().cacheHits > beforeHits)
+            s_stats.vertLayoutInternHits++;
+        if (NativeVertex::Stats().cacheMisses > beforeMiss)
+            s_stats.vertLayoutInternMisses++;
+        s_stats.vertLayoutUnique = NativeVertex::Stats().uniqueLayouts;
+    }
+
     s_geomWrite++;
     s_stats.geomSeals++;
     s_stats.vertSealBytes += vbytes;
@@ -637,6 +667,13 @@ bool SealMaterial(GfxDrawBatch& batch)
             if (NativeShader::Stats().cacheMisses > beforeMiss)
                 s_stats.shaderIrInternMisses++;
             s_stats.shaderIrUnique = NativeShader::Stats().uniquePrograms;
+
+            // A7g: match sealed vertex layout against shader inputs when present.
+            if (batch.nativeVertexLayout &&
+                !NativeVertex::MatchesShader(*batch.nativeVertexLayout, *dst.nativeShader, &err))
+            {
+                s_stats.vertLayoutMatchFails++;
+            }
         }
     }
     ApplyMaterialSlot(batch, dst);

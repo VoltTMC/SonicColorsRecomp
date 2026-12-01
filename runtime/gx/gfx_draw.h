@@ -6,6 +6,7 @@
 #include "shadergen.h"
 #include "vertex_loader.h"
 #include "../render/native_shader_ir.h"
+#include "../render/native_vertex_layout.h"
 
 #include <cstdint>
 
@@ -88,6 +89,9 @@ struct GfxDrawBatch
     uint32_t vertCount = 0;
     const uint32_t* indices = nullptr; // uint32 host indices (loader expands GX formats)
     uint32_t indexCount = 0;
+    // A7g: interned host-native vertex layout (HostVertex schema + presence mask).
+    // Set at the GX boundary / SealGeom; Vulkan must not read VCD/VAT.
+    const NativeVertex::Layout* nativeVertexLayout = nullptr;
 
     // After NativeRender_SealDrawBatch (A7a): host XF snapshot (never g_gx.xfmem).
     // Flush may temporarily set g_gx.xfmem; Seal retargets before Vulkan records.

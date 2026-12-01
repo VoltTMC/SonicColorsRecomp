@@ -13,9 +13,10 @@ Recompiled DOL / GX SDK (CPU fiber)
   → RunCommands: CP / XF / BP / prim                   [gx_fifo.cpp → g_gx]
   → Render_Draw → VertexLoader_Decode                  [renderer.cpp, vertex_loader.*]
   → FlushVulkan → GfxDrawBatch                         [gfx_draw.h]
-  → NativeRender_SealDrawBatch / SubmitDraw            [native_render.*]  ← A7a–A7d + A7f IR
+  → NativeRender_SealDrawBatch / SubmitDraw            [native_render.*]  ← A7a–A7d + A7f/A7g
   → NativeShader_FromGxKeys / Intern                   [render/native_shader_ir.*] ← A7f
-  → VkGx_Draw → Generate*Glsl(IR) / rings / draw       [vk/vk_gx.cpp]
+  → NativeVertex::FromHostComponents / Intern          [render/native_vertex_layout.*] ← A7g
+  → VkGx_Draw → Generate*Glsl(IR) / VI from layout     [vk/vk_gx.cpp]
   → NativeRender_Clear / CopyEfb / PresentXfb          [native_render.*]  ← A7e
   → VkGx_ClearEfb / CopyEfbToTexture / PresentXfb      [vk/vk_gx.cpp]
 ```
@@ -30,6 +31,7 @@ D3D11 still uses `Flush()` → direct D3D binds (not the A7a seal path). Vulkan 
 | `batch.tex[]` | **A7c:** shared host pixel cache + sealed sampler values; EFB/identity-only without rgba | Host-owned |
 | `batch.vsKey` / `psKey` / `vs` / `ps` / blend·depth | **A7d:** shared shader identity + per-draw param slots | Host-owned |
 | `batch.nativeShader` | **A7f:** typed `NativeShader::Program` for Vulkan GLSL | Host-owned |
+| `batch.nativeVertexLayout` | **A7g:** typed `NativeVertex::Layout` for Vulkan VI | Host-owned |
 | `batch.xfmem` | **A7a:** host snapshot in `NativeRender` (never `g_gx.xfmem`) | Host-owned |
 | `vs` / `ps` / `vsKey` / `psKey` | Value members of batch | Host-owned (keys still GX-shaped IR) |
 | viewport / scissor / cull / topo / blend | Copied scalars on batch | Host-owned |
