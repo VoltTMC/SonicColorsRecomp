@@ -116,3 +116,12 @@ Checklist via `matrix` / `matrix-run`. **Not run** on this short-outdoor pass (d
 | TR1 outdoor HUD | short pairs + dumps | short pairs + dumps | **no** (not signed off) |
 
 **Do not close A5q / PR #11 as visually complete.** 700s outdoor + RCA + full matrix remain required for visual acceptance.
+
+## Long outdoor blocker (2026-12-01 continuation)
+
+- Short-capture analysis + harness fixes pushed (`147da66`).
+- Vulkan ~21s = harness `timeout=480` at ~3 XFB/s (not hang).
+- Pairing: hard `SCRIPT_TOL` → 0 equivalent short pairs (`dScript≈129` previously).
+- First `d3d11_long`: 79.3s outdoor then XFB softlock at script_t≈248 (A tap / UI); mitigated by omitting outdoor A + outdoor-only stall credit.
+- **≥700s outdoor blocked on TR1 entry:** fresh NAND + `a5q_tr1_enter` world-map LEFT/UP consistently yields `stg510` or no stage; 15+ seed attempts failed for `stg110`. Re-entry / RIGHT-nav probes in progress.
+- Do not visually sign off. PR #11 remains open.
