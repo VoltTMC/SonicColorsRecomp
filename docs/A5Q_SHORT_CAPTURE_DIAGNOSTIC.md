@@ -107,3 +107,9 @@ Mitigation: omit outdoor `A` taps after script t≥160 in `a5q_tr1_enter.txt` (s
 ## 9. Completion vs this note
 
 This document satisfies continuation criterion **(1)** short-capture analysis. Criterion **(2)** Vulkan 21s cause is harness timeout + ~3 XFB/s outdoor. Long outdoor, RCA, matrix, and visual sign-off remain open.
+
+## 10. TR1 entry NAND dependency
+
+Fresh `tools/setup_a2g_test_nand.sh` fixtures + world-map LEFT/UP currently bias to `stg510` or no stage.
+`out/a1b_nand` (copied to `out/test_nand`) successfully yields `stg110` with `a5q_tr1_enter.txt`.
+Do **not** reseed over a working TR1 NAND between paired D3D/VK long runs.
