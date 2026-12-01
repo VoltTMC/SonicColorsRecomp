@@ -11,11 +11,13 @@
 #include "../platform/sdl_gamepad.h"
 #include "../platform/window.h"
 #include "../log.h"
+#include "../audio/music_mod.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -192,9 +194,10 @@ static double ScriptElapsedSec()
         // behind presented XFBs on some paths, freezing menu navigation mid-load.
         extern uint32_t g_framesPresented;
         const uint64_t xfb = g_framesPresented ? (uint64_t)g_framesPresented : Perf_XfbFrameIndex();
-        // If unique XFB stalls (pause/UI softlock), pure XFB pacing freezes the script
-        // forever. Advance by wall-clock only while stalled so later inputs can dismiss UI.
-        // When XFB resumes, freeze the wall credit so D3D/VK parity stays XFB-based.
+        // If unique XFB stalls during outdoor gameplay (pause/UI), pure XFB pacing freezes
+        // the script forever. Advance by wall-clock only while stalled so later inputs can
+        // dismiss UI. Do NOT unstick during title/menus — brief load hitches would burn
+        // world-map inputs and desync planet selection (stg510 vs stg110).
         static uint64_t s_lastXfb = 0;
         static uint64_t s_lastXfbWallMs = 0;
         static double s_stallCreditSec = 0.0;
@@ -207,18 +210,20 @@ static double ScriptElapsedSec()
         }
         else if (s_lastXfbWallMs != 0)
         {
+            const char* st = MusicMod_CurrentStage();
+            const bool outdoor = st && st[0] && std::strncmp(st, "stg", 3) == 0;
             const uint64_t stalledMs = nowMs - s_lastXfbWallMs;
-            if (stalledMs > 2000)
+            if (outdoor && stalledMs > 5000)
             {
-                const double add = (double)(stalledMs - 2000) / 1000.0 - s_stallCreditSec;
+                const double add = (double)(stalledMs - 5000) / 1000.0 - s_stallCreditSec;
                 if (add > 0.0)
                 {
                     s_stallCreditSec += add;
                     if (!s_stallLog)
                     {
                         s_stallLog = 1;
-                        LOG_WARN("A5q: XFB pace stall >2s at xfb={} — applying wall-clock script credit (softlock unstick)",
-                                 (unsigned long long)xfb);
+                        LOG_WARN("A5q: outdoor XFB pace stall >5s at xfb={} stage={} — wall script credit",
+                                 (unsigned long long)xfb, st);
                     }
                 }
             }
