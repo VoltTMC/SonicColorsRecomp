@@ -31,6 +31,7 @@ Vulkan records draws from a sealed batch and executes clear/EFB/XFB from sealed
 | `NativeEfbCopyLookup` | Boundary dest-RAM fingerprint (A7m) | VK EFB cache freshness; no PhysPtr in backend |
 | `NativeTexture::Upload` | Boundary decode → host RGBA8 (A7n) | VK staging/upload; no GX format decode in backend |
 | `NativeShader::Parameters` | FillVS/PS → FromLegacyConstants (A7o) | VK dynUbo via GpuVertex/FragmentUbo serialize |
+| `NativeResource::Layout` / `Bindings` | FromProgram + sealed tex (A7p) | VK DSL + sticky/usedMaps; no live GX tex units |
 | `verts` (post-seal) | Packed bytes in A7b arena (A7h/A7i) | A7i writes packed at decode; seal adopts |
 | `indices` (post-seal) | Host U32 in A7b arena (A7b/A7j) | Expanded from GX prims; validated vs verts |
 | `vs` / `ps` + blend/depth/cull/vp | Per-draw material slot (A7d); pipe fields also in A7k | Independent when identities are shared; vp/scissor stay dynamic |

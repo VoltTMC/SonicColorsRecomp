@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-01 — A7p: native shader resource layout and bindings
+
+**Direct `main`.** Extends A7c/A7f/A7l/A7n/A7o: `NativeResource::Layout` / `Bindings`; layout from `NativeShader::Program`; sealed on `NativeDrawPacket`; Vulkan DSL derived from native layout; sticky/usedMaps consume sealed bindings (no mutable GX). Sync / A5o–A5q unchanged. `scr_a7p_native_resource_binding_test` + A7a–A7o regression (Linux + Wine/MinGW). Docs `A7P_*`. RTX 3080: `--vk-smoke` OK; ~901 XFB `a7pResLay=62960` `a7pResBind=62960` `a7pResFail=0` `unsup=0` — no FPS claim. A5q outdoor visuals still unsigned-off.
+
 ## 2026-12-01 — A7o: native shader parameters and GPU UBO layout
 
 **Direct `main`.** Extends A7d/A7f/A7l: `NativeShader::Parameters` + `GpuVertexUbo`/`GpuFragmentUbo`; SealMaterial translates FillVS/PS into host params; `NativeDrawPacket` carries `shaderParams` (not `VSConstants`/`PSConstants`); Vulkan dynUbo upload serializes native params only. Sync / shader identity unchanged. `scr_a7o_native_shader_parameters_test` + A7a–A7n regression. Docs `A7O_*`. RTX 3080: `--vk-smoke` OK; ~901 XFB `a7oParamSeal=68419` `a7oParamMiB=48.55` `unsup=0` — no FPS claim. A5q outdoor visuals still unsigned-off.

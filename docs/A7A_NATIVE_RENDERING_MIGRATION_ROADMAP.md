@@ -18,6 +18,7 @@
 | XF matrices for draws | **Translate once** | **A7a done:** seal into host snapshot before VK |
 | Texture decode + cache | **Translate once** | **A7n:** `NativeTexture::Upload` + decode into A7c host cache at boundary; **A7c** samplers; VkGx uploads RGBA8 only (A5q) |
 | TEV → shader keys | **Translate once** | **A7d** keys + **A7f** IR + **A7o** `NativeShader::Parameters` / Gpu UBO layout |
+| Shader resource bind | **Translate once** | **A7p:** `NativeResource::Layout`/`Bindings`; VK DSL + sticky from sealed packet |
 | `GfxDrawBatch` draw submit | **Replace with native implementation** (in progress) | Contract established; seal path live |
 | Pipeline/shader modules | **Replace with native** (already host) | A5o/A5p + A7k native pipe key; SPIR-V cache; promote opts after A5q |
 | EFB/XFB present | **Translate once** (A7e facades) | Guest PE/VI orchestration retained; VK gets sealed host requests |
@@ -32,11 +33,11 @@
 4. **Render-pass / clear / EFB / XFB** — **A7e** done; **A7m** EFB freshness.  
 5. **Presentation depth** — further host swapchain ownership vs guest XFB (study; high risk; VI pacing stays guest).
 
-## Next concrete milestone (post-A7o)
+## Next concrete milestone (post-A7p)
 
 IR-keyed module cache / D3D HLSL migration; deeper host present — after A5q outdoor visual sign-off. Keep Sync submit; no render-graph rewrite.
 
-**Tests:** `scr_a7a`–`scr_a7o_*`; `scr_a5q_*`; TR1 Vulkan smoke; no visual claim without A5q outdoor harness.
+**Tests:** `scr_a7a`–`scr_a7p_*`; `scr_a5q_*`; TR1 Vulkan smoke; no visual claim without A5q outdoor harness.
 
 ## Dependencies that block removal
 

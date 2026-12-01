@@ -18,6 +18,7 @@
 #include "../shadergen_glsl.h"
 #include "../../render/native_draw.h"
 #include "../../render/native_pipeline.h"
+#include "../../render/native_resource_layout.h"
 #include "../../render/native_shader_ir.h"
 #include "../../render/native_shader_parameters.h"
 #include "../../render/native_vertex_layout.h"
@@ -259,6 +260,7 @@ std::unordered_map<uint64_t, VkShaderModule> s_vsModuleCache;
 std::unordered_map<uint64_t, VkShaderModule> s_fsModuleCache;
 std::unordered_map<uint32_t, VkSampler> s_samplerCache;
 VkDescriptorSetLayout s_dsl = VK_NULL_HANDLE;
+const NativeResource::Layout* s_a7pDslLayout = nullptr; // host layout that produced s_dsl
 VkPipelineLayout s_pipeLayout = VK_NULL_HANDLE;
 VkDescriptorPool s_descPool = VK_NULL_HANDLE;
 std::vector<VkDescriptorSet> s_frameDescSets;
@@ -339,8 +341,11 @@ struct StickyDesc
     VkDescriptorSet set = VK_NULL_HANDLE;
     uint32_t dynOffs[2]{};
     NativeShader::Parameters params{};
+    NativeResource::Bindings bindings{};
 };
 StickyDesc s_stickyDesc{};
+uint64_t s_a7pLayoutOk = 0;
+uint64_t s_a7pBindUse = 0;
 int s_drawOpt = -1; // SCR_A5L_VULKAN_DRAW_OPT
 int s_geomStreamOpt = -1; // SCR_A5M_VULKAN_GEOMETRY_STREAM_OPT
 int s_xfUploadOpt = -1; // SCR_A5N_VULKAN_XF_UPLOAD_OPT
@@ -1997,9 +2002,10 @@ static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView view
     }
 
     const bool a5l = DrawOptEnabled();
-    // A5l full sticky: same XF slot + textures/samplers + identical native params → reuse.
+    // A5l full sticky: XF + views/samps + native params + A7p host bindings → reuse.
     if (a5l && s_stickyDesc.valid && s_stickyDesc.key == key && batch.hasShaderParams &&
-        s_stickyDesc.params == batch.shaderParams)
+        s_stickyDesc.params == batch.shaderParams &&
+        (!batch.resourceBindings.sealed || s_stickyDesc.bindings == batch.resourceBindings))
     {
         outSet = s_stickyDesc.set;
         s_lastDynOffs[0] = s_stickyDesc.dynOffs[0];
@@ -2043,6 +2049,7 @@ static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView view
         s_stickyDesc.dynOffs[0] = s_lastDynOffs[0];
         s_stickyDesc.dynOffs[1] = s_lastDynOffs[1];
         s_stickyDesc.params = batch.shaderParams;
+        if (batch.resourceBindings.sealed) s_stickyDesc.bindings = batch.resourceBindings;
         s_stats.descStickyPartial++;
         return true;
     }
@@ -2062,6 +2069,7 @@ static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView view
                 s_stickyDesc.dynOffs[0] = s_lastDynOffs[0];
                 s_stickyDesc.dynOffs[1] = s_lastDynOffs[1];
                 s_stickyDesc.params = batch.shaderParams;
+                if (batch.resourceBindings.sealed) s_stickyDesc.bindings = batch.resourceBindings;
             }
             return true;
         }
@@ -2133,6 +2141,7 @@ static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView view
         s_stickyDesc.dynOffs[0] = s_lastDynOffs[0];
         s_stickyDesc.dynOffs[1] = s_lastDynOffs[1];
         s_stickyDesc.params = batch.shaderParams;
+        if (batch.resourceBindings.sealed) s_stickyDesc.bindings = batch.resourceBindings;
     }
     outSet = set;
     return true;
@@ -2721,26 +2730,39 @@ bool VkGx_Init(const VkGxInitOptions& opt, std::string& error)
     }
 
     {
-        VkDescriptorSetLayoutBinding binds[4]{};
-        binds[0].binding = 0;
-        binds[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        binds[0].descriptorCount = 1;
-        binds[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
-        // A4n: dynamic UBO offsets so texture+XF descriptor sets can be reused across draws.
-        binds[1].binding = 1;
-        binds[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
-        binds[1].descriptorCount = 1;
-        binds[1].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
-        binds[2].binding = 2;
-        binds[2].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
-        binds[2].descriptorCount = 1;
-        binds[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-        binds[3].binding = 3;
-        binds[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        binds[3].descriptorCount = 8;
-        binds[3].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        // A7p: derive VkDescriptorSetLayout from the host-native Colors resource layout
+        // (no GX registers). Equivalent Layouts share this single set-0 DSL.
+        NativeShader::Program emptyProg{};
+        NativeResource::Layout colorsLayout = NativeResource::FromProgram(emptyProg);
+        s_a7pDslLayout = NativeResource::Intern(colorsLayout);
+        VkDescriptorSetLayoutBinding binds[8]{};
+        uint32_t bindCount = 0;
+        for (uint8_t i = 0; i < colorsLayout.slotCount && i < 8; i++)
+        {
+            const NativeResource::Slot& sl = colorsLayout.slots[i];
+            VkDescriptorSetLayoutBinding& b = binds[bindCount++];
+            b.binding = sl.binding;
+            b.descriptorCount = sl.count;
+            switch (sl.kind)
+            {
+            case NativeResource::Kind::StorageBuffer:
+                b.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                break;
+            case NativeResource::Kind::UniformBufferDynamic:
+                b.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+                break;
+            case NativeResource::Kind::CombinedImageSampler:
+                b.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                break;
+            }
+            b.stageFlags = 0;
+            if ((uint8_t)sl.stages & (uint8_t)NativeResource::StageMask::Vertex)
+                b.stageFlags |= VK_SHADER_STAGE_VERTEX_BIT;
+            if ((uint8_t)sl.stages & (uint8_t)NativeResource::StageMask::Fragment)
+                b.stageFlags |= VK_SHADER_STAGE_FRAGMENT_BIT;
+        }
         VkDescriptorSetLayoutCreateInfo lci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-        lci.bindingCount = 4;
+        lci.bindingCount = bindCount;
         lci.pBindings = binds;
         if (pfn_vkCreateDescriptorSetLayout(dev, &lci, nullptr, &s_dsl) != VK_SUCCESS)
         {
@@ -2824,6 +2846,7 @@ void VkGx_Shutdown()
     if (s_descPool) pfn_vkDestroyDescriptorPool(dev, s_descPool, nullptr);
     if (s_pipeLayout) pfn_vkDestroyPipelineLayout(dev, s_pipeLayout, nullptr);
     if (s_dsl) pfn_vkDestroyDescriptorSetLayout(dev, s_dsl, nullptr);
+    s_a7pDslLayout = nullptr;
     for (auto& kv : s_vsModuleCache)
         if (kv.second) pfn_vkDestroyShaderModule(dev, kv.second, nullptr);
     s_vsModuleCache.clear();
@@ -3265,9 +3288,20 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
     const uint64_t tTex0 = MonoNs();
     VkImageView texViews[8]{};
     VkSampler texSamps[8]{};
+    // A7p: prefer sealed resourceBindings.usedMaps; fall back to packet.usedMaps.
+    const uint32_t mapMask =
+        packet.resourceBindings.sealed ? packet.resourceBindings.usedMaps : packet.usedMaps;
+    if (packet.resourceBindings.sealed)
+    {
+        s_a7pBindUse++;
+        if (packet.resourceLayout && packet.resourceLayout->slotCount == 4 &&
+            packet.resourceLayout->slots[3].kind == NativeResource::Kind::CombinedImageSampler &&
+            packet.resourceLayout->slots[3].count == 8)
+            s_a7pLayoutOk++;
+    }
     for (int i = 0; i < 8; i++)
     {
-        if (packet.usedMaps & (1u << i))
+        if (mapMask & (1u << i))
         {
             if (!UploadTex(packet.tex[i], texViews[i], error)) return false;
             texSamps[i] = GetOrCreateSampler(packet.tex[i]);

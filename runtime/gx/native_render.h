@@ -27,6 +27,7 @@
 //
 // Sync submission / fences / queue behaviour are unchanged by A7a–A7e.
 #include "gfx_draw.h"
+#include "render/native_resource_layout.h"
 #include "render/native_texture.h"
 
 #include <cstdint>
@@ -80,6 +81,11 @@ struct NativeRenderStats
     uint64_t paramSeals = 0;
     uint64_t paramSealBytes = 0;
     uint64_t paramSerialize = 0; // counted when packet carries params (seal path)
+
+    // A7p: resource layout + bindings
+    uint64_t resLayouts = 0;
+    uint64_t resBinds = 0;
+    uint64_t resBindFails = 0;
 
     // A7f native shader IR
     uint64_t shaderIrTranslations = 0;
@@ -244,6 +250,10 @@ struct NativeDrawPacket
     // Textures / samplers (A7c) — host pixel refs + sealed sampler values
     GfxTexBind tex[8]{};
     uint32_t usedMaps = 0;
+
+    // A7p: shader resource requirements + resolved host bindings (no Vk*, no GX)
+    const NativeResource::Layout* resourceLayout = nullptr;
+    NativeResource::Bindings resourceBindings{};
 
     // Dynamic draw state (not pipeline identity)
     GfxViewport viewport{};

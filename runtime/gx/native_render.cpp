@@ -1,6 +1,7 @@
 #include "native_render.h"
 #include "../render/native_draw.h"
 #include "../render/native_pipeline.h"
+#include "../render/native_resource_layout.h"
 #include "../render/native_shader_ir.h"
 #include "../render/native_shader_parameters.h"
 #include "../render/native_texture.h"
@@ -1345,6 +1346,24 @@ bool NativeRender_AssembleDrawPacket(const GfxDrawBatch& sealedBatch, NativeDraw
     for (int i = 0; i < 8; i++)
         out.tex[i] = sealedBatch.tex[i];
 
+    // A7p: intern resource layout from native shader IR; seal host bindings.
+    if (out.shader)
+    {
+        NativeResource::Layout L = NativeResource::FromProgram(*out.shader);
+        out.resourceLayout = NativeResource::Intern(L);
+        s_stats.resLayouts++;
+        std::string bindErr;
+        if (!NativeResource::BuildBindings(out.resourceLayout, out.tex, out.usedMaps,
+                                           out.hasShaderParams != 0, out.resourceBindings, &bindErr))
+        {
+            s_stats.resBindFails++;
+            s_stats.packetFails++;
+            std::memset(&out, 0, sizeof(out));
+            return false;
+        }
+        s_stats.resBinds++;
+    }
+
     out.viewport = sealedBatch.viewport;
     out.scissor = sealedBatch.scissor;
 
@@ -1358,10 +1377,18 @@ bool NativeRender_DrawPacketIsComplete(const NativeDrawPacket& packet)
 {
     if (packet.schemaVersion != 1 || !packet.sealed) return false;
     if (packet.indexCount == 0) return true;
-    return packet.verts && packet.indices && packet.layout && packet.draw && packet.pipeline &&
-           packet.draw->schemaVersion == 1 && packet.pipeline->schemaVersion == 1 &&
-           packet.draw->indexCount == packet.indexCount &&
-           packet.draw->vertexCount == packet.vertCount;
+    if (!(packet.verts && packet.indices && packet.layout && packet.draw && packet.pipeline &&
+          packet.draw->schemaVersion == 1 && packet.pipeline->schemaVersion == 1 &&
+          packet.draw->indexCount == packet.indexCount &&
+          packet.draw->vertexCount == packet.vertCount))
+        return false;
+    // A7p: when a shader IR is present, resource layout/bindings must be sealed.
+    if (packet.shader)
+    {
+        if (!packet.resourceLayout || !packet.resourceBindings.sealed) return false;
+        if (packet.resourceBindings.layout != packet.resourceLayout) return false;
+    }
+    return true;
 }
 
 const NativeDrawPacket& NativeRender_LastDrawPacket() { return s_lastPacket; }
