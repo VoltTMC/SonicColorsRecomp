@@ -297,6 +297,7 @@ VkDeviceSize s_xfLastOff = 0;
 uint32_t s_xfLastBytes = 0;
 uint64_t s_xfLastGen = 0; // A5n: generation recorded for last uploaded/reused slot
 VkDeviceSize s_xfPrevBindOff = ~0ull; // A5n: prior draw bind offset (redundant-bind skip)
+VkGxLastDrawInfo s_lastDraw{}; // A5q DRAW_DUMP snapshot
 // A5n: CPU shadow of last uploaded payload — exact compares must not read the
 // host-visible XF ring while the GPU may be sampling it (avoids read/read contention).
 alignas(16) uint8_t s_xfLastCpu[kXfSlotBytes]{};
@@ -3321,6 +3322,31 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
     s_stats.indices += batch.indexCount;
     s_stats.drawEntryNs += MonoNs() - tDraw0;
     s_stats.drawRecordNs += MonoNs() - tDraw0; // legacy alias
+    // A5q: snapshot bind identity for DRAW_DUMP (cheap; always updated).
+    {
+        auto fnv = [](const void* p, size_t n) {
+            uint64_t h = 0xcbf29ce484222325ull;
+            const auto* b = static_cast<const uint8_t*>(p);
+            for (size_t i = 0; i < n; i++)
+            {
+                h ^= b[i];
+                h *= 0x100000001b3ull;
+            }
+            return h;
+        };
+        s_lastDraw.drawId = s_stats.draws;
+        s_lastDraw.frameSlot = s_frameIdx;
+        s_lastDraw.xfBindOffset = (uint64_t)s_xfBindOffset;
+        s_lastDraw.xfSlotBytes = (uint64_t)kXfSlotBytes;
+        s_lastDraw.xfGeneration = s_xfLastGen;
+        s_lastDraw.xfBufHandle = (uint64_t)(uintptr_t)s_xfBuf.buf;
+        s_lastDraw.descSetHandle = (uint64_t)(uintptr_t)drawSet;
+        s_lastDraw.pipelineHandle = (uint64_t)(uintptr_t)pipe;
+        s_lastDraw.fenceHandle = (uint64_t)(uintptr_t)f->fence;
+        s_lastDraw.fenceSubmitted = s_frameFenceSubmitted[s_frameIdx];
+        s_lastDraw.vsKeyHash = batch.hasShaderKeys ? fnv(&batch.vsKey, sizeof(batch.vsKey)) : 0;
+        s_lastDraw.psKeyHash = batch.hasShaderKeys ? fnv(&batch.psKey, sizeof(batch.psKey)) : 0;
+    }
     return true;
 }
 
@@ -3833,6 +3859,8 @@ void VkGx_ResetStats()
     s_stats = {};
     VkSpv_ResetStats();
 }
+
+VkGxLastDrawInfo VkGx_LastDrawInfo() { return s_lastDraw; }
 
 void VkGx_NoteUnsupported(const char* op)
 {

@@ -196,6 +196,24 @@ struct VkGxStats
 VkGxStats VkGx_Stats();
 void VkGx_ResetStats();
 
+// A5q RCA: last DrawIndexed bind/upload identity (for SCR_A5Q_DRAW_DUMP JSONL).
+struct VkGxLastDrawInfo
+{
+    uint64_t drawId = 0;
+    int frameSlot = -1;
+    uint64_t xfBindOffset = 0;
+    uint64_t xfSlotBytes = 0;
+    uint64_t xfGeneration = 0;
+    uint64_t xfBufHandle = 0;      // VkBuffer as uint64
+    uint64_t descSetHandle = 0;    // VkDescriptorSet as uint64
+    uint64_t pipelineHandle = 0;   // VkPipeline as uint64
+    uint64_t fenceHandle = 0;      // frame-slot fence governing reuse
+    bool fenceSubmitted = false;
+    uint64_t vsKeyHash = 0;
+    uint64_t psKeyHash = 0;
+};
+VkGxLastDrawInfo VkGx_LastDrawInfo();
+
 // A5l: SCR_A5L_VULKAN_DRAW_OPT=1 — sticky in-CB descriptor reuse + bind skip. Default off.
 bool VkGx_DrawOptEnabled();
 

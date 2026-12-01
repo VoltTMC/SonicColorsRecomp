@@ -178,7 +178,7 @@ static bool ScriptByXfb()
         const char* e2 = std::getenv("SCR_INPUT_SCRIPT_BY_XFB");
         s_scriptByXfb = ((e && e[0] && e[0] != '0') || (e2 && e2[0] && e2[0] != '0')) ? 1 : 0;
         if (s_scriptByXfb)
-            LOG_INFO("A5q: input script paced by XFB (Perf_XfbFrameIndex/60) for D3D/VK scene parity");
+            LOG_INFO("A5q: input script paced by XFB (g_framesPresented/60) for D3D/VK scene parity");
     }
     return s_scriptByXfb != 0;
 }

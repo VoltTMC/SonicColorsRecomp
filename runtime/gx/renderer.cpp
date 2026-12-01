@@ -3085,12 +3085,20 @@ static bool FlushVulkan()
         // A5q: outdoor character/HUD RCA dump (SCR_A5Q_DRAW_DUMP=1). Bounded; no gameplay change.
         static int s_a5qDump = -1;
         static uint32_t s_a5qDumpLeft = 0;
+        static uint32_t s_a5qDumpBudget = 256;
         if (s_a5qDump < 0)
         {
             const char* e = std::getenv("SCR_A5Q_DRAW_DUMP");
             s_a5qDump = (e && e[0] && e[0] != '0') ? 1 : 0;
-            s_a5qDumpLeft = 64;
-            if (s_a5qDump) LOG_INFO("A5q: DRAW_DUMP enabled (bounded outdoor draw state)");
+            if (const char* b = std::getenv("SCR_A5Q_DRAW_DUMP_N"))
+            {
+                const unsigned long n = std::strtoul(b, nullptr, 10);
+                if (n > 0 && n < 100000) s_a5qDumpBudget = (uint32_t)n;
+            }
+            s_a5qDumpLeft = s_a5qDumpBudget;
+            if (s_a5qDump)
+                LOG_INFO("A5q: DRAW_DUMP enabled (budget={} outdoor char/hud → out/a5q_draw_dump.jsonl)",
+                         s_a5qDumpBudget);
         }
         if (s_a5qDump && s_a5qDumpLeft)
         {
@@ -3103,17 +3111,79 @@ static bool FlushVulkan()
                 const bool charish = lit && (batch.vsKey.components & VC_NRM) && batch.indexCount >= 64;
                 if (hudish || charish)
                 {
-                    LOG_INFO("A5q-draw f={} stage={} kind={} idx={} tev={} chans={:x}/{:x} fog={:x} bm={:04x} "
-                             "tex0 use={} {}x{} hash={:016x} efb={:08x} mat0=({},{},{},{}) amb0=({},{},{},{}) "
-                             "xfGen={} maps={:02x}",
-                             g_framesPresented, st, charish ? "char" : "hud", batch.indexCount,
+                    auto u2f = [](uint32_t u) {
+                        float f;
+                        std::memcpy(&f, &u, sizeof(f));
+                        return f;
+                    };
+                    const VkGxLastDrawInfo di = VkGx_LastDrawInfo();
+                    const uint64_t vsKh = Hash64(&batch.vsKey, sizeof(batch.vsKey));
+                    const uint64_t psKh = Hash64(&batch.psKey, sizeof(batch.psKey));
+                    // Sample pos-matrix 0 (rows as GX stores) + first vertex mtx index if present.
+                    const float m0[12] = {
+                        u2f(g_gx.xfmem[0]),  u2f(g_gx.xfmem[1]),  u2f(g_gx.xfmem[2]),  u2f(g_gx.xfmem[3]),
+                        u2f(g_gx.xfmem[4]),  u2f(g_gx.xfmem[5]),  u2f(g_gx.xfmem[6]),  u2f(g_gx.xfmem[7]),
+                        u2f(g_gx.xfmem[8]),  u2f(g_gx.xfmem[9]),  u2f(g_gx.xfmem[10]), u2f(g_gx.xfmem[11]),
+                    };
+                    const uint32_t pmtx = batch.vertCount ? (batch.verts[0].mtx[0] & 0xFF) : 0;
+                    const uint32_t nmtx = batch.vertCount ? (batch.verts[0].mtx[1] & 0xFF) : 0;
+                    LOG_INFO("A5q-draw f={} stage={} kind={} idx={} verts={} tev={} chans={:x}/{:x} fog={:x} "
+                             "bm={:04x} depth={}/{} tex0 use={} {}x{} hash={:016x} efb={:08x} "
+                             "xfGen={} maps={:02x} pmtx={} nmtx={} xfOff={:#x} frameSlot={} desc={:#x} "
+                             "pipe={:#x} vsKey={:016x} psKey={:016x}",
+                             g_framesPresented, st, charish ? "char" : "hud", batch.indexCount, batch.vertCount,
                              batch.psKey.numTevStages, batch.vsKey.chan[0], batch.vsKey.chan[2],
-                             batch.psKey.fogType, (unsigned)batch.blendMode, (int)batch.tex[0].use,
-                             batch.tex[0].w, batch.tex[0].h, (unsigned long long)batch.tex[0].contentHash,
-                             batch.tex[0].efbCopyAddr, batch.vs.materials[2][0], batch.vs.materials[2][1],
-                             batch.vs.materials[2][2], batch.vs.materials[2][3], batch.vs.materials[0][0],
-                             batch.vs.materials[0][1], batch.vs.materials[0][2], batch.vs.materials[0][3],
-                             batch.xfGeneration, batch.usedMaps);
+                             batch.psKey.fogType, (unsigned)batch.blendMode, (int)batch.depthTest,
+                             (int)batch.depthWrite, (int)batch.tex[0].use, batch.tex[0].w, batch.tex[0].h,
+                             (unsigned long long)batch.tex[0].contentHash, batch.tex[0].efbCopyAddr,
+                             batch.xfGeneration, batch.usedMaps, pmtx, nmtx,
+                             (unsigned long long)di.xfBindOffset, di.frameSlot,
+                             (unsigned long long)di.descSetHandle, (unsigned long long)di.pipelineHandle,
+                             (unsigned long long)vsKh, (unsigned long long)psKh);
+                    {
+                        std::ofstream jl("out/a5q_draw_dump.jsonl", std::ios::app);
+                        if (jl)
+                        {
+                            jl << "{\"xfb\":" << g_framesPresented << ",\"stage\":\"" << st
+                               << "\",\"kind\":\"" << (charish ? "char" : "hud")
+                               << "\",\"drawId\":" << di.drawId << ",\"indexCount\":" << batch.indexCount
+                               << ",\"vertCount\":" << batch.vertCount
+                               << ",\"tev\":" << (int)batch.psKey.numTevStages
+                               << ",\"chan0\":" << batch.vsKey.chan[0] << ",\"chan2\":" << batch.vsKey.chan[2]
+                               << ",\"fog\":" << (int)batch.psKey.fogType
+                               << ",\"blendMode\":" << batch.blendMode
+                               << ",\"depthTest\":" << (batch.depthTest ? 1 : 0)
+                               << ",\"depthWrite\":" << (batch.depthWrite ? 1 : 0)
+                               << ",\"depthCompare\":" << (int)batch.depthCompare
+                               << ",\"colorWriteMask\":" << (int)batch.colorWriteMask
+                               << ",\"viewport\":[" << batch.viewport.x << "," << batch.viewport.y << ","
+                               << batch.viewport.w << "," << batch.viewport.h << "]"
+                               << ",\"scissor\":[" << batch.scissor.x << "," << batch.scissor.y << ","
+                               << batch.scissor.w << "," << batch.scissor.h << "]"
+                               << ",\"tex0\":{\"use\":" << (batch.tex[0].use ? 1 : 0)
+                               << ",\"w\":" << batch.tex[0].w << ",\"h\":" << batch.tex[0].h
+                               << ",\"key\":" << batch.tex[0].key
+                               << ",\"contentHash\":" << batch.tex[0].contentHash
+                               << ",\"efb\":" << batch.tex[0].efbCopyAddr
+                               << ",\"wrapU\":" << (int)batch.tex[0].wrapU
+                               << ",\"wrapV\":" << (int)batch.tex[0].wrapV << "}"
+                               << ",\"xfGen\":" << batch.xfGeneration
+                               << ",\"usedMaps\":" << batch.usedMaps
+                               << ",\"posMtxIdx\":" << pmtx << ",\"nrmMtxIdx\":" << nmtx
+                               << ",\"xfPos0\":[" << m0[0] << "," << m0[1] << "," << m0[2] << "," << m0[3]
+                               << "," << m0[4] << "," << m0[5] << "," << m0[6] << "," << m0[7] << ","
+                               << m0[8] << "," << m0[9] << "," << m0[10] << "," << m0[11] << "]"
+                               << ",\"frameSlot\":" << di.frameSlot
+                               << ",\"xfBindOffset\":" << di.xfBindOffset
+                               << ",\"xfSlotBytes\":" << di.xfSlotBytes
+                               << ",\"xfBuf\":" << di.xfBufHandle << ",\"descSet\":" << di.descSetHandle
+                               << ",\"pipeline\":" << di.pipelineHandle << ",\"fence\":" << di.fenceHandle
+                               << ",\"fenceSubmitted\":" << (di.fenceSubmitted ? 1 : 0)
+                               << ",\"vsKeyHash\":" << vsKh << ",\"psKeyHash\":" << psKh
+                               << ",\"vkVsKeyHash\":" << di.vsKeyHash << ",\"vkPsKeyHash\":" << di.psKeyHash
+                               << "}\n";
+                        }
+                    }
                     s_a5qDumpLeft--;
                 }
             }
@@ -4070,8 +4140,9 @@ static void WriteShotSidecar(const char* bmpPath, const char* renderer)
             }
         }
     }
-    // XF pos-matrix 0 translation (canonical g_gx.xfmem) — cheap transform fingerprint.
+    // XF pos-matrix 0 translation + fingerprint over first 4 pos matrices (canonical g_gx.xfmem).
     float xfT[3] = {};
+    uint64_t xfFp = 0;
     {
         auto u2f = [](uint32_t u) {
             float f;
@@ -4081,15 +4152,18 @@ static void WriteShotSidecar(const char* bmpPath, const char* renderer)
         xfT[0] = u2f(g_gx.xfmem[3]);
         xfT[1] = u2f(g_gx.xfmem[7]);
         xfT[2] = u2f(g_gx.xfmem[11]);
+        xfFp = Hash64(g_gx.xfmem, 48 * sizeof(uint32_t)); // matrices 0..3 (12 floats each)
     }
     const double scriptT = Gamepad_ScriptElapsedSec();
     const int scriptXfb = Gamepad_ScriptUsesXfbPace() ? 1 : 0;
+    const double outdoorSec = (stage[0] && std::strncmp(stage, "stg", 3) == 0) ? (since / 60.0) : 0.0;
     out << "{\n"
         << "  \"path\": \"" << bmpPath << "\",\n"
         << "  \"renderer\": \"" << renderer << "\",\n"
         << "  \"stage\": \"" << stage << "\",\n"
         << "  \"xfb\": " << g_framesPresented << ",\n"
         << "  \"xfb_since_stage\": " << since << ",\n"
+        << "  \"outdoor_xfb_sec\": " << outdoorSec << ",\n"
         << "  \"guest_vi\": " << Perf_GuestFrameIndex() << ",\n"
         << "  \"script_t\": " << scriptT << ",\n"
         << "  \"script_by_xfb\": " << scriptXfb << ",\n"
@@ -4102,6 +4176,7 @@ static void WriteShotSidecar(const char* bmpPath, const char* renderer)
         << "  \"efbCopies\": " << efb << ",\n"
         << "  \"xfUploads\": " << xfUp << ",\n"
         << "  \"xfGen\": " << xfGen << ",\n"
+        << "  \"xfFp\": " << xfFp << ",\n"
         << "  \"xfPos0T\": [" << xfT[0] << ", " << xfT[1] << ", " << xfT[2] << "],\n"
         << "  \"poseSeq\": " << poseSeq << ",\n"
         << "  \"poseSim\": " << poseSim << ",\n"
@@ -4112,9 +4187,10 @@ static void WriteShotSidecar(const char* bmpPath, const char* renderer)
         << "  \"viewOk\": " << viewOk << ",\n"
         << "  \"viewT\": [" << viewT[0] << ", " << viewT[1] << ", " << viewT[2] << "]\n"
         << "}\n";
-    LOG_INFO("A5q-shot-meta: renderer={} stage={} xfb={} since_stage={} script_t={:.2f} "
-             "playerOk={} path={}",
-             renderer, stage[0] ? stage : "-", g_framesPresented, since, scriptT, playerOk, metaPath);
+    LOG_INFO("A5q-shot-meta: renderer={} stage={} xfb={} since_stage={} outdoor_sec={:.1f} script_t={:.2f} "
+             "xfFp={:016x} playerOk={} path={}",
+             renderer, stage[0] ? stage : "-", g_framesPresented, since, outdoorSec, scriptT,
+             (unsigned long long)xfFp, playerOk, metaPath);
 }
 static std::atomic<bool> s_userScreenshot{ false };
 
