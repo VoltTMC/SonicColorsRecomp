@@ -3150,6 +3150,67 @@ static void RecordOpaqueAlpha(VkCommandBuffer cmd, uint32_t imageIndex, uint32_t
     pfn_vkCmdEndRenderPass(cmd);
 }
 
+// A7z: unmistakable present diagnostics. SCR_A7Z_DIAG=solid|markers|guest_stamp
+// solid   — replace XFB with opaque magenta fill of the full swapchain
+// markers — paint 96² RGB corner blocks + centre cyan after blit (proves drawable extent)
+// guest_stamp — blit XFB unscaled into top-left 640×480 (documents the failure shape)
+static int A7zDiagMode()
+{
+    static int s_mode = -2; // -2 uninit, 0 off, 1 solid, 2 markers, 3 guest_stamp
+    if (s_mode != -2) return s_mode;
+    const char* e = std::getenv("SCR_A7Z_DIAG");
+    if (!e || !e[0]) s_mode = 0;
+    else if (std::strcmp(e, "solid") == 0) s_mode = 1;
+    else if (std::strcmp(e, "markers") == 0) s_mode = 2;
+    else if (std::strcmp(e, "guest_stamp") == 0) s_mode = 3;
+    else s_mode = 0;
+    if (s_mode)
+        LOG_INFO("A7z diag: mode={} (solid=1 markers=2 guest_stamp=3)", s_mode);
+    return s_mode;
+}
+
+static void RecordA7zCornerMarkers(VkCommandBuffer cmd, uint32_t imageIndex, uint32_t w, uint32_t h)
+{
+    if (!s_opaquePass || imageIndex >= s_opaqueFbs.size() || !s_opaqueFbs[imageIndex] || w < 8 || h < 8)
+        return;
+    auto clearAtt = LoadDev<PFN_vkCmdClearAttachments>("vkCmdClearAttachments");
+    if (!clearAtt) return;
+    VkRenderPassBeginInfo rpbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+    rpbi.renderPass = s_opaquePass;
+    rpbi.framebuffer = s_opaqueFbs[imageIndex];
+    rpbi.renderArea.extent = { w, h };
+    pfn_vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+    const uint32_t m = std::min(96u, std::min(w, h) / 4u);
+    struct Spec
+    {
+        int32_t x, y;
+        float r, g, b;
+    };
+    const Spec specs[] = {
+        { 0, 0, 1.f, 0.f, 0.f },                                         // TL red
+        { (int32_t)(w - m), 0, 0.f, 1.f, 0.f },                           // TR green
+        { 0, (int32_t)(h - m), 0.f, 0.f, 1.f },                           // BL blue
+        { (int32_t)(w - m), (int32_t)(h - m), 1.f, 1.f, 0.f },             // BR yellow
+        { (int32_t)(w / 2 - (int)m / 2), (int32_t)(h / 2 - (int)m / 2), 0.f, 1.f, 1.f }, // centre cyan
+    };
+    for (const auto& s : specs)
+    {
+        VkClearAttachment ca{};
+        ca.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        ca.colorAttachment = 0;
+        ca.clearValue.color.float32[0] = s.r;
+        ca.clearValue.color.float32[1] = s.g;
+        ca.clearValue.color.float32[2] = s.b;
+        ca.clearValue.color.float32[3] = 1.f;
+        VkClearRect cr{};
+        cr.rect.offset = { s.x, s.y };
+        cr.rect.extent = { m, m };
+        cr.layerCount = 1;
+        clearAtt(cmd, 1, &ca, 1, &cr);
+    }
+    pfn_vkCmdEndRenderPass(cmd);
+}
+
 void VkGx_Shutdown()
 {
     std::lock_guard lk(s_mu);
@@ -4417,17 +4478,29 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
     blit.dstOffsets[1] = { dx1, dy1, 1 };
     // Clear letterbox bars (blit alone leaves stale edge pixels). A7x: alpha=1 so
     // bars stay opaque even when composite-alpha falls back to pre/post-multiplied.
+    const int diag = A7zDiagMode();
     {
-        VkClearColorValue black{};
-        black.float32[0] = 0.f;
-        black.float32[1] = 0.f;
-        black.float32[2] = 0.f;
-        black.float32[3] = 1.f;
+        VkClearColorValue fill{};
+        if (diag == 1)
+        {
+            // Opaque magenta — full-swapchain solid proves compositor receives the image.
+            fill.float32[0] = 1.f;
+            fill.float32[1] = 0.f;
+            fill.float32[2] = 1.f;
+            fill.float32[3] = 1.f;
+        }
+        else
+        {
+            fill.float32[0] = 0.f;
+            fill.float32[1] = 0.f;
+            fill.float32[2] = 0.f;
+            fill.float32[3] = 1.f;
+        }
         VkImageSubresourceRange rng{};
         rng.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         rng.levelCount = 1;
         rng.layerCount = 1;
-        pfn_vkCmdClearColorImage(s_presentCmd, swapImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &rng);
+        pfn_vkCmdClearColorImage(s_presentCmd, swapImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &fill, 1, &rng);
     }
     auto clampi = [](int v, int lo, int hi) { return std::max(lo, std::min(v, hi)); };
     blit.srcOffsets[0].x = clampi(blit.srcOffsets[0].x, 0, (int)s_efbW);
@@ -4437,9 +4510,19 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
     if (blit.srcOffsets[1].x <= blit.srcOffsets[0].x) blit.srcOffsets[1].x = blit.srcOffsets[0].x + 1;
     if (blit.srcOffsets[1].y <= blit.srcOffsets[0].y) blit.srcOffsets[1].y = blit.srcOffsets[0].y + 1;
 
+    // A7z guest_stamp: force destination to native 640×480 at (0,0) — the visible failure shape.
+    if (diag == 3)
+    {
+        blit.dstOffsets[0] = { 0, 0, 0 };
+        blit.dstOffsets[1] = { std::min(640, (int)ext.width), std::min(480, (int)ext.height), 1 };
+    }
+
     const int presentTs = TsBegin(s_presentCmd, 1);
-    pfn_vkCmdBlitImage(s_presentCmd, s_efbColor.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, swapImg,
-                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
+    if (diag != 1)
+    {
+        pfn_vkCmdBlitImage(s_presentCmd, s_efbColor.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, swapImg,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
+    }
     TsEnd(s_presentCmd, presentTs);
 
     Barrier(s_presentCmd, s_efbColor.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -4460,10 +4543,15 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
         else
             RecordOpaqueAlpha(s_presentCmd, imageIndex, ext.width, ext.height);
     }
+    if (diag == 2)
+        RecordA7zCornerMarkers(s_presentCmd, imageIndex, ext.width, ext.height);
 
     // A6f: settings / FPS / toast overlay (ImGui → Vulkan). Leaves swapchain in PRESENT_SRC.
+    // A7z: SCR_A7Z_NO_OVERLAY=1 skips ImGui entirely (proves overlay vs game surface).
     bool overlayDrawn = false;
-    if (Overlay_Ready())
+    static int s_noOverlay = -1;
+    if (s_noOverlay < 0) s_noOverlay = EnvFlag("SCR_A7Z_NO_OVERLAY");
+    if (!s_noOverlay && Overlay_Ready())
         overlayDrawn = OverlayVk_Record(s_presentCmd, imageIndex, (float)ext.width, (float)ext.height);
     if (!overlayDrawn)
     {

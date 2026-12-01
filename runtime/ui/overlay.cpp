@@ -248,7 +248,10 @@ void Overlay_BuildFrame(float w, float h)
         // Still need a NewFrame/Render pair for backends that expect it — skip draw data.
         ImGui_ImplVulkan_NewFrame();
         UiBackend_NewFrame();
+        // A7z: w/h are swapchain pixels; force scale=1 so SDL dpi scale cannot shrink the
+        // ImGui clip/FB space into a guest-sized inset on a fullscreen drawable.
         ImGui::GetIO().DisplaySize = ImVec2(w, h);
+        ImGui::GetIO().DisplayFramebufferScale = ImVec2(1.f, 1.f);
         ImGui::NewFrame();
         ImGui::Render();
         return;
@@ -260,7 +263,8 @@ void Overlay_BuildFrame(float w, float h)
     // The FPS/hints/toast HUD is read-only; feeding SDL pad state every Present would
     // add needless per-frame driver calls while gameplay is running.
     if (s_open) Ui_FeedGamepadFromPads();
-    ImGui::GetIO().DisplaySize = ImVec2(w, h);   // the bound target (an off-screen one for screenshots)
+    ImGui::GetIO().DisplaySize = ImVec2(w, h);   // swapchain pixel extent
+    ImGui::GetIO().DisplayFramebufferScale = ImVec2(1.f, 1.f);
     // scale with the window: designed for 720p, then user ui_scale
     const float userScale = std::clamp(g_config.uiScale, 0.75f, 1.50f);
     float scale = std::max(0.75f, ImGui::GetIO().DisplaySize.y / 720.0f) * userScale;

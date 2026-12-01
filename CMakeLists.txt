@@ -1056,6 +1056,27 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A7z: compositor-vs-swapchain proof / corner markers / overlay scale contracts.
+    foreach(a7z_t scr_a7z_presented_frame_matches_swapchain_readback_test
+                  scr_a7z_fullscreen_drawable_coordinate_test
+                  scr_a7z_640x480_overlay_scaling_test
+                  scr_a7z_overlay_disabled_game_output_test
+                  scr_a7z_fullscreen_corner_marker_test
+                  scr_a7z_swapchain_generation_frame_identity_test
+                  scr_a7z_wayland_compositor_output_test)
+        string(REPLACE "scr_" "" a7z_dir "${a7z_t}")
+        add_executable(${a7z_t} EXCLUDE_FROM_ALL tools/${a7z_dir}/main.cpp)
+        target_include_directories(${a7z_t} PRIVATE runtime)
+        if(LINUX)
+            target_compile_options(${a7z_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a7z_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a7z_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A7w: window handoff + swapchain / present correctness (mostly no GPU; SDL where noted).
     foreach(a7w_t scr_a7w_swapchain_extent_test scr_a7w_fullscreen_resize_test
                   scr_a7w_single_game_window_test scr_a7w_launcher_game_handoff_test
