@@ -1,5 +1,5 @@
 #pragma once
-// A7a — Host-native rendering contract at the GX→Vulkan boundary.
+// A7a/A7b — Host-native rendering contract at the GX→Vulkan boundary.
 //
 // Contract object: GfxDrawBatch (see gfx_draw.h).
 // Compatibility front-end (FIFO / state / FlushVulkan) translates guest GX into a
@@ -7,16 +7,18 @@
 // bytes, never PPC structures, and never mutable g_gx during draw recording.
 //
 // Ownership after NativeRender_SealDrawBatch / SubmitDraw:
-//   - verts / indices: owned by the FlushVulkan builder for the duration of the
-//     synchronous SubmitDraw call (copied into Vulkan rings before return).
+//   - verts / indices (A7b): host-owned ping-pong snapshot arenas in NativeRender.
+//     Immutable for the lease of that slot. Sync SubmitDraw copies into Vulkan rings
+//     before return; Vulkan must not retain sealed pointers after SubmitDraw returns.
+//     Slot may be reused on a later seal (N+2 with 2-slot ping-pong).
 //   - tex[].rgba / mipRgba: owned by FlushVulkan decode scratch (or EFB-copy
 //     cache via efbCopyAddr); Vulkan UploadTex copies before return.
-//   - xfmem: host-owned snapshot in NativeRender (sealed); Vulkan must not read
+//   - xfmem (A7a): host-owned snapshot in NativeRender; Vulkan must not read
 //     g_gx.xfmem.
 //   - vs / ps / vsKey / psKey: value members of the batch (host-owned).
 //
-// Frame ops that are not draws (clear / XFB present) use NativeRender_* wrappers
-// that forward to VkGx without exposing GX globals to the backend API surface.
+// Frame ops that are not draws (clear / XFB present) use VkGx_* directly today;
+// Sync submission / fences / queue behaviour are unchanged by A7b.
 #include "gfx_draw.h"
 
 #include <cstdint>
@@ -29,17 +31,28 @@ struct NativeRenderStats
     uint64_t xfSealBytes = 0;
     uint64_t xfAlreadySealed = 0;  // batch.xfmem already pointed at snapshot
     uint64_t drawFails = 0;
+
+    // A7b geometry seal
+    uint64_t geomSeals = 0;         // successful vert+index seal operations
+    uint64_t vertSealBytes = 0;
+    uint64_t indexSealBytes = 0;
+    uint64_t geomAlreadySealed = 0;
+    uint64_t geomSealFails = 0;     // overflow / null / alloc — draw not submitted with live source
+    uint64_t geomEmpty = 0;         // indexCount==0 short-circuit
 };
 
 const NativeRenderStats& NativeRender_Stats();
 void NativeRender_ResetStats();
 
-// Snapshot XF into host storage and retarget batch.xfmem. Idempotent when already sealed
-// and xfDirty is false. Always enabled (A7a — no opt-in flag).
-void NativeRender_SealDrawBatch(GfxDrawBatch& batch);
+// Snapshot XF + vertex/index into host storage and retarget batch pointers.
+// Always enabled (no opt-in flag). Geom seal failures leave verts/indices cleared.
+bool NativeRender_SealDrawBatch(GfxDrawBatch& batch);
 
 // True if batch.xfmem points at the NativeRender XF snapshot arena.
 bool NativeRender_XfIsSealed(const GfxDrawBatch& batch);
 
-// SealDrawBatch + VkGx_Draw. Vulkan flush path.
+// True if batch.verts/indices point at a NativeRender geom snapshot slot (or empty sealed).
+bool NativeRender_GeomIsSealed(const GfxDrawBatch& batch);
+
+// SealDrawBatch + VkGx_Draw. Vulkan flush path. Fails if geom seal fails.
 bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error);

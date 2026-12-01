@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-01 — A7b: native vertex/index ownership
+
+**Direct `main`.** Extends A7a `NativeRender_SealDrawBatch`: ping-pong host snapshots for verts/indices so `VkGx_Draw` never reads Flush `s_verts`/`s_indices`. Sync submission / fences unchanged. `scr_a7b_geom_ownership_test` (mutation, destroy, multi-draw slots, fail-clear) + A7a regression. Docs `A7B_*`. RTX 3080 smoke; no speedup claimed (extra geom memcpy). A5q outdoor visuals still unsigned-off.
+
 ## 2026-12-01 — A7a: native rendering boundary (XF seal)
 
 **Direct `main`.** Audited GX→Vulkan; formalised `GfxDrawBatch` + `native_render.h` as the host draw contract. Vertical slice: `FlushVulkan` → `NativeRender_SubmitDraw` seals XF into a host snapshot so `VkGx_Draw` never reads `g_gx.xfmem`. Always on (no env). FIFO/TEV/BP/CP unchanged. `scr_a7a_native_render_test`; docs `A7A_*`. RTX 3080: `--vk-smoke` OK; 90s unopt ~536k draws / `unsup=0` (no visual sign-off). A5q outdoor visuals still unsigned-off.

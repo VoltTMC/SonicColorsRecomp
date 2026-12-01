@@ -13,7 +13,7 @@ Recompiled DOL / GX SDK (CPU fiber)
   → RunCommands: CP / XF / BP / prim                   [gx_fifo.cpp → g_gx]
   → Render_Draw → VertexLoader_Decode                  [renderer.cpp, vertex_loader.*]
   → FlushVulkan → GfxDrawBatch                         [gfx_draw.h]
-  → NativeRender_SealDrawBatch / SubmitDraw            [native_render.*]  ← A7a vertical slice
+  → NativeRender_SealDrawBatch / SubmitDraw            [native_render.*]  ← A7a XF + A7b geom seal
   → VkGx_Draw → rings / descriptors / vkCmdDrawIndexed [vk/vk_gx.cpp]
   → VkGx_PresentXfb / EFB copies / swapchain
 ```
@@ -24,7 +24,7 @@ D3D11 still uses `Flush()` → direct D3D binds (not the A7a seal path). Vulkan 
 
 | Input | Ownership at `VkGx_Draw` | Class |
 |---|---|---|
-| `batch.verts` / `indices` | FlushVulkan host scratch for sync call; copied into VK rings before return | Host-owned |
+| `batch.verts` / `indices` | **A7b:** NativeRender ping-pong snapshots; VK copies into rings during Sync submit | Host-owned |
 | `batch.tex[].rgba` / mips | Decode scratch / EFB-copy cache; UploadTex copies before return | Host-owned (translate-once) |
 | `batch.xfmem` | **A7a:** host snapshot in `NativeRender` (never `g_gx.xfmem`) | Host-owned |
 | `vs` / `ps` / `vsKey` / `psKey` | Value members of batch | Host-owned (keys still GX-shaped IR) |
@@ -48,14 +48,16 @@ TEV keys remain GX IR (“translate once” later). Frame clears / XFB present r
 1. **FIFO + DL decode** — display lists encode GX wire format in guest RAM; keep at compatibility boundary.  
 2. **TEV → shader keys** — dense GX semantics; host material IDs are a later migrate.  
 3. **Texture decode from guest formats** — must translate before GPU; cache already host-side (A5q).  
-4. **XF live pointer into `g_gx`** — was the clearest leak of mutable GX globals into the draw object; **sealed in A7a**.  
-5. **EFB/XFB** — guest-visible PE behaviour; retain compatibility orchestration.
+4. **XF live pointer into `g_gx`** — sealed in **A7a**.  
+5. **Geom pointers into Flush `s_verts`/`s_indices`** — sealed in **A7b** (ping-pong snapshots).  
+6. **EFB/XFB** — guest-visible PE behaviour; retain compatibility orchestration.
 
-## 5. Vertical slice (A7a)
+## 5. Vertical slices
 
-**Path:** GX draw → FlushVulkan builds batch (may temporarily point `xfmem` at `g_gx.xfmem`) → `NativeRender_SubmitDraw` snapshots XF into host arena and retargets `batch.xfmem` → `VkGx_Draw` uploads from the snapshot only.
+**A7a:** seal XF before `VkGx_Draw`.  
+**A7b:** seal verts/indices into host ping-pong slots before `VkGx_Draw`; Sync submission unchanged.
 
-Always on (no env flag). Other GX ops unchanged.
+Always on (no env flag). Other GX ops unchanged. See [`A7B_NATIVE_VERTEX_INDEX_OWNERSHIP.md`](A7B_NATIVE_VERTEX_INDEX_OWNERSHIP.md).
 
 ## 6. Evidence (RTX 3080, 2026-12-01)
 
@@ -76,7 +78,8 @@ A7a does **not** claim a speedup vs pre-seal Vulkan. Seal cost is one XF snapsho
 - TEV keys / blend packing still GX-shaped on the batch.  
 - Clears, EFB, XFB not yet wrapped in `NativeRender_*`.  
 - D3D11 Flush still uploads XF from `g_gx` directly (non-primary path).  
-- Geometry/tex still Sync-copied each draw; async retirement rules unchanged (A5m/A5q).
+- Tex still Flush decode scratch + UploadTex (not sealed in A7b).  
+- Geom seal adds a host memcpy before the existing ring upload; async retirement unchanged (A5m/A5q).
 
 ## Related
 

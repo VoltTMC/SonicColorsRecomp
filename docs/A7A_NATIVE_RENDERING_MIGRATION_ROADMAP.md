@@ -10,7 +10,7 @@
 | FIFO gather / PI watermarks / PE IRQs | **Keep at compatibility boundary** | SDK idle/sync semantics |
 | Display-list decode | **Keep at compatibility boundary** | Wire format in guest RAM |
 | CP/BP/XF → `g_gx` | **Keep at compatibility boundary** | Canonical GX state |
-| Vertex load / decode | **Translate once** | HostVertex scratch → VK rings |
+| Vertex load / decode | **Translate once** | Guest → HostVertex; **A7b:** seal into host geom slots before VK |
 | XF matrices for draws | **Translate once** | **A7a done:** seal into host snapshot before VK |
 | Texture decode + cache | **Translate once** | Host RGBA + A5q content hash; decode stays compat |
 | TEV → shader keys | **Translate once** (later host material IDs) | Keys still GX IR on batch |
@@ -22,17 +22,17 @@
 
 ## Priority order
 
-1. **Geometry + XF ownership** — A7a vertical slice (seal XF). Next: optional host VB/IB arenas reused across draws without Sync guest pointers.  
+1. **Geometry + XF ownership** — **A7a** XF seal; **A7b** vert/index seal (Sync unchanged). Next: texture snapshot / material IDs.  
 2. **Materials / shaders** — host material handles wrapping sealed TEV IR; stop rebuilding keys from raw BP at submit.  
 3. **Textures / samplers** — already mostly host cache; ensure no guest texel pointers past upload.  
 4. **Render-pass / clear / EFB** — `NativeRender` facades over `VkGx` clear/EFB without exposing BP.  
 5. **Presentation** — host swapchain ownership vs guest XFB (study; high risk).
 
-## Next concrete milestone (A7b candidate)
+## Next concrete milestone (A7c candidate)
 
-**Seal vertex/index ownership formally** the same way as XF: document that FlushVulkan scratch is the sole producer, add a host geom snapshot or ring-lease API so `VkGx_Draw` never observes builder pointers that could alias guest-updating state after async recording experiments. Keep Sync submit for now.
+**Texture / sampler host ownership** at the seal boundary (decode scratch still referenced by `GfxTexBind` today). Keep Sync submit; do not broaden into async queues.
 
-**Tests before removing any compatibility path:** `scr_a7a_native_render_test`; existing `scr_a5q_*`; TR1 Vulkan smoke; no visual claim without A5q outdoor harness.
+**Tests before removing any compatibility path:** `scr_a7a_*`, `scr_a7b_geom_ownership_test`; `scr_a5q_*`; TR1 Vulkan smoke; no visual claim without A5q outdoor harness.
 
 ## Dependencies that block removal
 

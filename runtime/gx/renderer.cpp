@@ -4385,7 +4385,9 @@ static void DoEFBCopy()
                              "(inline/sync={}/{} softFlush={} fenceWaitMs={:.1f}) xfUp={} xfDedup={} "
                              "xfBytes={} xfMemcpyMs={:.1f} descUp={} descHit/miss={}/{} "
                              "presentWaitMs={:.1f} drawFlushMs={:.1f} xfHW={} unsup={} "
-                             "a7aSubmit={} a7aXfSeal={} a7aXfSealMiB={:.2f} a7aXfReuse={} a7aFail={}",
+                             "a7aSubmit={} a7aXfSeal={} a7aXfSealMiB={:.2f} a7aXfReuse={} a7aFail={} "
+                             "a7bGeomSeal={} a7bVertMiB={:.2f} a7bIdxMiB={:.2f} a7bGeomReuse={} "
+                             "a7bGeomFail={} a7bGeomEmpty={}",
                              g_framesPresented, st.draws, st.vertices, st.indices, st.pipelineHits,
                              st.pipelineMisses, st.shaderCacheHits, st.shaderCacheMisses, st.spvCompileOk,
                              st.spvCompileFail, st.texUploads, st.texCacheHits, st.texCacheHashMiss,
@@ -4395,7 +4397,10 @@ static void DoEFBCopy()
                              st.xfMemcpyNs / 1e6, st.descUpdates, st.descCacheHits, st.descCacheMisses,
                              st.presentWaitNs / 1e6, st.presentDrawFlushNs / 1e6, st.xfRingHighWater,
                              st.unsupportedOps, nr.drawsSubmitted, nr.xfSeals,
-                             nr.xfSealBytes / (1024.0 * 1024.0), nr.xfAlreadySealed, nr.drawFails);
+                             nr.xfSealBytes / (1024.0 * 1024.0), nr.xfAlreadySealed, nr.drawFails,
+                             nr.geomSeals, nr.vertSealBytes / (1024.0 * 1024.0),
+                             nr.indexSealBytes / (1024.0 * 1024.0), nr.geomAlreadySealed,
+                             nr.geomSealFails, nr.geomEmpty);
                 }
             }
             if (clear) ClearEFB(sx, sy, sx + sw, sy + sh);

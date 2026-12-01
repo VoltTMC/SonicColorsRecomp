@@ -17,7 +17,7 @@ Vulkan records draws from a sealed batch. It must not:
 
 | Field | Lifetime | Rule |
 |---|---|---|
-| `verts` / `indices` | Until `NativeRender_SubmitDraw` returns | Builder-owned; VK copies into host-visible rings |
+| `verts` / `indices` | NativeRender geom slot until reuse (A7b); VK copies during Sync submit | Host snapshot; immutable for lease |
 | `tex[].rgba` / `mipRgba` | Until submit returns | Decode/EFB scratch; UploadTex copies |
 | `xfmem` | Host snapshot arena after seal | Independent of later `g_gx` / guest mutation |
 | Shader keys / constants | Value copy on batch | Host-owned; IR still GX-named |
