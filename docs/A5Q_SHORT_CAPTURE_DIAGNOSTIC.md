@@ -91,13 +91,19 @@ Do **not** blame TEV from this dump alone: records are single-renderer, single-f
 
 Short captures do **not** contain matched character draw dumps. Sidecars lack pose matrices. No first-divergence claim through XF→descriptor→VS is justified yet.
 
-## 7. Next capture plan
+## 7. Long-run softlock (found during ≥700s attempt)
 
-1. Identical build / ISO / NAND / `a5q_tr1_enter.txt` (extended outdoor loops) / XFB pacing / markers.
+First `d3d11_long` (`TIMEOUT=1200`) reached only **79.3s** outdoor then `unique_xfb→0` at `script_t≈248` (double-`A` in walk loop). With `SCRIPT_BY_XFB`, frozen XFB freezes the script, so no further input can dismiss the UI — wall timeout burns idle. Short captures never hit this because they exited earlier or took a different UI path.
+
+Mitigation: omit outdoor `A` taps after script t≥160 in `a5q_tr1_enter.txt` (stick/camera/B boost retained).
+
+## 8. Next capture plan
+
+1. Identical build / ISO / NAND / updated enter script / XFB pacing / markers.
 2. D3D11: `SCR_A5Q_TIMEOUT=1200`, `SHOTS_EVERY=120`, `TAG=d3d11_long`, `MIN_OUTDOOR_SEC=700`.
 3. Vulkan: `SCR_A5Q_TIMEOUT=16000`, `SHOTS_EVERY=120`, `TAG=unopt_long`, `DRAW_DUMP=1`, same min outdoor.
 4. Pair with hard `script_t` gate; then RCA on matched char/HUD draws.
 
-## 8. Completion vs this note
+## 9. Completion vs this note
 
 This document satisfies continuation criterion **(1)** short-capture analysis. Criterion **(2)** Vulkan 21s cause is harness timeout + ~3 XFB/s outdoor. Long outdoor, RCA, matrix, and visual sign-off remain open.

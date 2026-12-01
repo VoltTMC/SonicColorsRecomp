@@ -123,15 +123,15 @@
 155.5 1.0 NONE
 156.5 10.0 LY=0.70
 166.5 1.5 NONE
-168.0 0.2 A
-168.2 0.2 A
+# A5q: omitted outdoor A @ 168.0 (XFB-pace softlock risk)
+# A5q: omitted outdoor A @ 168.2 (XFB-pace softlock risk)
 168.4 12.0 LY=0.65
 180.4 2.0 NONE
 182.4 8.0 LY=0.60
 190.4 2.0 RX=-0.4
 192.4 10.0 LY=0.70
 202.4 2.0 NONE
-204.4 0.2 A
+# A5q: omitted outdoor A @ 204.4 (XFB-pace softlock risk)
 204.6 8.0 B+LY=0.7
 212.6 6.0 LY=0.55
 218.6 2.0 NONE
@@ -141,15 +141,15 @@
 236.1 1.0 NONE
 237.1 10.0 LY=0.70
 247.1 1.5 NONE
-248.6 0.2 A
-248.8 0.2 A
+# A5q: omitted outdoor A @ 248.6 (XFB-pace softlock risk)
+# A5q: omitted outdoor A @ 248.8 (XFB-pace softlock risk)
 249.0 12.0 LY=0.65
 261.0 2.0 NONE
 263.0 8.0 LY=0.60
 271.0 2.0 RX=-0.4
 273.0 10.0 LY=0.70
 283.0 2.0 NONE
-285.0 0.2 A
+# A5q: omitted outdoor A @ 285.0 (XFB-pace softlock risk)
 285.2 8.0 B+LY=0.7
 293.2 6.0 LY=0.55
 299.2 2.0 NONE
@@ -159,15 +159,15 @@
 316.7 1.0 NONE
 317.7 10.0 LY=0.70
 327.7 1.5 NONE
-329.2 0.2 A
-329.4 0.2 A
+# A5q: omitted outdoor A @ 329.2 (XFB-pace softlock risk)
+# A5q: omitted outdoor A @ 329.4 (XFB-pace softlock risk)
 329.6 12.0 LY=0.65
 341.6 2.0 NONE
 343.6 8.0 LY=0.60
 351.6 2.0 RX=-0.4
 353.6 10.0 LY=0.70
 363.6 2.0 NONE
-365.6 0.2 A
+# A5q: omitted outdoor A @ 365.6 (XFB-pace softlock risk)
 365.8 8.0 B+LY=0.7
 373.8 6.0 LY=0.55
 379.8 2.0 NONE
@@ -177,15 +177,15 @@
 397.3 1.0 NONE
 398.3 10.0 LY=0.70
 408.3 1.5 NONE
-409.8 0.2 A
-410.0 0.2 A
+# A5q: omitted outdoor A @ 409.8 (XFB-pace softlock risk)
+# A5q: omitted outdoor A @ 410.0 (XFB-pace softlock risk)
 410.2 12.0 LY=0.65
 422.2 2.0 NONE
 424.2 8.0 LY=0.60
 432.2 2.0 RX=-0.4
 434.2 10.0 LY=0.70
 444.2 2.0 NONE
-446.2 0.2 A
+# A5q: omitted outdoor A @ 446.2 (XFB-pace softlock risk)
 446.4 8.0 B+LY=0.7
 454.4 6.0 LY=0.55
 460.4 2.0 NONE
@@ -195,15 +195,15 @@
 477.9 1.0 NONE
 478.9 10.0 LY=0.70
 488.9 1.5 NONE
-490.4 0.2 A
-490.6 0.2 A
+# A5q: omitted outdoor A @ 490.4 (XFB-pace softlock risk)
+# A5q: omitted outdoor A @ 490.6 (XFB-pace softlock risk)
 490.8 12.0 LY=0.65
 502.8 2.0 NONE
 504.8 8.0 LY=0.60
 512.8 2.0 RX=-0.4
 514.8 10.0 LY=0.70
 524.8 2.0 NONE
-526.8 0.2 A
+# A5q: omitted outdoor A @ 526.8 (XFB-pace softlock risk)
 527.0 8.0 B+LY=0.7
 535.0 6.0 LY=0.55
 541.0 2.0 NONE
@@ -213,15 +213,15 @@
 558.5 1.0 NONE
 559.5 10.0 LY=0.70
 569.5 1.5 NONE
-571.0 0.2 A
-571.2 0.2 A
+# A5q: omitted outdoor A @ 571.0 (XFB-pace softlock risk)
+# A5q: omitted outdoor A @ 571.2 (XFB-pace softlock risk)
 571.4 12.0 LY=0.65
 583.4 2.0 NONE
 585.4 8.0 LY=0.60
 593.4 2.0 RX=-0.4
 595.4 10.0 LY=0.70
 605.4 2.0 NONE
-607.4 0.2 A
+# A5q: omitted outdoor A @ 607.4 (XFB-pace softlock risk)
 607.6 8.0 B+LY=0.7
 615.6 6.0 LY=0.55
 621.6 2.0 NONE
@@ -231,15 +231,15 @@
 639.1 1.0 NONE
 640.1 10.0 LY=0.70
 650.1 1.5 NONE
-651.6 0.2 A
-651.8 0.2 A
+# A5q: omitted outdoor A @ 651.6 (XFB-pace softlock risk)
+# A5q: omitted outdoor A @ 651.8 (XFB-pace softlock risk)
 652.0 12.0 LY=0.65
 664.0 2.0 NONE
 666.0 8.0 LY=0.60
 674.0 2.0 RX=-0.4
 676.0 10.0 LY=0.70
 686.0 2.0 NONE
-688.0 0.2 A
+# A5q: omitted outdoor A @ 688.0 (XFB-pace softlock risk)
 688.2 8.0 B+LY=0.7
 696.2 6.0 LY=0.55
 702.2 2.0 NONE
@@ -249,15 +249,15 @@
 719.7 1.0 NONE
 720.7 10.0 LY=0.70
 730.7 1.5 NONE
-732.2 0.2 A
-732.4 0.2 A
+# A5q: omitted outdoor A @ 732.2 (XFB-pace softlock risk)
+# A5q: omitted outdoor A @ 732.4 (XFB-pace softlock risk)
 732.6 12.0 LY=0.65
 744.6 2.0 NONE
 746.6 8.0 LY=0.60
 754.6 2.0 RX=-0.4
 756.6 10.0 LY=0.70
 766.6 2.0 NONE
-768.6 0.2 A
+# A5q: omitted outdoor A @ 768.6 (XFB-pace softlock risk)
 768.8 8.0 B+LY=0.7
 776.8 6.0 LY=0.55
 782.8 2.0 NONE
@@ -267,15 +267,15 @@
 800.3 1.0 NONE
 801.3 10.0 LY=0.70
 811.3 1.5 NONE
-812.8 0.2 A
-813.0 0.2 A
+# A5q: omitted outdoor A @ 812.8 (XFB-pace softlock risk)
+# A5q: omitted outdoor A @ 813.0 (XFB-pace softlock risk)
 813.2 12.0 LY=0.65
 825.2 2.0 NONE
 827.2 8.0 LY=0.60
 835.2 2.0 RX=-0.4
 837.2 10.0 LY=0.70
 847.2 2.0 NONE
-849.2 0.2 A
+# A5q: omitted outdoor A @ 849.2 (XFB-pace softlock risk)
 849.4 8.0 B+LY=0.7
 857.4 6.0 LY=0.55
 863.4 2.0 NONE
@@ -285,15 +285,15 @@
 880.9 1.0 NONE
 881.9 10.0 LY=0.70
 891.9 1.5 NONE
-893.4 0.2 A
-893.6 0.2 A
+# A5q: omitted outdoor A @ 893.4 (XFB-pace softlock risk)
+# A5q: omitted outdoor A @ 893.6 (XFB-pace softlock risk)
 893.8 12.0 LY=0.65
 905.8 2.0 NONE
 907.8 8.0 LY=0.60
 915.8 2.0 RX=-0.4
 917.8 10.0 LY=0.70
 927.8 2.0 NONE
-929.8 0.2 A
+# A5q: omitted outdoor A @ 929.8 (XFB-pace softlock risk)
 930.0 8.0 B+LY=0.7
 938.0 2.0 LY=0.55
 940.0 2.0 NONE
@@ -307,15 +307,15 @@
 959.5 1.0 NONE
 960.5 10.0 LY=0.70
 970.5 1.5 NONE
-972.0 0.2 A
-972.2 0.2 A
+# A5q: omitted outdoor A @ 972.0 (XFB-pace softlock risk)
+# A5q: omitted outdoor A @ 972.2 (XFB-pace softlock risk)
 972.4 12.0 LY=0.65
 984.4 2.0 NONE
 986.4 8.0 LY=0.60
 994.4 2.0 RX=-0.4
 996.4 10.0 LY=0.70
 1006.4 2.0 NONE
-1008.4 0.2 A
+# A5q: omitted outdoor A @ 1008.4 (XFB-pace softlock risk)
 1008.6 8.0 B+LY=0.7
 1016.6 6.0 LY=0.55
 1020.0 2.0 NONE
@@ -325,15 +325,15 @@
 1037.5 1.0 NONE
 1038.5 10.0 LY=0.70
 1048.5 1.5 NONE
-1050.0 0.2 A
-1050.2 0.2 A
+# A5q: omitted outdoor A @ 1050.0 (XFB-pace softlock risk)
+# A5q: omitted outdoor A @ 1050.2 (XFB-pace softlock risk)
 1050.4 12.0 LY=0.65
 1062.4 2.0 NONE
 1064.4 8.0 LY=0.60
 1072.4 2.0 RX=-0.4
 1074.4 10.0 LY=0.70
 1084.4 2.0 NONE
-1086.4 0.2 A
+# A5q: omitted outdoor A @ 1086.4 (XFB-pace softlock risk)
 1086.6 8.0 B+LY=0.7
 1094.6 6.0 LY=0.55
 1098.0 2.0 NONE
@@ -343,15 +343,15 @@
 1115.5 1.0 NONE
 1116.5 10.0 LY=0.70
 1126.5 1.5 NONE
-1128.0 0.2 A
-1128.2 0.2 A
+# A5q: omitted outdoor A @ 1128.0 (XFB-pace softlock risk)
+# A5q: omitted outdoor A @ 1128.2 (XFB-pace softlock risk)
 1128.4 12.0 LY=0.65
 1140.4 2.0 NONE
 1142.4 8.0 LY=0.60
 1150.4 2.0 RX=-0.4
 1152.4 10.0 LY=0.70
 1162.4 2.0 NONE
-1164.4 0.2 A
+# A5q: omitted outdoor A @ 1164.4 (XFB-pace softlock risk)
 1164.6 8.0 B+LY=0.7
 1172.6 6.0 LY=0.55
 1176.0 2.0 NONE
@@ -361,15 +361,15 @@
 1193.5 1.0 NONE
 1194.5 10.0 LY=0.70
 1204.5 1.5 NONE
-1206.0 0.2 A
-1206.2 0.2 A
+# A5q: omitted outdoor A @ 1206.0 (XFB-pace softlock risk)
+# A5q: omitted outdoor A @ 1206.2 (XFB-pace softlock risk)
 1206.4 12.0 LY=0.65
 1218.4 2.0 NONE
 1220.4 8.0 LY=0.60
 1228.4 2.0 RX=-0.4
 1230.4 10.0 LY=0.70
 1240.4 2.0 NONE
-1242.4 0.2 A
+# A5q: omitted outdoor A @ 1242.4 (XFB-pace softlock risk)
 1242.6 8.0 B+LY=0.7
 1250.6 6.0 LY=0.55
 1254.0 2.0 NONE
@@ -379,15 +379,15 @@
 1271.5 1.0 NONE
 1272.5 10.0 LY=0.70
 1282.5 1.5 NONE
-1284.0 0.2 A
-1284.2 0.2 A
+# A5q: omitted outdoor A @ 1284.0 (XFB-pace softlock risk)
+# A5q: omitted outdoor A @ 1284.2 (XFB-pace softlock risk)
 1284.4 12.0 LY=0.65
 1296.4 2.0 NONE
 1298.4 8.0 LY=0.60
 1306.4 2.0 RX=-0.4
 1308.4 10.0 LY=0.70
 1318.4 2.0 NONE
-1320.4 0.2 A
+# A5q: omitted outdoor A @ 1320.4 (XFB-pace softlock risk)
 1320.6 8.0 B+LY=0.7
 1328.6 6.0 LY=0.55
 1332.0 2.0 NONE
@@ -397,15 +397,15 @@
 1349.5 1.0 NONE
 1350.5 10.0 LY=0.70
 1360.5 1.5 NONE
-1362.0 0.2 A
-1362.2 0.2 A
+# A5q: omitted outdoor A @ 1362.0 (XFB-pace softlock risk)
+# A5q: omitted outdoor A @ 1362.2 (XFB-pace softlock risk)
 1362.4 12.0 LY=0.65
 1374.4 2.0 NONE
 1376.4 8.0 LY=0.60
 1384.4 2.0 RX=-0.4
 1386.4 10.0 LY=0.70
 1396.4 2.0 NONE
-1398.4 0.2 A
+# A5q: omitted outdoor A @ 1398.4 (XFB-pace softlock risk)
 1398.6 8.0 B+LY=0.7
 1406.6 6.0 LY=0.55
 1410.0 2.0 NONE
@@ -415,15 +415,15 @@
 1427.5 1.0 NONE
 1428.5 10.0 LY=0.70
 1438.5 1.5 NONE
-1440.0 0.2 A
-1440.2 0.2 A
+# A5q: omitted outdoor A @ 1440.0 (XFB-pace softlock risk)
+# A5q: omitted outdoor A @ 1440.2 (XFB-pace softlock risk)
 1440.4 12.0 LY=0.65
 1452.4 2.0 NONE
 1454.4 8.0 LY=0.60
 1462.4 2.0 RX=-0.4
 1464.4 10.0 LY=0.70
 1474.4 2.0 NONE
-1476.4 0.2 A
+# A5q: omitted outdoor A @ 1476.4 (XFB-pace softlock risk)
 1476.6 8.0 B+LY=0.7
 1484.6 6.0 LY=0.55
 1488.0 2.0 NONE
@@ -433,15 +433,15 @@
 1505.5 1.0 NONE
 1506.5 10.0 LY=0.70
 1516.5 1.5 NONE
-1518.0 0.2 A
-1518.2 0.2 A
+# A5q: omitted outdoor A @ 1518.0 (XFB-pace softlock risk)
+# A5q: omitted outdoor A @ 1518.2 (XFB-pace softlock risk)
 1518.4 12.0 LY=0.65
 1530.4 2.0 NONE
 1532.4 8.0 LY=0.60
 1540.4 2.0 RX=-0.4
 1542.4 10.0 LY=0.70
 1552.4 2.0 NONE
-1554.4 0.2 A
+# A5q: omitted outdoor A @ 1554.4 (XFB-pace softlock risk)
 1554.6 8.0 B+LY=0.7
 1562.6 6.0 LY=0.55
 1566.0 2.0 NONE
@@ -451,15 +451,15 @@
 1583.5 1.0 NONE
 1584.5 10.0 LY=0.70
 1594.5 1.5 NONE
-1596.0 0.2 A
-1596.2 0.2 A
+# A5q: omitted outdoor A @ 1596.0 (XFB-pace softlock risk)
+# A5q: omitted outdoor A @ 1596.2 (XFB-pace softlock risk)
 1596.4 12.0 LY=0.65
 1608.4 2.0 NONE
 1610.4 8.0 LY=0.60
 1618.4 2.0 RX=-0.4
 1620.4 10.0 LY=0.70
 1630.4 2.0 NONE
-1632.4 0.2 A
+# A5q: omitted outdoor A @ 1632.4 (XFB-pace softlock risk)
 1632.6 8.0 B+LY=0.7
 1640.6 6.0 LY=0.55
 1644.0 2.0 NONE
@@ -469,14 +469,14 @@
 1661.5 1.0 NONE
 1662.5 10.0 LY=0.70
 1672.5 1.5 NONE
-1674.0 0.2 A
-1674.2 0.2 A
+# A5q: omitted outdoor A @ 1674.0 (XFB-pace softlock risk)
+# A5q: omitted outdoor A @ 1674.2 (XFB-pace softlock risk)
 1674.4 12.0 LY=0.65
 1686.4 2.0 NONE
 1688.4 8.0 LY=0.60
 1696.4 2.0 RX=-0.4
 1698.4 10.0 LY=0.70
 1708.4 2.0 NONE
-1710.4 0.2 A
+# A5q: omitted outdoor A @ 1710.4 (XFB-pace softlock risk)
 1710.6 8.0 B+LY=0.7
 1718.6 6.0 LY=0.55
