@@ -21,6 +21,7 @@ Recompiled DOL / GX SDK (CPU fiber)
   → VkGx_DrawPacket → IR GLSL / packed VI / sealed pipe [vk/vk_gx.cpp]
   → EFB lookup: NativeEfbCopyLookup (boundary fp)      [A7m; no PhysPtr in VK]
   → Tex: NativeTexture::Upload (boundary decode→host)  [A7n; no GX decode in VK]
+  → Params: NativeShader::Parameters → Gpu*Ubo         [A7o; no VSConstants in VK]
   → NativeRender_Clear / CopyEfb / PresentXfb          [native_render.*]  ← A7e
   → VkGx_ClearEfb / CopyEfbToTexture / PresentXfb      [vk/vk_gx.cpp]
 ```
@@ -33,7 +34,8 @@ D3D11 still uses `Flush()` → direct D3D binds (not the A7a seal path). Vulkan 
 |---|---|---|
 | `batch.verts` / `indices` | **A7b:** NativeRender ping-pong snapshots; VK copies into rings during Sync submit | Host-owned |
 | `batch.tex[]` | **A7c/A7n:** host pixels + `nativeUpload` (`NativeTexture::Upload`); sealed samplers; EFB/identity-only without rgba | Host-owned |
-| `batch.vsKey` / `psKey` / `vs` / `ps` / blend·depth | **A7d:** shared shader identity + per-draw param slots | Host-owned |
+| `batch.vsKey` / `psKey` / blend·depth | **A7d:** shared shader identity + raster snapshots | Host-owned |
+| `batch.shaderParams` | **A7o:** `NativeShader::Parameters` (Vulkan UBO source) | Host-owned |
 | `batch.nativeShader` | **A7f:** typed `NativeShader::Program` for Vulkan GLSL | Host-owned |
 | `batch.nativeVertexLayout` | **A7g:** typed `NativeVertex::Layout` for Vulkan VI | Host-owned |
 | `batch.nativeDraw` | **A7j:** sealed list topology + index range | Host-owned |

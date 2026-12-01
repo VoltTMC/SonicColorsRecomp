@@ -4565,7 +4565,8 @@ static void DoEFBCopy()
                              "a7lPkt={} a7lFail={} a7lEmpty={} a7lSubmit={} a7lSealMs={:.1f} "
                              "a7mEfbLook={}/{}/{} a7mFresh=same{}/fp{}/mis{}/nofp{} "
                              "a7nDecPrep={} a7nDecHit/miss={}/{} a7nDecFin={} a7nDecFail={} "
-                             "a7nUpNative={} a7nDirectMiB={:.2f}",
+                             "a7nUpNative={} a7nDirectMiB={:.2f} "
+                             "a7oParamSeal={} a7oParamMiB={:.2f}",
                              g_framesPresented, st.draws, st.vertices, st.indices, st.pipelineHits,
                              st.pipelineMisses, st.shaderCacheHits, st.shaderCacheMisses, st.spvCompileOk,
                              st.spvCompileFail, st.texUploads, st.texCacheHits, st.texCacheHashMiss,
@@ -4604,7 +4605,8 @@ static void DoEFBCopy()
                              st.efbFreshFpMismatch, st.efbFreshNoFp, nr.texDecodePrepare,
                              nr.texDecodeHit, nr.texDecodeMiss, nr.texDecodeFinish,
                              nr.texDecodeFail, nr.texUploadNative,
-                             nr.texDirectDecodeBytes / (1024.0 * 1024.0));
+                             nr.texDirectDecodeBytes / (1024.0 * 1024.0), nr.paramSeals,
+                             nr.paramSealBytes / (1024.0 * 1024.0));
                 }
             }
             if (clear) ClearEFB(sx, sy, sx + sw, sy + sh);

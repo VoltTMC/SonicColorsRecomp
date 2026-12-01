@@ -76,6 +76,11 @@ struct NativeRenderStats
     uint64_t matEmpty = 0;          // no shader keys needed (empty geom)
     uint64_t shaderIdentities = 0;  // unique canonical VSKey+PSKey entries
 
+    // A7o: native shader parameter seals / GPU layout
+    uint64_t paramSeals = 0;
+    uint64_t paramSealBytes = 0;
+    uint64_t paramSerialize = 0; // counted when packet carries params (seal path)
+
     // A7f native shader IR
     uint64_t shaderIrTranslations = 0;
     uint64_t shaderIrInternHits = 0;
@@ -229,9 +234,10 @@ struct NativeDrawPacket
     uint32_t xfDirtyEnd = 0;
     uint64_t xfGeneration = 0;
 
-    // Material params (A7d) — value copies (independent of later BP/TEV)
-    VSConstants vs{};
-    PSConstants ps{};
+    // Material params (A7o) — native shader parameters (Vulkan execution representation).
+    // Legacy VSConstants/PSConstants are not retained on the packet.
+    NativeShader::Parameters shaderParams{};
+    uint8_t hasShaderParams = 0;
     VSKey vsKey{};
     PSKey psKey{};
 

@@ -92,7 +92,7 @@ int main()
     Expect(pkt.shader == a.nativeShader, "shader");
     Expect(pkt.vertCount == 3 && pkt.indexCount == 3, "counts");
     Expect(pkt.viewport.x == 10 && pkt.scissor.w == 3, "dyn state");
-    Expect(pkt.vs.proj[0][0] == 42.f, "vs const");
+    Expect(pkt.hasShaderParams && pkt.shaderParams.vertex.projection[0][0] == 42.f, "shader params");
 
     // Immutability vs batch / GX-shaped mutation after assemble
     const NativeDrawPacket snap = pkt;
@@ -100,9 +100,11 @@ int main()
     a.blendMode = 0xFFFF;
     a.viewport.x = 999;
     a.vs.proj[0][0] = -1.f;
+    a.shaderParams.vertex.projection[0][0] = -1.f;
     a.scissor.w = 0;
     Expect(pkt.viewport.x == snap.viewport.x, "vp immutable");
-    Expect(pkt.vs.proj[0][0] == snap.vs.proj[0][0], "vs immutable");
+    Expect(pkt.shaderParams.vertex.projection[0][0] == snap.shaderParams.vertex.projection[0][0],
+           "params immutable");
     Expect(pkt.scissor.w == snap.scissor.w, "sc immutable");
     Expect(pkt.pipeline == snap.pipeline, "pipe ptr stable");
 

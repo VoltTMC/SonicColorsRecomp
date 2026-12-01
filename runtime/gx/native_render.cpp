@@ -2,6 +2,7 @@
 #include "../render/native_draw.h"
 #include "../render/native_pipeline.h"
 #include "../render/native_shader_ir.h"
+#include "../render/native_shader_parameters.h"
 #include "../render/native_texture.h"
 #include "../render/native_vertex_layout.h"
 
@@ -812,6 +813,8 @@ struct MaterialSlot
     PSKey psKey{};
     VSConstants vs{};
     PSConstants ps{};
+    NativeShader::Parameters shaderParams{};
+    bool hasShaderParams = false;
     GfxTopo topo = GfxTopo::TriList;
     GfxCull cull = GfxCull::None;
     GfxViewport viewport{};
@@ -858,6 +861,8 @@ bool ParamsMatchSlot(const GfxDrawBatch& batch, const MaterialSlot& s)
     if (!(batch.vsKey == s.vsKey && batch.psKey == s.psKey)) return false;
     if (std::memcmp(&batch.vs, &s.vs, sizeof(VSConstants)) != 0) return false;
     if (std::memcmp(&batch.ps, &s.ps, sizeof(PSConstants)) != 0) return false;
+    if (!s.hasShaderParams || !batch.hasShaderParams || batch.shaderParams != s.shaderParams)
+        return false;
     return batch.topo == s.topo && batch.cull == s.cull && batch.depthTest == s.depthTest &&
            batch.depthWrite == s.depthWrite && batch.depthCompare == s.depthCompare &&
            batch.blendEnable == s.blendEnable && batch.blendMode == s.blendMode &&
@@ -873,6 +878,8 @@ void ApplyMaterialSlot(GfxDrawBatch& batch, const MaterialSlot& s)
     batch.vs = s.vs;
     batch.ps = s.ps;
     batch.hasShaderKeys = s.hasShaderKeys;
+    batch.shaderParams = s.shaderParams;
+    batch.hasShaderParams = s.hasShaderParams;
     batch.nativeShader = s.nativeShader;
     batch.topo = s.topo;
     batch.cull = s.cull;
@@ -1008,6 +1015,11 @@ bool SealMaterial(GfxDrawBatch& batch)
     dst.psKey = id->ps;
     dst.vs = batch.vs;
     dst.ps = batch.ps;
+    // A7o: host-native parameter snapshot from boundary FillVS/FillPS values.
+    dst.shaderParams = NativeShader::FromLegacyConstants(batch.vs, batch.ps);
+    dst.hasShaderParams = true;
+    s_stats.paramSeals++;
+    s_stats.paramSealBytes += sizeof(NativeShader::Parameters);
     dst.topo = batch.topo;
     dst.cull = batch.cull;
     dst.viewport = batch.viewport;
@@ -1323,10 +1335,11 @@ bool NativeRender_AssembleDrawPacket(const GfxDrawBatch& sealedBatch, NativeDraw
     out.xfGeneration = sealedBatch.xfGeneration;
 
     out.hasShaderKeys = sealedBatch.hasShaderKeys ? 1 : 0;
-    out.vs = sealedBatch.vs;
-    out.ps = sealedBatch.ps;
+    out.hasShaderParams = sealedBatch.hasShaderParams ? 1 : 0;
+    out.shaderParams = sealedBatch.shaderParams;
     out.vsKey = sealedBatch.vsKey;
     out.psKey = sealedBatch.psKey;
+    if (out.hasShaderParams) s_stats.paramSerialize++;
 
     out.usedMaps = sealedBatch.usedMaps;
     for (int i = 0; i < 8; i++)

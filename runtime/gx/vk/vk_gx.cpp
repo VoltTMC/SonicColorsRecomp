@@ -19,6 +19,7 @@
 #include "../../render/native_draw.h"
 #include "../../render/native_pipeline.h"
 #include "../../render/native_shader_ir.h"
+#include "../../render/native_shader_parameters.h"
 #include "../../render/native_vertex_layout.h"
 #include "../vertex_loader.h"
 
@@ -337,8 +338,7 @@ struct StickyDesc
     DescCacheKey key{};
     VkDescriptorSet set = VK_NULL_HANDLE;
     uint32_t dynOffs[2]{};
-    VSConstants vs{};
-    PSConstants ps{};
+    NativeShader::Parameters params{};
 };
 StickyDesc s_stickyDesc{};
 int s_drawOpt = -1; // SCR_A5L_VULKAN_DRAW_OPT
@@ -1997,10 +1997,9 @@ static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView view
     }
 
     const bool a5l = DrawOptEnabled();
-    // A5l full sticky: same XF slot + textures/samplers + identical VS/PS → reuse set+offsets.
-    if (a5l && s_stickyDesc.valid && s_stickyDesc.key == key &&
-        std::memcmp(&s_stickyDesc.vs, &batch.vs, sizeof(VSConstants)) == 0 &&
-        std::memcmp(&s_stickyDesc.ps, &batch.ps, sizeof(PSConstants)) == 0)
+    // A5l full sticky: same XF slot + textures/samplers + identical native params → reuse.
+    if (a5l && s_stickyDesc.valid && s_stickyDesc.key == key && batch.hasShaderParams &&
+        s_stickyDesc.params == batch.shaderParams)
     {
         outSet = s_stickyDesc.set;
         s_lastDynOffs[0] = s_stickyDesc.dynOffs[0];
@@ -2009,18 +2008,29 @@ static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView view
         return true;
     }
 
+    if (!batch.hasShaderParams)
+    {
+        error = "native shader parameters missing";
+        return false;
+    }
+
     const uint64_t tAlloc0 = MonoNs();
     const VkDeviceSize vsOff = alignUbo(s_dynUboPos);
-    const VkDeviceSize psOff = alignUbo(vsOff + sizeof(VSConstants));
-    const VkDeviceSize slotEnd = alignUbo(psOff + sizeof(PSConstants));
+    const VkDeviceSize psOff = alignUbo(vsOff + sizeof(NativeShader::GpuVertexUbo));
+    const VkDeviceSize slotEnd = alignUbo(psOff + sizeof(NativeShader::GpuFragmentUbo));
     if (slotEnd > s_dynUbo.size)
     {
         s_allocNeedFlush = true;
         error = "per-frame dynUbo exhausted (flush required)";
         return false;
     }
-    memcpy((uint8_t*)s_dynUbo.mapped + vsOff, &batch.vs, sizeof(VSConstants));
-    memcpy((uint8_t*)s_dynUbo.mapped + psOff, &batch.ps, sizeof(PSConstants));
+    // A7o: serialize native parameters into explicit GPU UBO layouts (no VSConstants memcpy).
+    NativeShader::GpuVertexUbo vsGpu{};
+    NativeShader::GpuFragmentUbo psGpu{};
+    NativeShader::SerializeVertex(batch.shaderParams.vertex, vsGpu);
+    NativeShader::SerializeFragment(batch.shaderParams.fragment, psGpu);
+    memcpy((uint8_t*)s_dynUbo.mapped + vsOff, &vsGpu, sizeof(vsGpu));
+    memcpy((uint8_t*)s_dynUbo.mapped + psOff, &psGpu, sizeof(psGpu));
     s_dynUboPos = slotEnd;
     s_lastDynOffs[0] = (uint32_t)vsOff;
     s_lastDynOffs[1] = (uint32_t)psOff;
@@ -2032,8 +2042,7 @@ static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView view
         outSet = s_stickyDesc.set;
         s_stickyDesc.dynOffs[0] = s_lastDynOffs[0];
         s_stickyDesc.dynOffs[1] = s_lastDynOffs[1];
-        s_stickyDesc.vs = batch.vs;
-        s_stickyDesc.ps = batch.ps;
+        s_stickyDesc.params = batch.shaderParams;
         s_stats.descStickyPartial++;
         return true;
     }
@@ -2052,8 +2061,7 @@ static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView view
                 s_stickyDesc.set = it->second;
                 s_stickyDesc.dynOffs[0] = s_lastDynOffs[0];
                 s_stickyDesc.dynOffs[1] = s_lastDynOffs[1];
-                s_stickyDesc.vs = batch.vs;
-                s_stickyDesc.ps = batch.ps;
+                s_stickyDesc.params = batch.shaderParams;
             }
             return true;
         }
@@ -2079,11 +2087,11 @@ static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView view
     VkDescriptorBufferInfo vs{};
     vs.buffer = s_dynUbo.buf;
     vs.offset = 0;
-    vs.range = sizeof(VSConstants);
+    vs.range = sizeof(NativeShader::GpuVertexUbo);
     VkDescriptorBufferInfo ps{};
     ps.buffer = s_dynUbo.buf;
     ps.offset = 0;
-    ps.range = sizeof(PSConstants);
+    ps.range = sizeof(NativeShader::GpuFragmentUbo);
     VkDescriptorImageInfo imgs[8]{};
     for (int i = 0; i < 8; i++)
     {
@@ -2124,8 +2132,7 @@ static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView view
         s_stickyDesc.set = set;
         s_stickyDesc.dynOffs[0] = s_lastDynOffs[0];
         s_stickyDesc.dynOffs[1] = s_lastDynOffs[1];
-        s_stickyDesc.vs = batch.vs;
-        s_stickyDesc.ps = batch.ps;
+        s_stickyDesc.params = batch.shaderParams;
     }
     outSet = set;
     return true;

@@ -8,6 +8,7 @@
 #include "../render/native_draw.h"
 #include "../render/native_pipeline.h"
 #include "../render/native_shader_ir.h"
+#include "../render/native_shader_parameters.h"
 #include "../render/native_vertex_layout.h"
 
 #include <cstdint>
@@ -126,11 +127,14 @@ struct GfxDrawBatch
 
     // A7d: after SealDrawBatch, keys match a host shader-identity entry; vs/ps and
     // blend/depth/cull/viewport are per-draw host snapshots (independent of live BP/TEV).
+    // A7o: shaderParams is the Vulkan-facing parameter snapshot (from vs/ps at seal).
     VSConstants vs{};
     PSConstants ps{};
     VSKey vsKey{};
     PSKey psKey{};
     bool hasShaderKeys = false;
+    bool hasShaderParams = false;
+    NativeShader::Parameters shaderParams{};
     // A7f: host-native shader IR (interned). Null until SealMaterial / FromGxKeys.
     const NativeShader::Program* nativeShader = nullptr;
 
