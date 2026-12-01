@@ -2,6 +2,7 @@
 // and latency limits as the XAudio2 version: 10 ms batches, a 30 ms cushion after
 // running dry, batches dropped beyond 80 ms of queued audio.
 #include "../../audio/audio_out.h"
+#include "../../audio/audio_convert.h"
 #include "../../audio/music_mod.h"
 #include "../../log.h"
 #include "../../ui/overlay.h"
@@ -221,19 +222,26 @@ void AudioOut_PushDSP(const uint8_t* data, uint32_t bytes, uint32_t sampleRate)
     if (!s_stream) return;
     uint32_t frames = bytes / 4;
     g_audioFrames += frames;
-    for (uint32_t i = 0; i < frames; i++)
+
+    // A6c: append into pre-reserved staging (no per-sample push_back).
+    const size_t oldSamples = s_staging.size();
+    const size_t addSamples = (size_t)frames * 2u;
+    const size_t oldCap = s_staging.capacity();
+    s_staging.resize(oldSamples + addSamples);
+    if (s_staging.capacity() > oldCap) AudioConvert_AddStagingRealloc();
+    AudioConvert_AiBeToHostStereo(data, frames, s_staging.data() + oldSamples, g_audioVolume, &g_audioPeak);
+    if (g_audioDump)
     {
-        int16_t r = (int16_t)((data[4 * i] << 8) | data[4 * i + 1]);
-        int16_t l = (int16_t)((data[4 * i + 2] << 8) | data[4 * i + 3]);
-        g_audioPeak = std::max(g_audioPeak, std::max(std::abs((int)l), std::abs((int)r)));
-        s_staging.push_back((int16_t)(l * g_audioVolume));
-        s_staging.push_back((int16_t)(r * g_audioVolume));
-        if (g_audioDump)
+        // Dump pre-volume BE-decoded LE L,R for diagnostics (match prior dump of unscaled L,R).
+        for (uint32_t i = 0; i < frames; i++)
         {
+            int16_t r = (int16_t)((data[4 * i] << 8) | data[4 * i + 1]);
+            int16_t l = (int16_t)((data[4 * i + 2] << 8) | data[4 * i + 3]);
             int16_t lr[2] = { l, r };
             fwrite(lr, 2, 2, g_audioDump);
         }
     }
+
     uint32_t batch = sampleRate / BATCH_FRAMES_PER_SEC_DIV;
     if (s_staging.size() / 2 < batch) return;
 
@@ -242,16 +250,18 @@ void AudioOut_PushDSP(const uint8_t* data, uint32_t bytes, uint32_t sampleRate)
     {
         if (s_staging.size() / 2 < batch * 3) return;
         g_audioUnderruns++;
+        AudioConvert_AddBackendHints(1, 0);
     }
     if (queued > 8)
     {
         g_audioDrops++;
-        s_staging.clear();
+        AudioConvert_AddBackendHints(0, 1);
+        s_staging.clear();   // capacity retained
         return;
     }
     MusicMod_MixInto(s_staging.data(), (uint32_t)(s_staging.size() / 2), sampleRate);
     SDL_PutAudioStreamData(s_stream, s_staging.data(), (int)(s_staging.size() * sizeof(int16_t)));
-    s_staging.clear();
+    s_staging.clear();   // capacity retained for next DMA blocks
 }
 
 void AudioOut_PushSpeaker(int chan, const int16_t* pcm, uint32_t samples)
@@ -270,7 +280,11 @@ void AudioOut_PushSpeaker(int chan, const int16_t* pcm, uint32_t samples)
         }
     }
     auto& st = s_spkStaging[chan];
-    for (uint32_t i = 0; i < samples; i++) st.push_back((int16_t)(pcm[i] * g_speakerVolume * g_audioVolume));
+    const size_t old = st.size();
+    const size_t oldCap = st.capacity();
+    st.resize(old + samples);
+    if (st.capacity() > oldCap) AudioConvert_AddStagingRealloc();
+    AudioConvert_ApplyVolumeMono(pcm, samples, st.data() + old, g_speakerVolume * g_audioVolume);
     uint32_t batch = SPEAKER_RATE / 50;
     if (st.size() < batch) return;
     if (Batches(s_spkStream[chan], batch * 2) > 6)

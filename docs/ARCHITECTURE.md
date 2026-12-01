@@ -79,6 +79,8 @@ A5q outdoor visual correctness remains unsigned-off (merged for integration only
 
 A6b (host FS/disc I/O): `docs/A6B_HOST_FILESYSTEM_AND_DISC_IO.md` — `runtime/ios/host_io.*` under disc/NAND HLE; guest ABI unchanged.
 
+A6c (AX host audio buffers): `docs/A6C_AX_AUDIO_ARCHITECTURE.md`, `docs/A6C_NATIVE_AUDIO_BUFFER_PIPELINE.md`, `docs/A6C_AX_AUDIO_PERFORMANCE.md` — shared `audio_convert` + staging/pool; AI/AX timing unchanged.
+
 ## Known gaps (post-boot)
 
 1. HOME menu RSO still not recompiled (optional polish).

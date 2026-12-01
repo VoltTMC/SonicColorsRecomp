@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-01 — A6c: AX host audio convert / buffer path
+
+**Direct `main`.** Shared `runtime/audio/audio_convert.*` bulk BE→LE stereo convert+volume; Linux/Win `AudioOut_PushDSP` write into reserved staging (no per-sample `push_back`); Windows XAudio2 submit buffer recycle pool; `audio_ring.h` + `scr_a6c_ax_audio_buffer_test`; profile via `SCR_A6C_AUDIO_PROFILE`. Microbench ~1.8× vs legacy push_back convert. AX/DSP/AI DMA timing and batch underrun/drop policy unchanged. Docs `A6C_*`. No GX/Vulkan changes.
+
 ## 2026-12-01 — PR consolidation + A6b host I/O
 
 **Workflow:** Outstanding stacked PRs #9→#10→#11→#13 merged into `main` (merge commits). Future work commits directly to `main` (no feature PRs). `main` is not branch-protected.

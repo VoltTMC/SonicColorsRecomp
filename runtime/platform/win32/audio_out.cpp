@@ -1,5 +1,6 @@
 // Audio output through XAudio2.
 #include "../../audio/audio_out.h"
+#include "../../audio/audio_convert.h"
 #include "../../audio/music_mod.h"
 #include "../../log.h"
 #include "../../ui/overlay.h"
@@ -28,7 +29,9 @@ static IXAudio2SourceVoice* s_voice = nullptr;
 static uint32_t s_rate = 0;
 static std::vector<int16_t> s_staging;
 static std::deque<std::vector<int16_t>> s_inFlight;   // buffers owned until played
+static std::deque<std::vector<int16_t>> s_freeBufs;   // A6c: recycle submit buffers (capacity kept)
 static constexpr uint32_t BATCH_FRAMES_PER_SEC_DIV = 100;   // 10 ms batches
+static constexpr size_t kMaxFreeBufs = 16;
 float g_audioVolume = 1.0f;
 int g_audioPeak = 0;
 int g_audioUnderruns = 0, g_audioDrops = 0;   // since last status line
@@ -94,13 +97,23 @@ static bool LookupDeviceId(const std::string& friendlyName, std::wstring& outId)
     return found;
 }
 
+static void RecycleInFlightLocked()
+{
+    for (auto& b : s_inFlight)
+    {
+        b.clear();
+        if (s_freeBufs.size() < kMaxFreeBufs) s_freeBufs.push_back(std::move(b));
+    }
+    s_inFlight.clear();
+}
+
 static void CreateVoice(uint32_t rate)
 {
     if (s_voice)
     {
         s_voice->DestroyVoice();
         s_voice = nullptr;
-        s_inFlight.clear();
+        RecycleInFlightLocked();
     }
     WAVEFORMATEX wf{};
     wf.wFormatTag = WAVE_FORMAT_PCM;
@@ -215,7 +228,7 @@ static bool SetDeviceLocked(const std::string& name, bool force)
     {
         s_voice->DestroyVoice();
         s_voice = nullptr;
-        s_inFlight.clear();
+        RecycleInFlightLocked();
         s_staging.clear();
     }
     if (!CreateMaster(id))
@@ -346,39 +359,68 @@ void AudioOut_PushDSP(const uint8_t* data, uint32_t bytes, uint32_t sampleRate)
     if (!s_voice) return;
     uint32_t frames = bytes / 4;
     g_audioFrames += frames;
-    // DMA data is big-endian, right channel first
-    for (uint32_t i = 0; i < frames; i++)
+
+    // A6c: bulk convert into reserved staging (DMA is BE, R then L).
+    const size_t oldSamples = s_staging.size();
+    const size_t addSamples = (size_t)frames * 2u;
+    const size_t oldCap = s_staging.capacity();
+    s_staging.resize(oldSamples + addSamples);
+    if (s_staging.capacity() > oldCap) AudioConvert_AddStagingRealloc();
+    AudioConvert_AiBeToHostStereo(data, frames, s_staging.data() + oldSamples, g_audioVolume, &g_audioPeak);
+    if (g_audioDump)
     {
-        int16_t r = (int16_t)((data[4 * i] << 8) | data[4 * i + 1]);
-        int16_t l = (int16_t)((data[4 * i + 2] << 8) | data[4 * i + 3]);
-        g_audioPeak = std::max(g_audioPeak, std::max(std::abs((int)l), std::abs((int)r)));
-        s_staging.push_back((int16_t)(l * g_audioVolume));
-        s_staging.push_back((int16_t)(r * g_audioVolume));
-        if (g_audioDump) { int16_t lr[2] = { l, r }; fwrite(lr, 2, 2, g_audioDump); }
+        for (uint32_t i = 0; i < frames; i++)
+        {
+            int16_t r = (int16_t)((data[4 * i] << 8) | data[4 * i + 1]);
+            int16_t l = (int16_t)((data[4 * i + 2] << 8) | data[4 * i + 3]);
+            int16_t lr[2] = { l, r };
+            fwrite(lr, 2, 2, g_audioDump);
+        }
     }
+
     uint32_t batch = sampleRate / BATCH_FRAMES_PER_SEC_DIV;
     if (s_staging.size() / 2 < batch) return;
 
     XAUDIO2_VOICE_STATE st;
     s_voice->GetState(&st, XAUDIO2_VOICE_NOSAMPLESPLAYED);
-    while (s_inFlight.size() > st.BuffersQueued) s_inFlight.pop_front();
+    while (s_inFlight.size() > st.BuffersQueued)
+    {
+        // Recycle completed buffers into the free pool (keep capacity).
+        auto done = std::move(s_inFlight.front());
+        s_inFlight.pop_front();
+        done.clear();
+        if (s_freeBufs.size() < kMaxFreeBufs) s_freeBufs.push_back(std::move(done));
+    }
     if (st.BuffersQueued == 0)
     {
         // ran dry: rebuild a 30 ms cushion before resuming so jitter is absorbed
         if (s_staging.size() / 2 < batch * 3) return;
         g_audioUnderruns++;
+        AudioConvert_AddBackendHints(1, 0);
     }
     if (st.BuffersQueued > 8)
     {
         g_audioDrops++;
+        AudioConvert_AddBackendHints(0, 1);
         // too much latency: drop this batch (do not advance music cursor)
         s_staging.clear();
         return;
     }
     // Mix custom BGM once per submitted batch (not on every partial append).
     MusicMod_MixInto(s_staging.data(), (uint32_t)(s_staging.size() / 2), sampleRate);
-    s_inFlight.push_back(std::move(s_staging));
+
+    std::vector<int16_t> submit;
+    if (!s_freeBufs.empty())
+    {
+        submit = std::move(s_freeBufs.back());
+        s_freeBufs.pop_back();
+        AudioConvert_AddPoolEvent(true);
+    }
+    else
+        AudioConvert_AddPoolEvent(false);
+    submit.swap(s_staging);   // move samples; staging becomes empty (or prior free capacity)
     s_staging.clear();
+    s_inFlight.push_back(std::move(submit));
     auto& buf = s_inFlight.back();
     XAUDIO2_BUFFER xb{};
     xb.AudioBytes = (UINT32)(buf.size() * sizeof(int16_t));
@@ -418,7 +460,9 @@ void AudioOut_PushSpeaker(int chan, const int16_t* pcm, uint32_t samples)
         if (f) { fwrite(pcm, 2, samples, f); fflush(f); }
     }
     auto& st = s_spkStaging[chan];
-    for (uint32_t i = 0; i < samples; i++) st.push_back((int16_t)(pcm[i] * g_speakerVolume * g_audioVolume));
+    const size_t old = st.size();
+    st.resize(old + samples);
+    AudioConvert_ApplyVolumeMono(pcm, samples, st.data() + old, g_speakerVolume * g_audioVolume);
     if (st.size() < SPEAKER_RATE / 50) return;   // 20 ms batches
     XAUDIO2_VOICE_STATE vs;
     s_spkVoice[chan]->GetState(&vs, XAUDIO2_VOICE_NOSAMPLESPLAYED);
