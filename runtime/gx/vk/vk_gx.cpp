@@ -4073,11 +4073,19 @@ bool VkGx_CopyEfbToTexture(const GfxEfbCopyRequest& req, std::string& error)
 
     auto finishMeta = [&](EfbCopyCacheEntry& entry, bool synced) {
         entry.genId = s_efbCopyGen++;
-        // Fingerprint guest RAM so a later CPU texture at the same EA invalidates this copy
-        // (D3D TexEntry::ramHash / ramSize parity — A4i sky/background).
+        // A7e: prefer fingerprint sealed at the NativeRender boundary. Fallback PhysPtr
+        // remains only when the caller omitted hasRamFingerprint (D3D/tests/legacy).
         static const uint32_t bppTable[16] = { 4, 8, 8, 16, 16, 16, 32, 8, 8, 8, 8, 16, 16, 16, 16, 16 };
-        entry.ramSize = std::max<uint32_t>(32u, tw * th * bppTable[req.fmt & 15u] / 8u);
-        entry.ramHash = Hash64Bytes(PhysPtr(req.destAddr), entry.ramSize);
+        if (req.hasRamFingerprint && req.ramSize != 0)
+        {
+            entry.ramSize = req.ramSize;
+            entry.ramHash = req.ramHash;
+        }
+        else
+        {
+            entry.ramSize = std::max<uint32_t>(32u, tw * th * bppTable[req.fmt & 15u] / 8u);
+            entry.ramHash = Hash64Bytes(PhysPtr(req.destAddr), entry.ramSize);
+        }
         entry.hashedFrame = req.gxFrame;
         s_stats.efbCopies++;
         if (synced) s_stats.efbCopySynced++;

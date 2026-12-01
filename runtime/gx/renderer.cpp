@@ -3971,15 +3971,21 @@ static void ClearEFB(int x0, int y0, int x1, int y1)
     if (A3u_PlayerOnlyMidActive()) return;
     if (VkGx_IsActive())
     {
+        // A7e: capture mutable BP clear state once at the GX boundary into a host request.
         bool colorUpd = (BP(0x41) >> 3) & 1;
         bool alphaUpd = ((BP(0x41) >> 4) & 1) && PixelFormat() == 1;
         bool zUpd = (BP(0x40) >> 4) & 1;
         uint32_t ar = BP(0x4F), gb = BP(0x50);
-        float r = (ar & 0xFF) / 255.0f;
-        float a = ((ar >> 8) & 0xFF) / 255.0f;
-        float g = ((gb >> 8) & 0xFF) / 255.0f;
-        float b = (gb & 0xFF) / 255.0f;
-        if (PixelFormat() != 1) a = 1.0f;
+        NativeClearRequest clear{};
+        clear.x0 = x0;
+        clear.y0 = y0;
+        clear.x1 = x1;
+        clear.y1 = y1;
+        clear.color[0] = (ar & 0xFF) / 255.0f;
+        clear.color[3] = ((ar >> 8) & 0xFF) / 255.0f;
+        clear.color[1] = ((gb >> 8) & 0xFF) / 255.0f;
+        clear.color[2] = (gb & 0xFF) / 255.0f;
+        if (PixelFormat() != 1) clear.color[3] = 1.0f;
         {
             static int s_mag = -1;
             if (s_mag < 0)
@@ -3989,14 +3995,16 @@ static void ClearEFB(int x0, int y0, int x1, int y1)
             }
             if (s_mag)
             {
-                r = 1.0f;
-                g = 0.0f;
-                b = 1.0f;
+                clear.color[0] = 1.0f;
+                clear.color[1] = 0.0f;
+                clear.color[2] = 1.0f;
             }
         }
-        float depth = (float)(BP(0x51) & 0xFFFFFF) / 16777216.0f;
+        clear.depth = (float)(BP(0x51) & 0xFFFFFF) / 16777216.0f;
+        clear.clearColor = colorUpd || alphaUpd;
+        clear.clearDepth = zUpd;
         std::string err;
-        if (!VkGx_ClearEfb(x0, y0, x1, y1, r, g, b, a, depth, colorUpd || alphaUpd, zUpd, err))
+        if (!NativeRender_Clear(clear, err))
             LOG_ERROR("vulkan gx clear failed: {}", err);
         s_boundTopo = Topo::Invalid;
         return;
@@ -4348,8 +4356,14 @@ static void DoEFBCopy()
         if (toXFB)
         {
             if (s_replayIsolation) return;
+            // A7e: XFB present is EFB→swapchain; seal rect at boundary (no guest VA to Vulkan).
+            NativeXfbPresentRequest xfb{};
+            xfb.sx = sx;
+            xfb.sy = sy;
+            xfb.sw = sw;
+            xfb.sh = sh;
             std::string err;
-            if (!VkGx_PresentXfb(sx, sy, sw, sh, err))
+            if (!NativeRender_PresentXfb(xfb, err))
                 LOG_ERROR("vulkan gx present xfb failed: {}", err);
             else
             {
@@ -4390,7 +4404,8 @@ static void DoEFBCopy()
                              "a7bGeomFail={} a7bGeomEmpty={} "
                              "a7cTexMap={} a7cTexPix={} a7cTexShare={} a7cTexMiB={:.2f} "
                              "a7cTexIdOnly={} a7cTexEfb={} a7cSamp={} a7cTexFail={} a7cTexEnt={} "
-                             "a7dMatSeal={} a7dMatShare={} a7dMatFail={} a7dShaderIds={}",
+                             "a7dMatSeal={} a7dMatShare={} a7dMatFail={} a7dShaderIds={} "
+                             "a7eClear={}/{} a7eEfb={}/{} a7eXfb={}/{} a7eFail={}/{}/{}",
                              g_framesPresented, st.draws, st.vertices, st.indices, st.pipelineHits,
                              st.pipelineMisses, st.shaderCacheHits, st.shaderCacheMisses, st.spvCompileOk,
                              st.spvCompileFail, st.texUploads, st.texCacheHits, st.texCacheHashMiss,
@@ -4406,30 +4421,41 @@ static void DoEFBCopy()
                              nr.geomSealFails, nr.geomEmpty, nr.texMapsSealed, nr.texPixelSeals,
                              nr.texSealShared, nr.texSealBytes / (1024.0 * 1024.0), nr.texIdentityOnly,
                              nr.texEfbSealed, nr.sampSealed, nr.texSealFails, nr.texCacheEntries,
-                             nr.matSeals, nr.matSealShared, nr.matSealFails, nr.shaderIdentities);
+                             nr.matSeals, nr.matSealShared, nr.matSealFails, nr.shaderIdentities,
+                             nr.clearSeals, nr.clearExecs, nr.efbSeals, nr.efbExecs, nr.xfbSeals,
+                             nr.xfbExecs, nr.clearFails, nr.efbFails, nr.xfbFails);
                 }
             }
             if (clear) ClearEFB(sx, sy, sx + sw, sy + sh);
             s_frame++;
             return;
         }
-        // A4f: EFB → texture (same ctl decode as D3D11 branch below).
+        // A4f/A7e: EFB → texture — seal params + guest dest RAM fingerprint at the boundary.
         {
             uint32_t tp = (ctl >> 3) & 0xF;
             uint32_t fmt = (tp >> 1) | ((tp & 1) << 3);
-            GfxEfbCopyRequest req{};
+            NativeEfbCopyRequest req{};
             req.sx = sx;
             req.sy = sy;
             req.sw = sw;
             req.sh = sh;
-            req.destAddr = destAddr;
+            req.destKey = destAddr;
             req.fmt = fmt;
             req.intensity = (ctl >> 15) & 1;
             req.depthSrc = PixelFormat() == 3;
             req.half = half;
             req.gxFrame = s_frame;
+            {
+                static const uint32_t bppTable[16] = {4, 8, 8, 16, 16, 16, 32, 8,
+                                                     8, 8, 8, 16, 16, 16, 16, 16};
+                const uint32_t tw = half ? (uint32_t)std::max(1, sw / 2) : (uint32_t)sw;
+                const uint32_t th = half ? (uint32_t)std::max(1, sh / 2) : (uint32_t)sh;
+                req.ramSize = std::max<uint32_t>(32u, tw * th * bppTable[fmt & 15u] / 8u);
+                req.ramHash = Hash64(PhysPtr(destAddr), req.ramSize);
+                req.hasRamFingerprint = true;
+            }
             std::string copyErr;
-            if (!VkGx_CopyEfbToTexture(req, copyErr))
+            if (!NativeRender_CopyEfb(req, copyErr))
                 LOG_ERROR("vulkan gx efb-copy-to-texture failed: {}", copyErr);
         }
         if (clear) ClearEFB(sx, sy, sx + sw, sy + sh);

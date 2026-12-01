@@ -1,10 +1,11 @@
 #pragma once
-// A7a–A7d — Host-native rendering contract at the GX→Vulkan boundary.
+// A7a–A7e — Host-native rendering contract at the GX→Vulkan boundary.
 //
-// Contract object: GfxDrawBatch (see gfx_draw.h).
-// Compatibility front-end translates guest GX into a sealed GfxDrawBatch.
-// Vulkan consumes only that batch — never GX FIFO bytes, PPC structures, or
-// mutable g_gx / live BP/TEV during draw recording.
+// Contract object: GfxDrawBatch (see gfx_draw.h) for draws.
+// Clear / EFB / XFB enter Vulkan through Native*Request facades (A7e).
+// Compatibility front-end translates guest GX into sealed host requests.
+// Vulkan consumes only those — never GX FIFO bytes, PPC structures, or
+// mutable g_gx / live BP/CP/XF during clear/EFB/XFB/draw recording.
 //
 // Ownership after NativeRender_SealDrawBatch / SubmitDraw:
 //   - verts / indices (A7b): host ping-pong geom arenas.
@@ -15,7 +16,14 @@
 //   - vs / ps constants + blend/depth/cull/viewport (A7d): per-draw host snapshot
 //     (ping-pong); independent when two draws share a shader identity.
 //
-// Sync submission / fences / queue behaviour are unchanged by A7a–A7d.
+// A7e operation facades:
+//   - NativeClearRequest / NativeRender_Clear
+//   - NativeEfbCopyRequest / NativeRender_CopyEfb
+//   - NativeXfbPresentRequest / NativeRender_PresentXfb
+//   Requests are value-sealed before VkGx execution. No guest VAs in the public
+//   contract. XFB present blits the host EFB attachment (not guest XFB RAM).
+//
+// Sync submission / fences / queue behaviour are unchanged by A7a–A7e.
 #include "gfx_draw.h"
 
 #include <cstdint>
@@ -55,6 +63,18 @@ struct NativeRenderStats
     uint64_t matSealFails = 0;
     uint64_t matEmpty = 0;          // no shader keys needed (empty geom)
     uint64_t shaderIdentities = 0;  // unique canonical VSKey+PSKey entries
+
+    // A7e clear / EFB / XFB facades
+    uint64_t clearSeals = 0;
+    uint64_t clearExecs = 0;
+    uint64_t clearFails = 0;
+    uint64_t efbSeals = 0;
+    uint64_t efbExecs = 0;
+    uint64_t efbFails = 0;
+    uint64_t efbBytes = 0; // approximate dest region bytes (w*h*4 host estimate)
+    uint64_t xfbSeals = 0;
+    uint64_t xfbExecs = 0;
+    uint64_t xfbFails = 0;
 };
 
 const NativeRenderStats& NativeRender_Stats();
@@ -71,3 +91,56 @@ bool NativeRender_MaterialIsSealed(const GfxDrawBatch& batch);
 uint64_t NativeRender_HashShaderKeys(const VSKey& vs, const PSKey& ps);
 
 bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error);
+
+// ---------------------------------------------------------------------------
+// A7e — Clear / EFB / XFB host operation requests (no GX types, no guest VAs)
+// ---------------------------------------------------------------------------
+
+struct NativeClearRequest
+{
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0; // GX pixel rect (inclusive-exclusive)
+    float color[4]{0, 0, 0, 1};         // RGBA
+    float depth = 1.0f;
+    bool clearColor = false;
+    bool clearDepth = false;
+    // Stencil clear is unused by current GX PE path; reserved for completeness.
+    bool clearStencil = false;
+    uint32_t stencil = 0;
+};
+
+// Opaque destKey: host cache identity derived at the compatibility boundary
+// (historically guest EA bits). Vulkan must not treat it as a dereferenceable VA.
+struct NativeEfbCopyRequest
+{
+    int sx = 0, sy = 0, sw = 0, sh = 0;
+    uint32_t destKey = 0;
+    uint32_t fmt = 0;
+    bool intensity = false;
+    bool depthSrc = false;
+    bool half = false;
+    uint32_t gxFrame = ~0u;
+    // Fingerprint of guest dest RAM captured at the boundary (optional but preferred).
+    uint64_t ramHash = 0;
+    uint32_t ramSize = 0;
+    bool hasRamFingerprint = false;
+};
+
+// XFB presentation: blit host EFB region → swapchain. Guest VI/XFB timing stays above.
+struct NativeXfbPresentRequest
+{
+    int sx = 0, sy = 0, sw = 0, sh = 0; // EFB source rect in GX pixels
+};
+
+// Seal into host-owned last-request slots (value copy). Returns false on invalid.
+bool NativeRender_SealClear(const NativeClearRequest& in, NativeClearRequest& out);
+bool NativeRender_SealEfbCopy(const NativeEfbCopyRequest& in, NativeEfbCopyRequest& out);
+bool NativeRender_SealXfbPresent(const NativeXfbPresentRequest& in, NativeXfbPresentRequest& out);
+
+const NativeClearRequest& NativeRender_LastClear();
+const NativeEfbCopyRequest& NativeRender_LastEfbCopy();
+const NativeXfbPresentRequest& NativeRender_LastXfbPresent();
+
+// Seal + execute through VkGx (inactive backend → seal-only success).
+bool NativeRender_Clear(const NativeClearRequest& req, std::string& error);
+bool NativeRender_CopyEfb(const NativeEfbCopyRequest& req, std::string& error);
+bool NativeRender_PresentXfb(const NativeXfbPresentRequest& req, std::string& error);

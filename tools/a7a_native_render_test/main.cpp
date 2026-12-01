@@ -20,6 +20,12 @@ static void Expect(bool ok, const char* msg)
 // Stubs — native_render.cpp links VkGx_*; unit test never needs a device.
 bool VkGx_IsActive() { return false; }
 bool VkGx_Draw(const GfxDrawBatch&, std::string&) { return true; }
+bool VkGx_ClearEfb(int, int, int, int, float, float, float, float, float, bool, bool, std::string&)
+{
+    return true;
+}
+bool VkGx_PresentXfb(int, int, int, int, std::string&) { return true; }
+bool VkGx_CopyEfbToTexture(const GfxEfbCopyRequest&, std::string&) { return true; }
 
 int main()
 {

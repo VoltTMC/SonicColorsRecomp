@@ -31,17 +31,7 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error);
 // A4e: synchronous EFB readback to a 24-bit BMP (native GX coords × scale). For --shots / comparisons.
 bool VkGx_SaveEfbBmp(int sx, int sy, int sw, int sh, const char* path, std::string& error);
 
-// A4f: EFB → guest-addressed texture (GX copy command, non-XFB).
-struct GfxEfbCopyRequest
-{
-    int sx = 0, sy = 0, sw = 0, sh = 0; // native GX pixels
-    uint32_t destAddr = 0;              // guest EA (EfbCopyKey in renderer)
-    uint32_t fmt = 0;                   // GX copy texture format (ctl-derived)
-    bool intensity = false;
-    bool depthSrc = false;
-    bool half = false; // 2×2 box filter / half resolution
-    uint32_t gxFrame = ~0u; // renderer s_frame at copy time (RAM fingerprint freshness)
-};
+// A4f/A7e: EFB → texture (GfxEfbCopyRequest in gfx_draw.h). Prefer sealed ram fingerprint.
 bool VkGx_CopyEfbToTexture(const GfxEfbCopyRequest& req, std::string& error);
 // gxFrame: GX s_frame for same-frame freshness (D3D hashedFrame parity). When the guest
 // overwrites the copy destination in RAM, Lookup returns false so the caller can decode

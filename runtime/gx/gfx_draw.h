@@ -123,3 +123,20 @@ struct GfxDrawBatch
     uint8_t colorWriteMask = 0xF; // RGBA bits; 0 = no color update
     uint8_t pixelFormat = 0;  // GX pixel format (1 = RGBA6 has dest alpha)
 };
+
+// A4f / A7e: EFB → texture copy (host values). destAddr is an opaque cache key derived
+// at the compatibility boundary (historically guest EA bits) — not a VA for Vulkan to
+// dereference. Prefer hasRamFingerprint + ramHash/ramSize sealed at the boundary.
+struct GfxEfbCopyRequest
+{
+    int sx = 0, sy = 0, sw = 0, sh = 0; // native GX pixels
+    uint32_t destAddr = 0;              // opaque EfbCopyKey (not a guest VA for VkGx)
+    uint32_t fmt = 0;                   // GX copy texture format (ctl-derived)
+    bool intensity = false;
+    bool depthSrc = false;
+    bool half = false; // 2×2 box filter / half resolution
+    uint32_t gxFrame = ~0u; // renderer s_frame at copy time (RAM fingerprint freshness)
+    uint64_t ramHash = 0;
+    uint32_t ramSize = 0;
+    bool hasRamFingerprint = false;
+};

@@ -457,6 +457,33 @@ if(WIN32 OR LINUX)
                                                                       RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
                                                                       RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
 
+    # A7e: clear / EFB / XFB NativeRender facades (VkGx stubbed; no GPU).
+    foreach(a7e_t scr_a7e_clear_facade_test scr_a7e_efb_facade_test scr_a7e_xfb_facade_test)
+        if(a7e_t STREQUAL "scr_a7e_clear_facade_test")
+            set(a7e_src tools/a7e_clear_facade_test/main.cpp)
+        elseif(a7e_t STREQUAL "scr_a7e_efb_facade_test")
+            set(a7e_src tools/a7e_efb_facade_test/main.cpp)
+        else()
+            set(a7e_src tools/a7e_xfb_facade_test/main.cpp)
+        endif()
+        add_executable(${a7e_t} EXCLUDE_FROM_ALL ${a7e_src} runtime/gx/native_render.cpp)
+        target_include_directories(${a7e_t} PRIVATE runtime)
+        if(LINUX)
+            target_compile_options(${a7e_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a7e_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_compile_options(${a7e_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a7e_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MSVC_FRONTEND)
+            target_compile_options(${a7e_t} PRIVATE /EHsc /utf-8)
+        endif()
+        set_target_properties(${a7e_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # Header-only nand_paths backup/restore (tests use rootOverride; no IOS/platform link)
     add_executable(scr_nand_backup_test EXCLUDE_FROM_ALL tools/nand_backup_test/main.cpp)
     target_include_directories(scr_nand_backup_test PRIVATE runtime)

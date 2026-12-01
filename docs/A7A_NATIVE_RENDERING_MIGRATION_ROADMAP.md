@@ -16,7 +16,7 @@
 | TEV → shader keys | **Translate once** | **A7d:** canonical host `VSKey`/`PSKey` identity cache; IR unchanged |
 | `GfxDrawBatch` draw submit | **Replace with native implementation** (in progress) | Contract established; seal path live |
 | Pipeline/shader modules | **Replace with native** (already host) | SPIR-V cache; promote opts after A5q |
-| EFB/XFB present | **Retain as fallback** + gradual host present | Guest PE/XFB visibility |
+| EFB/XFB present | **Translate once** (A7e facades) | Guest PE/VI orchestration retained; VK gets sealed host requests |
 | D3D11 backend | **Retain as fallback** | Explicit opt-in only (A6e) |
 | Duplicate GX globals inside VK | **Remove eventually** | A7a removes live `g_gx.xfmem` pointer on VK draws |
 
@@ -25,14 +25,14 @@
 1. **Geometry + XF ownership** — **A7a** / **A7b** done.  
 2. **Textures / samplers** — **A7c** done.  
 3. **Materials / shaders** — **A7d** done (canonical key cache + per-draw params).  
-4. **Render-pass / clear / EFB** — `NativeRender` facades over `VkGx` clear/EFB without exposing BP.  
-5. **Presentation** — host swapchain ownership vs guest XFB (study; high risk).
+4. **Render-pass / clear / EFB / XFB** — **A7e** done (`NativeRender_Clear` / `CopyEfb` / `PresentXfb`).  
+5. **Presentation depth** — further host swapchain ownership vs guest XFB (study; high risk; VI pacing stays guest).
 
-## Next concrete milestone (A7e candidate)
+## Next concrete milestone (post-A7e)
 
-**NativeRender facades for clear / EFB / XFB present** — host-owned frame ops without reading live BP at the Vulkan API surface. Keep Sync submit; no render-graph rewrite.
+Deeper host present / material ID work only after A5q outdoor visual sign-off. Keep Sync submit; no render-graph rewrite.
 
-**Tests:** `scr_a7a`–`scr_a7d_*`; `scr_a5q_*`; TR1 Vulkan smoke; no visual claim without A5q outdoor harness.
+**Tests:** `scr_a7a`–`scr_a7e_*`; `scr_a5q_*`; TR1 Vulkan smoke; no visual claim without A5q outdoor harness.
 
 ## Dependencies that block removal
 

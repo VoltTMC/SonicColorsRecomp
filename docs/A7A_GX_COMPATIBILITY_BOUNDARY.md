@@ -6,12 +6,14 @@
 
 `GfxDrawBatch` (`runtime/gx/gfx_draw.h`) + seal/submit (`runtime/gx/native_render.h`).
 
-Vulkan records draws from a sealed batch. It must not:
+Vulkan records draws from a sealed batch and executes clear/EFB/XFB from sealed
+`Native*Request` values (A7e). It must not:
 
 - Interpret GX FIFO / display-list bytes  
 - Inspect guest PPC `GX*` structures  
-- Read mutable `g_gx` (including `g_gx.xfmem`) during `VkGx_Draw`  
-- Hold pointers into guest RAM past the synchronous submit return (rings/uploads copy first)
+- Read mutable `g_gx` (including `g_gx.xfmem`) during `VkGx_Draw` / clear / EFB copy / XFB present  
+- Hold pointers into guest RAM past the synchronous submit return (rings/uploads copy first)  
+- Dereference guest VAs on the sealed clear / EFB-copy / XFB-present paths
 
 ## Ownership rules (draws)
 
@@ -34,12 +36,21 @@ Keep here while guest semantics require it:
 - Vertex attribute layout from VAT/CP  
 - TEV/BP → `VSKey`/`PSKey` generation  
 - Texture format decode (CMPR/CI/etc.)  
-- EFB copy triggers and XFB present orchestration  
+- EFB copy triggers and XFB present orchestration (parameter capture → NativeRender)  
 - Optional `PPC_OVERRIDE` direct adapters that still update `g_gx` in FIFO order (A5a–A5k)
 
 ## Backend (below the boundary)
 
-`VkGx_*` may consume only host-owned batch fields and its own Vulkan objects (pipelines, descriptors, images, buffers, fences). Backend-specific `Vk*` types stay out of the GX compatibility API (`native_render.h` / `gfx_draw.h`).
+`VkGx_*` may consume only host-owned batch fields, sealed `Native*Request` / `GfxEfbCopyRequest` values, and its own Vulkan objects (pipelines, descriptors, images, buffers, fences). Backend-specific `Vk*` types stay out of the GX compatibility API (`native_render.h` / `gfx_draw.h`).
+
+## Frame ops still depending on GX-shaped state (above the facade)
+
+| Op | Captured at boundary | Vulkan sees |
+|---|---|---|
+| Clear | BP PE clear regs → `NativeClearRequest` | Host colour/depth/mask/rect |
+| EFB→tex | BP copy ctl → `NativeEfbCopyRequest` + RAM fingerprint | Host rect/fmt/key/fingerprint |
+| XFB present | Copy rect → `NativeXfbPresentRequest` | Host EFB rect (blit) |
+| EFB lookup freshness | (retained) guest RAM hash in Lookup | Cache miss → decode path |
 
 ## Ordering
 

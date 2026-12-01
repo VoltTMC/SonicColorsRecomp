@@ -7,7 +7,12 @@
 #include <unordered_map>
 #include <vector>
 
+bool VkGx_IsActive();
 bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error);
+bool VkGx_ClearEfb(int x0, int y0, int x1, int y1, float r, float g, float b, float a, float depth,
+                   bool clearColor, bool clearDepth, std::string& error);
+bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error);
+bool VkGx_CopyEfbToTexture(const GfxEfbCopyRequest& req, std::string& error);
 
 namespace
 {
@@ -674,5 +679,221 @@ bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
         s_stats.drawFails++;
         return false;
     }
+    return true;
+}
+
+namespace
+{
+NativeClearRequest s_lastClear{};
+NativeEfbCopyRequest s_lastEfb{};
+NativeXfbPresentRequest s_lastXfb{};
+
+bool ValidateClear(const NativeClearRequest& r, std::string& error)
+{
+    if (r.x1 < r.x0 || r.y1 < r.y0)
+    {
+        error = "NativeRender clear: inverted rectangle";
+        return false;
+    }
+    if (!r.clearColor && !r.clearDepth && !r.clearStencil)
+    {
+        // Empty mask is a no-op success at seal time; execution still short-circuits.
+        return true;
+    }
+    for (int i = 0; i < 4; i++)
+    {
+        if (!(r.color[i] >= -1.0f && r.color[i] <= 2.0f))
+        {
+            error = "NativeRender clear: color out of range";
+            return false;
+        }
+    }
+    if (!(r.depth >= 0.0f && r.depth <= 1.0f))
+    {
+        error = "NativeRender clear: depth out of range";
+        return false;
+    }
+    return true;
+}
+
+bool ValidateEfb(const NativeEfbCopyRequest& r, std::string& error)
+{
+    if (r.sw <= 0 || r.sh <= 0)
+    {
+        error = "NativeRender efb: invalid dimensions";
+        return false;
+    }
+    if (r.sx < 0 || r.sy < 0)
+    {
+        error = "NativeRender efb: negative origin";
+        return false;
+    }
+    if (!r.destKey)
+    {
+        error = "NativeRender efb: missing destKey";
+        return false;
+    }
+    if (r.sw > 1024 || r.sh > 1024)
+    {
+        error = "NativeRender efb: dimensions exceed EFB";
+        return false;
+    }
+    return true;
+}
+
+bool ValidateXfb(const NativeXfbPresentRequest& r, std::string& error)
+{
+    if (r.sw <= 0 || r.sh <= 0)
+    {
+        error = "NativeRender xfb: invalid dimensions";
+        return false;
+    }
+    if (r.sx < 0 || r.sy < 0)
+    {
+        error = "NativeRender xfb: negative origin";
+        return false;
+    }
+    if (r.sw > 1024 || r.sh > 1024)
+    {
+        error = "NativeRender xfb: dimensions exceed EFB";
+        return false;
+    }
+    return true;
+}
+} // namespace
+
+bool NativeRender_SealClear(const NativeClearRequest& in, NativeClearRequest& out)
+{
+    std::string err;
+    if (!ValidateClear(in, err))
+    {
+        s_stats.clearFails++;
+        return false;
+    }
+    out = in;
+    s_lastClear = out;
+    s_stats.clearSeals++;
+    return true;
+}
+
+bool NativeRender_SealEfbCopy(const NativeEfbCopyRequest& in, NativeEfbCopyRequest& out)
+{
+    std::string err;
+    if (!ValidateEfb(in, err))
+    {
+        s_stats.efbFails++;
+        return false;
+    }
+    out = in;
+    s_lastEfb = out;
+    s_stats.efbSeals++;
+    const uint32_t tw = out.half ? (uint32_t)std::max(1, out.sw / 2) : (uint32_t)out.sw;
+    const uint32_t th = out.half ? (uint32_t)std::max(1, out.sh / 2) : (uint32_t)out.sh;
+    s_stats.efbBytes += (uint64_t)tw * (uint64_t)th * 4u;
+    return true;
+}
+
+bool NativeRender_SealXfbPresent(const NativeXfbPresentRequest& in, NativeXfbPresentRequest& out)
+{
+    std::string err;
+    if (!ValidateXfb(in, err))
+    {
+        s_stats.xfbFails++;
+        return false;
+    }
+    out = in;
+    s_lastXfb = out;
+    s_stats.xfbSeals++;
+    return true;
+}
+
+const NativeClearRequest& NativeRender_LastClear() { return s_lastClear; }
+const NativeEfbCopyRequest& NativeRender_LastEfbCopy() { return s_lastEfb; }
+const NativeXfbPresentRequest& NativeRender_LastXfbPresent() { return s_lastXfb; }
+
+bool NativeRender_Clear(const NativeClearRequest& req, std::string& error)
+{
+    NativeClearRequest sealed{};
+    if (!NativeRender_SealClear(req, sealed))
+    {
+        if (error.empty()) error = "NativeRender: clear seal failed";
+        return false;
+    }
+    if (!VkGx_IsActive())
+    {
+        s_stats.clearExecs++;
+        return true;
+    }
+    if (!sealed.clearColor && !sealed.clearDepth)
+    {
+        s_stats.clearExecs++;
+        return true;
+    }
+    if (!VkGx_ClearEfb(sealed.x0, sealed.y0, sealed.x1, sealed.y1, sealed.color[0], sealed.color[1],
+                       sealed.color[2], sealed.color[3], sealed.depth, sealed.clearColor,
+                       sealed.clearDepth, error))
+    {
+        s_stats.clearFails++;
+        return false;
+    }
+    s_stats.clearExecs++;
+    return true;
+}
+
+bool NativeRender_CopyEfb(const NativeEfbCopyRequest& req, std::string& error)
+{
+    NativeEfbCopyRequest sealed{};
+    if (!NativeRender_SealEfbCopy(req, sealed))
+    {
+        if (error.empty()) error = "NativeRender: efb seal failed";
+        return false;
+    }
+    if (!VkGx_IsActive())
+    {
+        s_stats.efbExecs++;
+        return true;
+    }
+    GfxEfbCopyRequest gx{};
+    gx.sx = sealed.sx;
+    gx.sy = sealed.sy;
+    gx.sw = sealed.sw;
+    gx.sh = sealed.sh;
+    gx.destAddr = sealed.destKey;
+    gx.fmt = sealed.fmt;
+    gx.intensity = sealed.intensity;
+    gx.depthSrc = sealed.depthSrc;
+    gx.half = sealed.half;
+    gx.gxFrame = sealed.gxFrame;
+    gx.ramHash = sealed.ramHash;
+    gx.ramSize = sealed.ramSize;
+    gx.hasRamFingerprint = sealed.hasRamFingerprint;
+    if (!VkGx_CopyEfbToTexture(gx, error))
+    {
+        s_stats.efbFails++;
+        return false;
+    }
+    s_stats.efbExecs++;
+    return true;
+}
+
+bool NativeRender_PresentXfb(const NativeXfbPresentRequest& req, std::string& error)
+{
+    NativeXfbPresentRequest sealed{};
+    if (!NativeRender_SealXfbPresent(req, sealed))
+    {
+        if (error.empty()) error = "NativeRender: xfb seal failed";
+        return false;
+    }
+    if (!VkGx_IsActive())
+    {
+        s_stats.xfbExecs++;
+        return true;
+    }
+    if (!VkGx_PresentXfb(sealed.sx, sealed.sy, sealed.sw, sealed.sh, error))
+    {
+        s_stats.xfbFails++;
+        return false;
+    }
+    s_stats.xfbExecs++;
     return true;
 }

@@ -15,7 +15,8 @@ Recompiled DOL / GX SDK (CPU fiber)
   → FlushVulkan → GfxDrawBatch                         [gfx_draw.h]
   → NativeRender_SealDrawBatch / SubmitDraw            [native_render.*]  ← A7a–A7d (XF/geom/tex/material)
   → VkGx_Draw → rings / descriptors / vkCmdDrawIndexed [vk/vk_gx.cpp]
-  → VkGx_PresentXfb / EFB copies / swapchain
+  → NativeRender_Clear / CopyEfb / PresentXfb          [native_render.*]  ← A7e
+  → VkGx_ClearEfb / CopyEfbToTexture / PresentXfb      [vk/vk_gx.cpp]
 ```
 
 D3D11 still uses `Flush()` → direct D3D binds (not the A7a seal path). Vulkan is the primary runtime backend (A6e).
@@ -42,7 +43,7 @@ D3D11 still uses `Flush()` → direct D3D binds (not the A7a seal path). Vulkan 
 - Seal + submit: `NativeRender_SealDrawBatch` / `NativeRender_SubmitDraw`
 - FlushVulkan calls `NativeRender_SubmitDraw` instead of raw `VkGx_Draw`
 
-TEV keys remain GX IR (“translate once” later). Frame clears / XFB present remain `VkGx_*` wrappers; future milestones may add `NativeRender_*` facades without changing guest semantics.
+TEV keys remain GX IR (“translate once” later). **A7e:** clears / EFB copies / XFB present enter Vulkan via `NativeRender_Clear` / `CopyEfb` / `PresentXfb` with sealed host requests (no live BP / guest VA at the VkGx surface for those ops).
 
 ## 4. Most expensive / restrictive dependencies
 
@@ -56,9 +57,9 @@ TEV keys remain GX IR (“translate once” later). Frame clears / XFB present r
 
 ## 5. Vertical slices
 
-**A7a–A7d:** seal XF, geom, textures/samplers, and material/shader keys. Sync submission unchanged.
+**A7a–A7e:** seal XF, geom, textures/samplers, material/shader keys; clear/EFB/XFB facades. Sync submission unchanged.
 
-Always on (no env flag). See A7B/A7C docs and [`A7D_NATIVE_MATERIAL_OWNERSHIP.md`](A7D_NATIVE_MATERIAL_OWNERSHIP.md).
+Always on (no env flag). See A7B–A7E docs and [`A7D_NATIVE_MATERIAL_OWNERSHIP.md`](A7D_NATIVE_MATERIAL_OWNERSHIP.md).
 
 ## 6. Evidence (RTX 3080, 2026-12-01)
 
@@ -77,14 +78,15 @@ A7a does **not** claim a speedup vs pre-seal Vulkan. Seal cost is one XF snapsho
 
 - A5q TR1 outdoor character/HUD visual sign-off still open — A7a does **not** claim visual correctness fixes.  
 - TEV keys / blend packing still GX-shaped on the batch.  
-- Clears, EFB, XFB not yet wrapped in `NativeRender_*`.  
-- D3D11 Flush still uploads XF from `g_gx` directly (non-primary path).  
+- D3D11 Flush still uploads XF from `g_gx` directly (non-primary path); D3D clear/EFB/XFB not on NativeRender.  
 - Geom/tex/material seals add host snapshots before existing VK uploads; A5q image retirement unchanged.  
-- Shader keys remain GX-shaped IR (`VSKey`/`PSKey`) — canonical host copies, not a new shading model.
+- Shader keys remain GX-shaped IR (`VSKey`/`PSKey`) — canonical host copies, not a new shading model.  
+- `VkGx_LookupEfbCopy` may still hash guest RAM for cross-frame freshness (see A7E ownership doc).
 
 ## Related
 
 - [`A7A_GX_COMPATIBILITY_BOUNDARY.md`](A7A_GX_COMPATIBILITY_BOUNDARY.md)  
 - [`A7A_NATIVE_RENDERING_MIGRATION_ROADMAP.md`](A7A_NATIVE_RENDERING_MIGRATION_ROADMAP.md)  
+- [`A7E_NATIVE_CLEAR_OPERATIONS.md`](A7E_NATIVE_CLEAR_OPERATIONS.md) / [`A7E_NATIVE_EFB_OPERATIONS.md`](A7E_NATIVE_EFB_OPERATIONS.md) / [`A7E_NATIVE_XFB_PRESENTATION.md`](A7E_NATIVE_XFB_PRESENTATION.md) / [`A7E_OPERATION_OWNERSHIP_AND_LIFETIME.md`](A7E_OPERATION_OWNERSHIP_AND_LIFETIME.md)  
 - [`A5A_NATIVE_GRAPHICS_ARCHITECTURE_AUDIT.md`](A5A_NATIVE_GRAPHICS_ARCHITECTURE_AUDIT.md)  
 - [`A4C_VULKAN_GX_DRAW_PIPELINE.md`](A4C_VULKAN_GX_DRAW_PIPELINE.md)
