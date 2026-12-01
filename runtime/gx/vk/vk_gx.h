@@ -198,6 +198,14 @@ struct VkGxStats
     uint64_t pipeCacheAccepted = 0;      // load validated + CreatePipelineCache ok
     uint64_t pipeCacheRejected = 0;      // missing/corrupt/incompatible/create fail
     uint64_t pipeCacheCreateUses = 0;    // vkCreateGraphicsPipelines with non-null cache
+    // A7q: fence-aware retirement / generation tracking
+    uint64_t texRetireQueued = 0;        // RAM tex images queued for deferred destroy
+    uint64_t texRetireDestroyed = 0;     // destroyed after WaitAllFrameFences
+    uint64_t efbRetireQueued = 0;
+    uint64_t efbRetireDestroyed = 0;
+    uint64_t texGenerations = 0;         // publish/replace generation counter
+    uint64_t retireWaitAll = 0;          // times WaitAllFrameFences ran for retire
+    uint64_t shutdownDrains = 0;         // DeviceWaitIdle + retire drain on shutdown
 };
 VkGxStats VkGx_Stats();
 void VkGx_ResetStats();

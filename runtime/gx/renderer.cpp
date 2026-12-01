@@ -4567,7 +4567,9 @@ static void DoEFBCopy()
                              "a7nDecPrep={} a7nDecHit/miss={}/{} a7nDecFin={} a7nDecFail={} "
                              "a7nUpNative={} a7nDirectMiB={:.2f} "
                              "a7oParamSeal={} a7oParamMiB={:.2f} "
-                             "a7pResLay={} a7pResBind={} a7pResFail={}",
+                             "a7pResLay={} a7pResBind={} a7pResFail={} "
+                             "a7qRetain={}/{} a7qTexRetireQ/D={}/{} a7qEfbRetireQ/D={}/{} "
+                             "a7qTexGen={} a7qWaitAll={} a7qShutdownDrain={}",
                              g_framesPresented, st.draws, st.vertices, st.indices, st.pipelineHits,
                              st.pipelineMisses, st.shaderCacheHits, st.shaderCacheMisses, st.spvCompileOk,
                              st.spvCompileFail, st.texUploads, st.texCacheHits, st.texCacheHashMiss,
@@ -4608,7 +4610,10 @@ static void DoEFBCopy()
                              nr.texDecodeFail, nr.texUploadNative,
                              nr.texDirectDecodeBytes / (1024.0 * 1024.0), nr.paramSeals,
                              nr.paramSealBytes / (1024.0 * 1024.0), nr.resLayouts, nr.resBinds,
-                             nr.resBindFails);
+                             nr.resBindFails, nr.resRetains, nr.resRetainFails,
+                             st.texRetireQueued, st.texRetireDestroyed, st.efbRetireQueued,
+                             st.efbRetireDestroyed, st.texGenerations, st.retireWaitAll,
+                             st.shutdownDrains);
                 }
             }
             if (clear) ClearEFB(sx, sy, sx + sw, sy + sh);

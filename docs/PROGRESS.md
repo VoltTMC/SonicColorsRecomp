@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-01 — A7q: native GPU resource lifetime and retirement
+
+**Direct `main`.** Extends A5q/A7l/A7p: `NativeLifetime::RetainTable` on sealed packets; generation/stale-handle detection; `FenceEpochModel` mirrors all-slot retire rules; VkGx tex generation + retire/shutdown drain counters. Sync unchanged. `scr_a7q_native_resource_lifetime_test` + A7a–A7p regression (Linux + Wine/MinGW). Docs `A7Q_*`. RTX 3080: `--vk-smoke` OK; ~901 XFB `a7qRetain=62960/0` `a7pResFail=0` `unsup=0`; later `a7qTexRetireQ/D=101/101` `a7qWaitAll=101` — no FPS claim. A5q outdoor visuals still unsigned-off.
+
 ## 2026-12-01 — A7p: native shader resource layout and bindings
 
 **Direct `main`.** Extends A7c/A7f/A7l/A7n/A7o: `NativeResource::Layout` / `Bindings`; layout from `NativeShader::Program`; sealed on `NativeDrawPacket`; Vulkan DSL derived from native layout; sticky/usedMaps consume sealed bindings (no mutable GX). Sync / A5o–A5q unchanged. `scr_a7p_native_resource_binding_test` + A7a–A7o regression (Linux + Wine/MinGW). Docs `A7P_*`. RTX 3080: `--vk-smoke` OK; ~901 XFB `a7pResLay=62960` `a7pResBind=62960` `a7pResFail=0` `unsup=0` — no FPS claim. A5q outdoor visuals still unsigned-off.

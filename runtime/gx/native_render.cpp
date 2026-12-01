@@ -1367,6 +1367,19 @@ bool NativeRender_AssembleDrawPacket(const GfxDrawBatch& sealedBatch, NativeDraw
     out.viewport = sealedBatch.viewport;
     out.scissor = sealedBatch.scissor;
 
+    // A7q: seal explicit retain table for every host resource the packet references.
+    {
+        std::string retainErr;
+        if (!NativeLifetime::BuildPacketRetains(out, out.resourceRetains, &retainErr))
+        {
+            s_stats.resRetainFails++;
+            s_stats.packetFails++;
+            std::memset(&out, 0, sizeof(out));
+            return false;
+        }
+        s_stats.resRetains++;
+    }
+
     out.sealed = 1;
     s_stats.packetSeals++;
     s_lastPacket = out;
@@ -1388,6 +1401,9 @@ bool NativeRender_DrawPacketIsComplete(const NativeDrawPacket& packet)
         if (!packet.resourceLayout || !packet.resourceBindings.sealed) return false;
         if (packet.resourceBindings.layout != packet.resourceLayout) return false;
     }
+    // A7q: non-empty draws must carry a sealed retain table covering core refs.
+    if (!packet.resourceRetains.sealed) return false;
+    if (!NativeLifetime::ValidateRetains(packet.resourceRetains, nullptr)) return false;
     return true;
 }
 

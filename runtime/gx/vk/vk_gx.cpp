@@ -238,10 +238,12 @@ struct TexCacheEntry
     uint64_t key = 0;
     uint64_t hash = 0; // A5q: guest content (+ TLUT) fingerprint; 0 = unset
     uint32_t w = 0, h = 0;
+    uint64_t generation = 0; // A7q: bumped on replace; stale view detection
 };
 
 // Deferred destroy of replaced RAM textures (may still be referenced by in-flight CBs).
 std::vector<Img> s_texRetire;
+uint64_t s_texImageGeneration = 0; // A7q monotonic publish counter
 
 std::mutex s_mu;
 bool s_active = false;
@@ -1077,9 +1079,11 @@ static void DestroyPipelineCacheLocked()
 
 static void RetireTexImgs()
 {
+    const uint64_t n = s_texRetire.size();
     for (auto& im : s_texRetire)
         DestroyImg(im);
     s_texRetire.clear();
+    s_stats.texRetireDestroyed += n;
 }
 
 static void MarkFrameSubmitted(const FrameSlot& fr)
@@ -1106,16 +1110,22 @@ static void WaitAllFrameFences()
         fs[n++] = s_frames[i].fence;
     }
     if (n)
+    {
         pfn_vkWaitForFences(Vk_GetDevice(), n, fs, VK_TRUE, UINT64_MAX);
+        s_stats.retireWaitAll++;
+    }
 }
 
 static void RetireEfbCopyEntries()
 {
+    const uint64_t n = s_efbCopyRetire.size();
     for (auto& e : s_efbCopyRetire)
         DestroyEfbCopyEntry(e);
     s_efbCopyRetire.clear();
+    s_stats.efbRetireDestroyed += n;
     RetireTexImgs();
     // Any destroyed EFB/tex view invalidates cached descriptor writes that referenced it.
+    // Invalidation ≠ destroy of still-queued resources — only clears lookup reuse.
     s_descCache.clear();
     InvalidateStickyDesc();
 }
@@ -1948,16 +1958,20 @@ static bool UploadTex(const GfxTexBind& t, VkImageView& outView, std::string& er
             VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, levels);
 
     // Retire previous image for this key (in-flight descriptors may still reference it).
+    // Cache lookup removal ≠ destroy — image stays alive until WaitAllFrameFences.
     {
         auto it = s_texCache.find(t.key);
         if (it != s_texCache.end() && it->second.img.img)
         {
             s_texRetire.push_back(it->second.img);
+            s_stats.texRetireQueued++;
             it->second.img = {};
             InvalidateStickyDesc();
             s_descCache.clear();
         }
     }
+    e.generation = ++s_texImageGeneration;
+    s_stats.texGenerations = s_texImageGeneration;
     s_texCache[t.key] = std::move(e);
     outView = s_texCache[t.key].img.view;
     s_stats.texUploads++;
@@ -2381,6 +2395,7 @@ static bool EnsureEfbCopyDest(EfbCopyCacheEntry& e, uint32_t rw, uint32_t rh, ui
     if (e.img.view || e.fb)
     {
         s_efbCopyRetire.push_back(std::move(e));
+        s_stats.efbRetireQueued++;
         e = {};
     }
     if (!CreateImg2D(e.img, rw, rh, VK_FORMAT_R8G8B8A8_UNORM,
@@ -2813,7 +2828,10 @@ void VkGx_Shutdown()
 {
     std::lock_guard lk(s_mu);
     if (!s_active) return;
+    // A7q: drain GPU work, then destroy deferred retire queues before live caches.
     Vk_DeviceWaitIdle();
+    s_stats.shutdownDrains++;
+    RetireEfbCopyEntries();
     DestroyCopyUtil();
     VkDevice dev = Vk_GetDevice();
     ClearLastLookupCaches();

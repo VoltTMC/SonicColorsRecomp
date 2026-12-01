@@ -28,6 +28,7 @@
 // Sync submission / fences / queue behaviour are unchanged by A7a–A7e.
 #include "gfx_draw.h"
 #include "render/native_resource_layout.h"
+#include "render/native_resource_lifetime.h"
 #include "render/native_texture.h"
 
 #include <cstdint>
@@ -86,6 +87,10 @@ struct NativeRenderStats
     uint64_t resLayouts = 0;
     uint64_t resBinds = 0;
     uint64_t resBindFails = 0;
+
+    // A7q: packet retain tables
+    uint64_t resRetains = 0;
+    uint64_t resRetainFails = 0;
 
     // A7f native shader IR
     uint64_t shaderIrTranslations = 0;
@@ -254,6 +259,9 @@ struct NativeDrawPacket
     // A7p: shader resource requirements + resolved host bindings (no Vk*, no GX)
     const NativeResource::Layout* resourceLayout = nullptr;
     NativeResource::Bindings resourceBindings{};
+
+    // A7q: explicit CPU retain table (identities + generations; no Vk*)
+    NativeLifetime::RetainTable resourceRetains{};
 
     // Dynamic draw state (not pipeline identity)
     GfxViewport viewport{};
