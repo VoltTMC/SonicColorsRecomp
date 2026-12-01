@@ -101,6 +101,8 @@ struct GfxDrawBatch
     // when dirty-range metadata is absent (0/0 ⇒ full hash/memcmp fallback).
     uint64_t xfGeneration = 0;
 
+    // A7d: after SealDrawBatch, keys match a host shader-identity entry; vs/ps and
+    // blend/depth/cull/viewport are per-draw host snapshots (independent of live BP/TEV).
     VSConstants vs{};
     PSConstants ps{};
     VSKey vsKey{};

@@ -54,6 +54,7 @@ Ranked for the continuous-improvement goal. Spiral/H7 excluded.
 
 | When | Item |
 |---|---|
+| 2026-12-01 | **A7d** native material/shader-key ownership (canonical VSKey/PSKey cache) |
 | 2026-12-01 | **A7c** native texture/sampler ownership (shared host pixel cache) |
 | 2026-12-01 | **A7b** native vertex/index ownership seal (Sync unchanged) |
 | 2026-12-01 | **A7a** native rendering architecture + XF seal vertical slice (`NativeRender_SubmitDraw`) |

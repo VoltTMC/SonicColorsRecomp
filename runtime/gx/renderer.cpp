@@ -4389,7 +4389,8 @@ static void DoEFBCopy()
                              "a7bGeomSeal={} a7bVertMiB={:.2f} a7bIdxMiB={:.2f} a7bGeomReuse={} "
                              "a7bGeomFail={} a7bGeomEmpty={} "
                              "a7cTexMap={} a7cTexPix={} a7cTexShare={} a7cTexMiB={:.2f} "
-                             "a7cTexIdOnly={} a7cTexEfb={} a7cSamp={} a7cTexFail={} a7cTexEnt={}",
+                             "a7cTexIdOnly={} a7cTexEfb={} a7cSamp={} a7cTexFail={} a7cTexEnt={} "
+                             "a7dMatSeal={} a7dMatShare={} a7dMatFail={} a7dShaderIds={}",
                              g_framesPresented, st.draws, st.vertices, st.indices, st.pipelineHits,
                              st.pipelineMisses, st.shaderCacheHits, st.shaderCacheMisses, st.spvCompileOk,
                              st.spvCompileFail, st.texUploads, st.texCacheHits, st.texCacheHashMiss,
@@ -4404,7 +4405,8 @@ static void DoEFBCopy()
                              nr.indexSealBytes / (1024.0 * 1024.0), nr.geomAlreadySealed,
                              nr.geomSealFails, nr.geomEmpty, nr.texMapsSealed, nr.texPixelSeals,
                              nr.texSealShared, nr.texSealBytes / (1024.0 * 1024.0), nr.texIdentityOnly,
-                             nr.texEfbSealed, nr.sampSealed, nr.texSealFails, nr.texCacheEntries);
+                             nr.texEfbSealed, nr.sampSealed, nr.texSealFails, nr.texCacheEntries,
+                             nr.matSeals, nr.matSealShared, nr.matSealFails, nr.shaderIdentities);
                 }
             }
             if (clear) ClearEFB(sx, sy, sx + sw, sy + sh);

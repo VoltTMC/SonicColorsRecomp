@@ -1,21 +1,21 @@
 #pragma once
-// A7a–A7c — Host-native rendering contract at the GX→Vulkan boundary.
+// A7a–A7d — Host-native rendering contract at the GX→Vulkan boundary.
 //
 // Contract object: GfxDrawBatch (see gfx_draw.h).
-// Compatibility front-end (FIFO / state / FlushVulkan) translates guest GX into a
-// sealed GfxDrawBatch. Vulkan (VkGx_*) consumes only that batch — never GX FIFO
-// bytes, never PPC structures, and never mutable g_gx during draw recording.
+// Compatibility front-end translates guest GX into a sealed GfxDrawBatch.
+// Vulkan consumes only that batch — never GX FIFO bytes, PPC structures, or
+// mutable g_gx / live BP/TEV during draw recording.
 //
 // Ownership after NativeRender_SealDrawBatch / SubmitDraw:
-//   - verts / indices (A7b): host-owned ping-pong snapshot arenas.
-//   - tex[] (A7c): sampler fields are value-snapshots on the bind; decoded RGBA
-//     (when present) retargets to a shared host pixel cache keyed by
-//     (key, contentHash). EFB / cache-hit binds seal identity only (no guest
-//     texel pointers). Vulkan UploadTex still owns VkImage lifetime (A5q fences).
-//   - xfmem (A7a): host-owned XF snapshot.
-//   - vs / ps / vsKey / psKey: value members of the batch (host-owned).
+//   - verts / indices (A7b): host ping-pong geom arenas.
+//   - tex[] (A7c): shared host pixel cache + sealed sampler values.
+//   - xfmem (A7a): host XF snapshot.
+//   - vsKey / psKey (A7d): canonical host shader-identity cache (shared by exact
+//     memcmp equality; hash is lookup accelerator only).
+//   - vs / ps constants + blend/depth/cull/viewport (A7d): per-draw host snapshot
+//     (ping-pong); independent when two draws share a shader identity.
 //
-// Sync submission / fences / queue behaviour are unchanged by A7a–A7c.
+// Sync submission / fences / queue behaviour are unchanged by A7a–A7d.
 #include "gfx_draw.h"
 
 #include <cstdint>
@@ -36,29 +36,38 @@ struct NativeRenderStats
     uint64_t geomSealFails = 0;
     uint64_t geomEmpty = 0;
 
-    // A7c texture / sampler seal
-    uint64_t texMapsSealed = 0;     // used maps processed
-    uint64_t texPixelSeals = 0;     // new host pixel cache entries filled
-    uint64_t texSealShared = 0;     // reused existing host pixel entry (no copy)
-    uint64_t texSealBytes = 0;      // bytes copied into host pixel cache
-    uint64_t texIdentityOnly = 0;   // key/hash/EFB sealed without rgba upload payload
+    uint64_t texMapsSealed = 0;
+    uint64_t texPixelSeals = 0;
+    uint64_t texSealShared = 0;
+    uint64_t texSealBytes = 0;
+    uint64_t texIdentityOnly = 0;
     uint64_t texEfbSealed = 0;
     uint64_t texAlreadySealed = 0;
     uint64_t texSealFails = 0;
-    uint64_t sampSealed = 0;        // sampler field snapshots (per used map)
-    uint64_t texCacheEntries = 0;   // current host pixel cache size
+    uint64_t sampSealed = 0;
+    uint64_t texCacheEntries = 0;
+
+    // A7d material / shader-key seal
+    uint64_t matSeals = 0;          // successful material seals
+    uint64_t matSealShared = 0;     // reused existing shader identity
+    uint64_t matSealBytes = 0;      // bytes copied into identity + param slots
+    uint64_t matAlreadySealed = 0;
+    uint64_t matSealFails = 0;
+    uint64_t matEmpty = 0;          // no shader keys needed (empty geom)
+    uint64_t shaderIdentities = 0;  // unique canonical VSKey+PSKey entries
 };
 
 const NativeRenderStats& NativeRender_Stats();
 void NativeRender_ResetStats();
 
-// Snapshot XF + geom + texture/sampler into host storage. Always enabled.
 bool NativeRender_SealDrawBatch(GfxDrawBatch& batch);
 
 bool NativeRender_XfIsSealed(const GfxDrawBatch& batch);
 bool NativeRender_GeomIsSealed(const GfxDrawBatch& batch);
-// True when every used tex map has host-owned pixels (or identity-only / EFB) and
-// no live Flush decode-scratch pointers remain.
 bool NativeRender_TexIsSealed(const GfxDrawBatch& batch);
+bool NativeRender_MaterialIsSealed(const GfxDrawBatch& batch);
+
+// Hash accelerator for shader keys (not a proof of equality — use memcmp / ==).
+uint64_t NativeRender_HashShaderKeys(const VSKey& vs, const PSKey& ps);
 
 bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error);

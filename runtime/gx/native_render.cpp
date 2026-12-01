@@ -382,6 +382,232 @@ bool SealTex(GfxDrawBatch& batch)
     PruneTexCache();
     return true;
 }
+
+// A7d: canonical shader identity (shared) + per-draw material parameters (ping-pong).
+struct HostShaderIdentity
+{
+    VSKey vs{};
+    PSKey ps{};
+    uint64_t hash = 0;
+    uint64_t lastGen = 0;
+};
+
+std::unordered_map<uint64_t, std::unique_ptr<HostShaderIdentity>> s_shaderIds;
+uint64_t s_matSealGen = 0;
+constexpr size_t kMaxShaderIds = 4096;
+
+struct MaterialSlot
+{
+    VSKey vsKey{};
+    PSKey psKey{};
+    VSConstants vs{};
+    PSConstants ps{};
+    GfxTopo topo = GfxTopo::TriList;
+    GfxCull cull = GfxCull::None;
+    GfxViewport viewport{};
+    GfxScissor scissor{};
+    bool depthTest = true;
+    bool depthWrite = true;
+    uint8_t depthCompare = 3;
+    bool blendEnable = false;
+    uint16_t blendMode = 0;
+    uint8_t colorWriteMask = 0xF;
+    uint8_t pixelFormat = 0;
+    bool hasShaderKeys = false;
+    HostShaderIdentity* id = nullptr;
+};
+MaterialSlot s_matSlots[2]{};
+unsigned s_matWrite = 0;
+
+uint64_t Fnv1a64(const void* data, size_t n)
+{
+    const uint8_t* p = static_cast<const uint8_t*>(data);
+    uint64_t h = 14695981039346656037ull;
+    for (size_t i = 0; i < n; i++)
+    {
+        h ^= p[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+uint64_t MixShaderHash(uint64_t vsH, uint64_t psH)
+{
+    return vsH ^ (psH * 0x9E3779B97F4A7C15ull);
+}
+
+bool KeysMatchIdentity(const GfxDrawBatch& batch, const HostShaderIdentity& id)
+{
+    return batch.hasShaderKeys && batch.vsKey == id.vs && batch.psKey == id.ps;
+}
+
+bool ParamsMatchSlot(const GfxDrawBatch& batch, const MaterialSlot& s)
+{
+    if (!s.hasShaderKeys || !batch.hasShaderKeys) return false;
+    if (!(batch.vsKey == s.vsKey && batch.psKey == s.psKey)) return false;
+    if (std::memcmp(&batch.vs, &s.vs, sizeof(VSConstants)) != 0) return false;
+    if (std::memcmp(&batch.ps, &s.ps, sizeof(PSConstants)) != 0) return false;
+    return batch.topo == s.topo && batch.cull == s.cull && batch.depthTest == s.depthTest &&
+           batch.depthWrite == s.depthWrite && batch.depthCompare == s.depthCompare &&
+           batch.blendEnable == s.blendEnable && batch.blendMode == s.blendMode &&
+           batch.colorWriteMask == s.colorWriteMask && batch.pixelFormat == s.pixelFormat &&
+           std::memcmp(&batch.viewport, &s.viewport, sizeof(GfxViewport)) == 0 &&
+           std::memcmp(&batch.scissor, &s.scissor, sizeof(GfxScissor)) == 0;
+}
+
+void ApplyMaterialSlot(GfxDrawBatch& batch, const MaterialSlot& s)
+{
+    batch.vsKey = s.vsKey;
+    batch.psKey = s.psKey;
+    batch.vs = s.vs;
+    batch.ps = s.ps;
+    batch.hasShaderKeys = s.hasShaderKeys;
+    batch.topo = s.topo;
+    batch.cull = s.cull;
+    batch.viewport = s.viewport;
+    batch.scissor = s.scissor;
+    batch.depthTest = s.depthTest;
+    batch.depthWrite = s.depthWrite;
+    batch.depthCompare = s.depthCompare;
+    batch.blendEnable = s.blendEnable;
+    batch.blendMode = s.blendMode;
+    batch.colorWriteMask = s.colorWriteMask;
+    batch.pixelFormat = s.pixelFormat;
+}
+
+void PruneShaderIds()
+{
+    if (s_shaderIds.size() <= kMaxShaderIds) return;
+    std::vector<std::pair<uint64_t, uint64_t>> ages;
+    ages.reserve(s_shaderIds.size());
+    for (auto& kv : s_shaderIds)
+        ages.push_back({kv.second->lastGen, kv.first});
+    std::sort(ages.begin(), ages.end());
+    for (auto& a : ages)
+    {
+        if (s_shaderIds.size() <= kMaxShaderIds / 2) break;
+        auto it = s_shaderIds.find(a.second);
+        if (it == s_shaderIds.end()) continue;
+        HostShaderIdentity* id = it->second.get();
+        bool live = false;
+        for (unsigned s = 0; s < 2; s++)
+        {
+            if (s_matSlots[s].id == id)
+            {
+                live = true;
+                break;
+            }
+        }
+        if (!live) s_shaderIds.erase(it);
+    }
+    s_stats.shaderIdentities = s_shaderIds.size();
+}
+
+bool SealMaterial(GfxDrawBatch& batch)
+{
+    // Empty geometry or no keys: VkGx_Draw early-outs / notes unsupported — nothing to seal.
+    if (batch.indexCount == 0 || !batch.hasShaderKeys)
+    {
+        s_stats.matEmpty++;
+        return true;
+    }
+    if (NativeRender_MaterialIsSealed(batch))
+    {
+        s_stats.matAlreadySealed++;
+        return true;
+    }
+
+    // Keys are value types produced by BuildVSKey/BuildPSKey (memset then fill).
+    const VSKey vsK = batch.vsKey;
+    const PSKey psK = batch.psKey;
+
+    const uint64_t vsH = Fnv1a64(&vsK, sizeof(vsK));
+    const uint64_t psH = Fnv1a64(&psK, sizeof(psK));
+    const uint64_t hk = MixShaderHash(vsH, psH);
+
+    HostShaderIdentity* id = nullptr;
+    auto it = s_shaderIds.find(hk);
+    if (it != s_shaderIds.end() && it->second && it->second->vs == vsK && it->second->ps == psK)
+    {
+        id = it->second.get();
+        s_stats.matSealShared++;
+    }
+    else
+    {
+        // Hash is an accelerator only: scan for exact match on collision.
+        if (it != s_shaderIds.end() && it->second &&
+            !(it->second->vs == vsK && it->second->ps == psK))
+        {
+            for (auto& kv : s_shaderIds)
+            {
+                if (kv.second && kv.second->vs == vsK && kv.second->ps == psK)
+                {
+                    id = kv.second.get();
+                    s_stats.matSealShared++;
+                    break;
+                }
+            }
+        }
+        if (!id)
+        {
+            try
+            {
+                auto owned = std::make_unique<HostShaderIdentity>();
+                owned->vs = vsK;
+                owned->ps = psK;
+                owned->hash = hk;
+                id = owned.get();
+                // On hash collision with different keys, store under a unique secondary key.
+                uint64_t storeKey = hk;
+                if (it != s_shaderIds.end() && it->second &&
+                    !(it->second->vs == vsK && it->second->ps == psK))
+                {
+                    storeKey = hk ^ (s_matSealGen + 1) ^ 0xA7DA7DA7DA7DA7DAull;
+                    while (s_shaderIds.count(storeKey))
+                        storeKey ^= (storeKey << 1) | 1;
+                }
+                s_shaderIds[storeKey] = std::move(owned);
+                s_stats.matSealBytes += sizeof(VSKey) + sizeof(PSKey);
+            }
+            catch (const std::bad_alloc&)
+            {
+                s_stats.matSealFails++;
+                return false;
+            }
+        }
+    }
+
+    s_matSealGen++;
+    id->lastGen = s_matSealGen;
+
+    const unsigned slot = s_matWrite % 2u;
+    MaterialSlot& dst = s_matSlots[slot];
+    dst.id = id;
+    dst.vsKey = id->vs;
+    dst.psKey = id->ps;
+    dst.vs = batch.vs;
+    dst.ps = batch.ps;
+    dst.topo = batch.topo;
+    dst.cull = batch.cull;
+    dst.viewport = batch.viewport;
+    dst.scissor = batch.scissor;
+    dst.depthTest = batch.depthTest;
+    dst.depthWrite = batch.depthWrite;
+    dst.depthCompare = batch.depthCompare;
+    dst.blendEnable = batch.blendEnable;
+    dst.blendMode = batch.blendMode;
+    dst.colorWriteMask = batch.colorWriteMask;
+    dst.pixelFormat = batch.pixelFormat;
+    dst.hasShaderKeys = true;
+
+    ApplyMaterialSlot(batch, dst);
+    s_matWrite++;
+    s_stats.matSeals++;
+    s_stats.matSealBytes += sizeof(VSConstants) + sizeof(PSConstants);
+    s_stats.shaderIdentities = s_shaderIds.size();
+    PruneShaderIds();
+    return true;
+}
 } // namespace
 
 const NativeRenderStats& NativeRender_Stats() { return s_stats; }
@@ -389,7 +615,6 @@ const NativeRenderStats& NativeRender_Stats() { return s_stats; }
 void NativeRender_ResetStats()
 {
     s_stats = {};
-    // Keep caches; tests that need isolation clear via process restart.
 }
 
 bool NativeRender_XfIsSealed(const GfxDrawBatch& batch) { return batch.xfmem == s_xfSnap; }
@@ -408,11 +633,30 @@ bool NativeRender_TexIsSealed(const GfxDrawBatch& batch)
     return true;
 }
 
+bool NativeRender_MaterialIsSealed(const GfxDrawBatch& batch)
+{
+    if (batch.indexCount == 0) return true;
+    if (!batch.hasShaderKeys) return false;
+    for (unsigned s = 0; s < 2; s++)
+    {
+        if (ParamsMatchSlot(batch, s_matSlots[s]) && s_matSlots[s].id &&
+            KeysMatchIdentity(batch, *s_matSlots[s].id))
+            return true;
+    }
+    return false;
+}
+
+uint64_t NativeRender_HashShaderKeys(const VSKey& vs, const PSKey& ps)
+{
+    return MixShaderHash(Fnv1a64(&vs, sizeof(vs)), Fnv1a64(&ps, sizeof(ps)));
+}
+
 bool NativeRender_SealDrawBatch(GfxDrawBatch& batch)
 {
     SealXf(batch);
     if (!SealGeom(batch)) return false;
     if (!SealTex(batch)) return false;
+    if (!SealMaterial(batch)) return false;
     return true;
 }
 
