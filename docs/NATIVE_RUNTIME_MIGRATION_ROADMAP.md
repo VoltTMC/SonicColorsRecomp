@@ -19,7 +19,7 @@ Phases are **sequential where dependent**; items marked ∥ may proceed in paral
 | Phase | Name | Gate | Goal | Risk |
 |---|---|---|---|---|
 | **0** | A5q correctness | Open PR #11 outdoor visual acceptance | Stable Vulkan truth for draws/textures/XF/EFB | — |
-| **1** | Vulkan-as-default path prep | Phase 0 | Document dual-run matrix; keep D3D11 as optional reference only; no D3D feature work | Low |
+| **1** | Vulkan-as-default | Phase 0 outdoor still open | **Done A6e:** Vulkan default; D3D11 explicit only; no silent fallback | Low |
 | **2** | Host I/O efficiency ∥ | None (isolated) | **Done A6b/A6d:** buffered `host_io` + bounded async DI workers; ordered MQ; CPK override unchanged | Low–med |
 | **3** | Audio host path ∥ | Timing regression tests | **Done A6c:** Reduce AX→device copies; keep DSP HLE contract | Med |
 | **4** | Input path cleanup ∥ | Pad ABI tests | Single SDL→PAD/WPAD status pipeline | Low |

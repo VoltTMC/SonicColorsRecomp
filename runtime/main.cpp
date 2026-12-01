@@ -163,11 +163,11 @@ static void PrintUsage()
         "  SCR_SHADER_COLLECT=1      Append area-tagged keys under shadercache/collect/\n"
         "  SCR_SHADER_COLLECT_AREA=  Optional area tag (title, menu, tr1, …)\n"
         "\n"
-        "Renderer (A4b):\n"
-        "  --renderer d3d11|vulkan   Host API (default d3d11 until Vulkan GX is ready)\n"
+        "Renderer (A6e — Vulkan default):\n"
+        "  --renderer vulkan|d3d11   Host API (default vulkan; d3d11 is explicit opt-in only)\n"
         "  --list-vulkan-devices     Enumerate Vulkan GPUs and exit\n"
         "  --vk-smoke [N]            Native Vulkan clear+present smoke (default N=60)\n"
-        "  SCR_RENDERER=             Same as --renderer\n"
+        "  SCR_RENDERER=             Same as --renderer (overrides config.ini)\n"
         "\n"
         "Config and saves live under the user/data directory; F1 opens in-game settings,\n"
         "F11 toggles fullscreen. F12 saves a screenshot. See docs/ for music modding and compatibility notes.\n",
@@ -419,7 +419,10 @@ int main(int argc, char** argv)
             g_shaderPreload = false;
         }
         else if (a == "--renderer" && i + 1 < argc)
+        {
             Gfx_SetBackend(Gfx_ParseBackend(argv[++i]));
+            g_config.renderer = Gfx_BackendName(Gfx_SelectedBackend());
+        }
         else if (a == "--music-force-stage" && i + 1 < argc) MusicMod_ForceStage(argv[++i]);
         else if (a == "--mute") { extern bool g_audioMute; g_audioMute = true; }
         else if (a == "--perf") { extern void Perf_SetEnabled(bool); Perf_SetEnabled(true); }
@@ -531,6 +534,9 @@ int main(int argc, char** argv)
     if (showHints) g_config.showInputHints = true;
     Perf_SetHostFpsCap(g_config.hostFpsCap);
     { extern bool g_gpuThread; g_gpuThread = g_config.gpuThread && !singleCore; }
+    // A6e: CLI already applied via Gfx_SetBackend; else SCR_RENDERER then config.ini.
+    Gfx_ApplyConfigAndEnv(g_config.renderer.c_str());
+    g_config.renderer = Gfx_BackendName(Gfx_SelectedBackend());
     g_videoConfig.internalScale = scaleOverride ? scaleOverride : g_config.internalScale;
     g_videoConfig.windowWidth = g_config.windowWidth;
     g_videoConfig.windowHeight = g_config.windowHeight;

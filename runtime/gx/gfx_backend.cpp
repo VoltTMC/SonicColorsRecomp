@@ -4,12 +4,12 @@
 #include <cstdlib>
 #include <cstring>
 
-static GfxBackendKind s_backend = GfxBackendKind::D3D11;
+static GfxBackendKind s_backend = GfxBackendKind::Vulkan;
 static bool s_set = false;
 
 GfxBackendKind Gfx_DefaultBackend()
 {
-    return GfxBackendKind::D3D11;
+    return GfxBackendKind::Vulkan;
 }
 
 GfxBackendKind Gfx_ParseBackend(const char* s)
@@ -24,6 +24,15 @@ GfxBackendKind Gfx_ParseBackend(const char* s)
         return GfxBackendKind::Vulkan;
     if (std::strcmp(buf, "d3d11") == 0 || std::strcmp(buf, "d3d") == 0 || std::strcmp(buf, "dx11") == 0)
         return GfxBackendKind::D3D11;
+    // Invalid / unknown → Vulkan (A6e); do not silently imply D3D11.
+    return Gfx_DefaultBackend();
+}
+
+GfxBackendKind Gfx_ResolveBackend(const char* cliOrNull, const char* envOrNull, const char* configOrNull)
+{
+    if (cliOrNull) return Gfx_ParseBackend(cliOrNull);
+    if (envOrNull) return Gfx_ParseBackend(envOrNull);
+    if (configOrNull && configOrNull[0]) return Gfx_ParseBackend(configOrNull);
     return Gfx_DefaultBackend();
 }
 
@@ -33,16 +42,24 @@ void Gfx_SetBackend(GfxBackendKind k)
     s_set = true;
 }
 
+void Gfx_ApplyConfigAndEnv(const char* configRenderer)
+{
+    if (s_set) return;
+    const char* env = std::getenv("SCR_RENDERER");
+    s_backend = Gfx_ResolveBackend(nullptr, env, configRenderer);
+    s_set = true;
+}
+
+void Gfx_ResetBackendForTest()
+{
+    s_backend = Gfx_DefaultBackend();
+    s_set = false;
+}
+
 GfxBackendKind Gfx_SelectedBackend()
 {
     if (!s_set)
-    {
-        if (const char* e = std::getenv("SCR_RENDERER"))
-            s_backend = Gfx_ParseBackend(e);
-        else
-            s_backend = Gfx_DefaultBackend();
-        s_set = true;
-    }
+        Gfx_ApplyConfigAndEnv(nullptr);
     return s_backend;
 }
 

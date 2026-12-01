@@ -716,13 +716,14 @@ static bool InitDevice()
 
 void Renderer_Init()
 {
-    LOG_INFO("renderer backend: {} (default remains d3d11 until Vulkan GX parity)",
-             Gfx_BackendName(Gfx_SelectedBackend()));
-    if (Gfx_SelectedBackend() == GfxBackendKind::Vulkan)
+    const GfxBackendKind backend = Gfx_SelectedBackend();
+    LOG_INFO("renderer backend: {} (A6e default=vulkan; no silent D3D11 fallback)",
+             Gfx_BackendName(backend));
+    if (backend == GfxBackendKind::Vulkan)
     {
-        // A4c Stage B: native Vulkan GX draws (partial — see docs/A4C_VULKAN_GX_DRAW_PIPELINE.md).
+        // Native Vulkan GX — primary path. Failures abort; D3D11 is never auto-selected.
         if (!Window_Create(g_videoConfig.windowWidth, g_videoConfig.windowHeight, g_videoConfig.fullscreen))
-            FATAL("renderer=vulkan: window create failed");
+            FATAL("renderer=vulkan: window create failed (no D3D11 fallback)");
         VkInitOptions vopt{};
         vopt.windowHandle = Window_Handle();
         vopt.vsync = g_videoConfig.vsync;
@@ -733,19 +734,19 @@ void Renderer_Init()
             if (v[0] && v[0] != '0') vopt.enableValidation = true;
         std::string err;
         if (!Vk_Init(vopt, err))
-            FATAL("renderer=vulkan: Vk_Init failed: {}", err);
+            FATAL("renderer=vulkan: Vk_Init failed (no D3D11 fallback): {}", err);
         VkGxInitOptions gopt{};
         gopt.efbScale = g_videoConfig.internalScale;
         if (!VkGx_Init(gopt, err))
-            FATAL("renderer=vulkan: VkGx_Init failed: {}", err);
+            FATAL("renderer=vulkan: VkGx_Init failed (no D3D11 fallback): {}", err);
         s_scale = g_videoConfig.internalScale;
         s_ready = true;
-        LOG_INFO("renderer=vulkan: A4e TEV/multi-tex GX path active on '{}' (D3D11 not initialised)",
+        LOG_INFO("renderer=vulkan: GX path active on '{}' (D3D11 not initialised)",
                  Vk_SelectedDeviceName());
         return;
     }
-    if (!Video_Init()) FATAL("video init failed");
-    if (!InitDevice()) FATAL("renderer init failed");
+    if (!Video_Init()) FATAL("renderer=d3d11: video init failed");
+    if (!InitDevice()) FATAL("renderer=d3d11: device init failed");
     if (g_config.texturePack) HiRes_Init(g_config.texturePackDir);
     g_asyncShaders = g_config.asyncShaders;
     StartShaderWorkers();

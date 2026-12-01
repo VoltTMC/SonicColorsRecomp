@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-01 — A6e: Vulkan as default renderer
+
+**Direct `main`.** `Gfx_DefaultBackend` / fresh `config.ini` / missing `renderer=` → **vulkan**; explicit `d3d11` preserved; invalid → vulkan. Precedence CLI > `SCR_RENDERER` > config > default. Settings Renderer combo; FATAL Vulkan init with no silent D3D11 fallback. `scr_a6e_renderer_default_test`; docs `A6E_*`. A5q TR1 outdoor character/HUD **still not visually signed off**. No GX rewrite / no new opt-in for the default.
+
 ## 2026-12-01 — A6d: bounded async DI / host asset I/O
 
 **Direct `main`.** `runtime/ios/async_io.*` — 1–4 workers (default 2), bounded queue, seq-ordered `Poll` delivery; DI `dev_di` hostBuf staging then game-thread memcpy→guest + IOS delayed reply; `disc.cpp` resolve-under-lock / unlocked `HostIo_ReadAt`; `host_inflate` zlib helper; `scr_a6d_async_asset_io_test` (concurrency, OOO hold, cancel, shutdown, inflate). Guest DI/FS ABI, CPK/AAX, NAND fixtures unchanged. Profile: `SCR_A6D_IO_PROFILE`. Docs `A6D_*`. No GX/Vulkan/AX-timing changes.

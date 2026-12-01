@@ -249,6 +249,19 @@ void VideoTab(SettingsHost host)
     }
 
     ImGui::SeparatorText("Rendering");
+    {
+        // A6e: Vulkan is the default; D3D11 remains available as an explicit choice.
+        int cur = (c.renderer == "d3d11") ? 1 : 0;
+        const int ids[] = { 0, 1 };
+        const char* names[] = { "Vulkan (default)", "D3D11 (diagnostic)" };
+        if (Combo(host, "Renderer", cur, ids, names, 2, true,
+                  "Vulkan is the primary GPU path. D3D11 is retained for diagnostics only and is never "
+                  "selected automatically. Applied on next game start."))
+        {
+            c.renderer = (cur == 1) ? "d3d11" : "vulkan";
+            Changed(host, true);
+        }
+    }
     const int fps[] = { 30, 60, 0 };
     const char* fpsNames[] = { "30 (original)", "60", "Uncapped" };
     if (Combo(host, "Frame rate", c.frameRate, fps, fpsNames, 3, true,
@@ -316,8 +329,9 @@ void VideoTab(SettingsHost host)
             }
             ImGui::EndCombo();
         }
-        Help("Select which GPU/D3D11 adapter the game uses. Applied on next game start/restart. "
-             "Linux dxvk usually follows the Vulkan device selected by your driver/Vulkan ICD environment.");
+        Help("When Renderer is D3D11: select which DXGI/DXVK adapter the game uses (next start). "
+             "When Renderer is Vulkan (default): leave Automatic and use SCR_VK_DEVICE= if you need a "
+             "specific GPU (substring of the Vulkan device name).");
     }
     Check(host, "Compile shaders in the background", c.asyncShaders, false,
           "Avoids hitches when new effects appear; an object may then show up a frame late.");

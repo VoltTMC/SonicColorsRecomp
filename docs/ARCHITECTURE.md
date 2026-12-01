@@ -83,6 +83,8 @@ A6c (AX host audio buffers): `docs/A6C_AX_AUDIO_ARCHITECTURE.md`, `docs/A6C_NATI
 
 A6d (async asset I/O): `docs/A6D_ASYNC_ASSET_IO_ARCHITECTURE.md`, `docs/A6D_WORKER_OWNERSHIP_AND_COMPLETION.md`, `docs/A6D_ASSET_LOADING_PERFORMANCE.md` — bounded DI workers + seq-ordered MQ completion; host staging; CPK/AAX guest decompress unchanged.
 
+A6e (Vulkan default renderer): `docs/A6E_VULKAN_DEFAULT_RENDERER.md`, `docs/A6E_RENDERER_CONFIGURATION_MIGRATION.md`, `docs/A6E_VULKAN_STARTUP_AND_FAILURE_HANDLING.md` — Vulkan is the default host GPU API; D3D11 explicit opt-in only; no silent fallback. A5q TR1 outdoor visual sign-off still open.
+
 ## Known gaps (post-boot)
 
 1. HOME menu RSO still not recompiled (optional polish).
