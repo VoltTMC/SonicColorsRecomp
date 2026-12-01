@@ -1,4 +1,5 @@
 #include "native_render.h"
+#include "../render/native_draw.h"
 #include "../render/native_shader_ir.h"
 #include "../render/native_vertex_layout.h"
 
@@ -130,6 +131,7 @@ void ClearGeomPointers(GfxDrawBatch& batch)
     batch.indices = nullptr;
     batch.indexCount = 0;
     batch.nativeVertexLayout = nullptr;
+    batch.nativeDraw = nullptr;
 }
 
 } // namespace (pause for A7i exports — resumed below)
@@ -909,15 +911,94 @@ bool NativeRender_MaterialIsSealed(const GfxDrawBatch& batch)
     return false;
 }
 
+bool NativeRender_DrawCommandIsSealed(const GfxDrawBatch& batch)
+{
+    if (batch.indexCount == 0) return batch.nativeDraw == nullptr;
+    if (!batch.nativeDraw) return false;
+    return batch.nativeDraw->indexCount == batch.indexCount &&
+           batch.nativeDraw->vertexCount == batch.vertCount &&
+           batch.nativeDraw->vertexLayout == batch.nativeVertexLayout &&
+           NativeDraw::TopologyFromUint8((uint8_t)batch.topo) == batch.nativeDraw->topology;
+}
+
 uint64_t NativeRender_HashShaderKeys(const VSKey& vs, const PSKey& ps)
 {
     return MixShaderHash(Fnv1a64(&vs, sizeof(vs)), Fnv1a64(&ps, sizeof(ps)));
 }
 
+namespace
+{
+bool SealDrawCommand(GfxDrawBatch& batch)
+{
+    if (batch.indexCount == 0)
+    {
+        batch.nativeDraw = nullptr;
+        return true;
+    }
+    if (batch.nativeDraw)
+    {
+        s_stats.drawCmdAlreadySealed++;
+        return true;
+    }
+    if (!batch.indices || !NativeRender_GeomIsSealed(batch))
+    {
+        s_stats.drawCmdSealFails++;
+        return false;
+    }
+
+    std::string err;
+    if (!NativeDraw::ValidateU32Indices(batch.indices, batch.indexCount, batch.vertCount, &err))
+    {
+        s_stats.indexValidationFails++;
+        s_stats.drawCmdSealFails++;
+        ClearGeomPointers(batch);
+        return false;
+    }
+    s_stats.indexValidations++;
+
+    const NativeDraw::Topology topo = NativeDraw::TopologyFromUint8((uint8_t)batch.topo);
+    const uint32_t stride =
+        batch.nativeVertexLayout
+            ? batch.nativeVertexLayout->stride
+            : (batch.vertStride ? batch.vertStride : (uint32_t)sizeof(HostVertex));
+
+    NativeDraw::Command cmd{};
+    if (!NativeDraw::BuildCommand(topo, NativeDraw::IndexType::U32, batch.indexCount, batch.vertCount,
+                                  stride, batch.nativeVertexLayout, cmd, &err))
+    {
+        s_stats.drawCmdSealFails++;
+        ClearGeomPointers(batch);
+        return false;
+    }
+
+    const uint64_t beforeHits = NativeDraw::GetStats().internHits;
+    const uint64_t beforeMiss = NativeDraw::GetStats().internMisses;
+    batch.nativeDraw = NativeDraw::Intern(cmd);
+    if (NativeDraw::GetStats().internHits > beforeHits)
+        (void)0;
+    if (NativeDraw::GetStats().internMisses > beforeMiss)
+        (void)0;
+    s_stats.drawCmdUnique = NativeDraw::GetStats().uniqueCommands;
+    s_stats.drawCmdSeals++;
+    s_stats.indexBytesSealed += cmd.indexByteSize;
+    s_stats.indexedDraws++;
+    if (topo == NativeDraw::Topology::TriangleList) s_stats.topoTri++;
+    else if (topo == NativeDraw::Topology::LineList) s_stats.topoLine++;
+    else s_stats.topoPoint++;
+
+    // Keep GfxTopo in sync with sealed command (D3D / diagnostics).
+    batch.topo = (topo == NativeDraw::Topology::LineList)   ? GfxTopo::LineList
+                 : (topo == NativeDraw::Topology::PointList) ? GfxTopo::PointList
+                                                             : GfxTopo::TriList;
+    return true;
+}
+} // namespace
+
 bool NativeRender_SealDrawBatch(GfxDrawBatch& batch)
 {
     SealXf(batch);
     if (!SealGeom(batch)) return false;
+    if (!SealDrawCommand(batch)) return false;
     if (!SealTex(batch)) return false;
     if (!SealMaterial(batch)) return false;
     return true;

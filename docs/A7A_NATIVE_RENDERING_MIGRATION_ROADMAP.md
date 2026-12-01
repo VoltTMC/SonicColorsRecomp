@@ -11,6 +11,7 @@
 | Display-list decode | **Keep at compatibility boundary** | Wire format in guest RAM |
 | CP/BP/XF → `g_gx` | **Keep at compatibility boundary** | Canonical GX state |
 | Vertex load / decode | **Translate once** | **A7i:** GX → packed `NativeVertex` into A7b (VK); D3D keeps HostVertex; A7h pack = oracle |
+| Index / prim topology | **Translate once** | **A7j:** GX prim → list topo + U32 indices; `NativeDraw::Command` sealed for VK |
 | XF matrices for draws | **Translate once** | **A7a done:** seal into host snapshot before VK |
 | Texture decode + cache | **Translate once** | Decode stays compat; **A7c:** seal host pixels + sampler values; VkGx keeps VkImage/A5q |
 | TEV → shader keys | **Translate once** | **A7d** keys + **A7f** typed `NativeShader::Program` for Vulkan GLSL |
@@ -22,17 +23,17 @@
 
 ## Priority order
 
-1. **Geometry + XF ownership** — **A7a** / **A7b** done; **A7g** layout + **A7h** pack + **A7i** direct decode.  
+1. **Geometry + XF ownership** — **A7a** / **A7b** done; **A7g**–**A7j** layout/pack/direct verts + native draw/index.  
 2. **Textures / samplers** — **A7c** done.  
 3. **Materials / shaders** — **A7d** keys + **A7f** native shader IR (Vulkan GLSL migrated).  
 4. **Render-pass / clear / EFB / XFB** — **A7e** done.  
 5. **Presentation depth** — further host swapchain ownership vs guest XFB (study; high risk; VI pacing stays guest).
 
-## Next concrete milestone (post-A7i)
+## Next concrete milestone (post-A7j)
 
 IR-keyed module cache / D3D HLSL migration; deeper host present — after A5q outdoor visual sign-off. Keep Sync submit; no render-graph rewrite.
 
-**Tests:** `scr_a7a`–`scr_a7i_*`; `scr_a5q_*`; TR1 Vulkan smoke; no visual claim without A5q outdoor harness.
+**Tests:** `scr_a7a`–`scr_a7j_*`; `scr_a5q_*`; TR1 Vulkan smoke; no visual claim without A5q outdoor harness.
 
 ## Dependencies that block removal
 

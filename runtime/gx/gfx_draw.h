@@ -5,6 +5,7 @@
 // A4e: carries full VSKey/PSKey TEV IR + multi-texture binds (not Stage-B tex0-only).
 #include "shadergen.h"
 #include "vertex_loader.h"
+#include "../render/native_draw.h"
 #include "../render/native_shader_ir.h"
 #include "../render/native_vertex_layout.h"
 
@@ -91,10 +92,12 @@ struct GfxDrawBatch
     const void* verts = nullptr;
     uint32_t vertCount = 0;
     uint32_t vertStride = 0; // bytes per vertex (0 ⇒ treat as sizeof(HostVertex) until seal)
-    const uint32_t* indices = nullptr; // uint32 host indices (loader expands GX formats)
+    const uint32_t* indices = nullptr; // host U32 indices (GX prims expanded at boundary)
     uint32_t indexCount = 0;
     // A7g/A7h: interned packed host-native vertex layout. Vulkan must not read VCD/VAT.
     const NativeVertex::Layout* nativeVertexLayout = nullptr;
+    // A7j: sealed host-native draw command (topology + index/vertex ranges). Null until seal.
+    const NativeDraw::Command* nativeDraw = nullptr;
 
     // After NativeRender_SealDrawBatch (A7a): host XF snapshot (never g_gx.xfmem).
     // Flush may temporarily set g_gx.xfmem; Seal retargets before Vulkan records.

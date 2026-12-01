@@ -103,6 +103,7 @@ int main()
     Expect(NativeRender_Stats().geomSeals == 1, "one geom seal");
     Expect(NativeRender_Stats().vertSealBytes == 3ull * a.vertStride, "vert bytes");
     Expect(NativeRender_Stats().indexSealBytes == 6 * sizeof(uint32_t), "index bytes");
+    srcI[3] = 0; // restore valid source indices for subsequent seals (A7j validates)
 
     {
         auto tmpV = srcV;

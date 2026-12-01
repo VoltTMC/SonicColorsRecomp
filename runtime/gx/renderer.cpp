@@ -3918,51 +3918,24 @@ void Render_Draw(int prim, int vat, uint32_t count, const uint8_t* data, const V
     }
     if (!s_replayIsolation)
         A3u_OnDrawClassify(direct, defRow, mtxBase, count, decodedStride);
-    const bool checkSkip = !s_skip.empty();
-    // reserve the worst case and write indices through a pointer
-    size_t start = s_indices.size();
-    s_indices.resize(start + (size_t)count * 3 + 3);   // strips/fans: 3 * (count - 2) at most
-    uint32_t* out = s_indices.data() + start;
-    auto tri = [&](uint32_t a, uint32_t b, uint32_t c) {
-        if (checkSkip && (s_skip[a] || s_skip[b] || s_skip[c])) return;
-        out[0] = base + a;
-        out[1] = base + b;
-        out[2] = base + c;
-        out += 3;
-    };
-    switch (prim)
+    // A7j: GX prim → host list topology + U32 indices (shared with NativeDraw tests).
+    NativeDraw::Topology expandedTopo = NativeDraw::Topology::TriangleList;
+    const uint8_t* skipPtr = s_skip.empty() ? nullptr : s_skip.data();
+    if (!NativeDraw::ExpandGxPrimitive(prim, base, count, skipPtr, s_indices, expandedTopo))
     {
-    case 0: case 1:   // quads
-        for (uint32_t i = 0; i + 3 < count; i += 4)
+        // Unsupported / failed expansion — drop this prim's verts from the batch.
+        if (vkPacked)
         {
-            tri(i, i + 1, i + 2);
-            tri(i, i + 2, i + 3);
+            // Pending slot already grew; abandon whole pending batch.
+            NativeRender_GeomAbandonPending();
+            s_vkPackedAccum = false;
+            s_indices.clear();
         }
-        break;
-    case 2:   // triangles
-        for (uint32_t i = 0; i + 2 < count; i += 3) tri(i, i + 1, i + 2);
-        break;
-    case 3:   // strip
-        for (uint32_t i = 0; i + 2 < count; i++)
-        {
-            if (i & 1) tri(i + 1, i, i + 2);
-            else tri(i, i + 1, i + 2);
-        }
-        break;
-    case 4:   // fan
-        for (uint32_t i = 1; i + 1 < count; i++) tri(0, i, i + 1);
-        break;
-    case 5:   // lines
-        for (uint32_t i = 0; i + 1 < count; i += 2) { *out++ = base + i; *out++ = base + i + 1; }
-        break;
-    case 6:   // line strip
-        for (uint32_t i = 0; i + 1 < count; i++) { *out++ = base + i; *out++ = base + i + 1; }
-        break;
-    case 7:   // points
-        for (uint32_t i = 0; i < count; i++) *out++ = base + i;
-        break;
+        else
+            s_verts.resize(base);
+        return;
     }
-    s_indices.resize(out - s_indices.data());
+    (void)expandedTopo; // batch topo comes from prim class (Tri/Line/Point) above
     // A3a: attribute after decode so PNMTXIDX reflects actual vertex selection.
     if (A3a_DrawAttrEnabled() && count && decodedVerts)
         A3a_OnDraw(prim, vat, count, decodedVerts, decodedStride, layout);
@@ -4524,7 +4497,9 @@ static void DoEFBCopy()
                              "a7gLay={} a7gHit/miss={}/{} a7gUnique={} a7gFail={} a7gMatchFail={} "
                              "a7hPack={} a7hInMiB={:.2f} a7hOutMiB={:.2f} a7hPackFail={} "
                              "a7iDirect={} a7iVerts={} a7iOutMiB={:.2f} a7iAvoidMiB={:.2f} "
-                             "a7iSeal={} a7iFail={} a7iAbandon={}",
+                             "a7iSeal={} a7iFail={} a7iAbandon={} "
+                             "a7jCmd={} a7jUnique={} a7jIdxMiB={:.2f} a7jIdxFail={} "
+                             "a7jTopo={}/{}/{}",
                              g_framesPresented, st.draws, st.vertices, st.indices, st.pipelineHits,
                              st.pipelineMisses, st.shaderCacheHits, st.shaderCacheMisses, st.spvCompileOk,
                              st.spvCompileFail, st.texUploads, st.texCacheHits, st.texCacheHashMiss,
@@ -4553,7 +4528,9 @@ static void DoEFBCopy()
                              nr.vertDirectAppends, nr.vertDirectVerts,
                              nr.vertDirectBytes / (1024.0 * 1024.0),
                              nr.vertHostVertexBytesAvoided / (1024.0 * 1024.0), nr.vertDirectSeals,
-                             nr.vertDirectFails, nr.vertDirectAbandons);
+                             nr.vertDirectFails, nr.vertDirectAbandons, nr.drawCmdSeals,
+                             nr.drawCmdUnique, nr.indexBytesSealed / (1024.0 * 1024.0),
+                             nr.indexValidationFails, nr.topoTri, nr.topoLine, nr.topoPoint);
                 }
             }
             if (clear) ClearEFB(sx, sy, sx + sw, sy + sh);

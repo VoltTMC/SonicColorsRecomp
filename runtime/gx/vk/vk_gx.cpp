@@ -16,6 +16,7 @@
 #include "../video.h"
 #include "../shadergen.h"
 #include "../shadergen_glsl.h"
+#include "../../render/native_draw.h"
 #include "../../render/native_shader_ir.h"
 #include "../../render/native_vertex_layout.h"
 #include "../vertex_loader.h"
@@ -2881,6 +2882,19 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
         VkGx_NoteUnsupported("missing-shader-keys");
         return true;
     }
+    // A7j: sealed native draw command required (topology + index ranges).
+    if (!batch.nativeDraw || batch.nativeDraw->schemaVersion != 1 || !batch.nativeDraw->indexed)
+    {
+        VkGx_NoteUnsupported("missing-native-draw-command");
+        return true;
+    }
+    const NativeDraw::Command& draw = *batch.nativeDraw;
+    if (draw.indexCount != batch.indexCount || draw.vertexCount != batch.vertCount ||
+        draw.indexType != NativeDraw::IndexType::U32)
+    {
+        VkGx_NoteUnsupported("native-draw-mismatch");
+        return true;
+    }
     if (s_deviceLost)
     {
         error = "vulkan device previously lost";
@@ -2896,8 +2910,12 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
         VkGx_NoteUnsupported("missing-native-vertex-layout");
         return true;
     }
-    const VkDeviceSize vbytes = (VkDeviceSize)batch.vertCount * (VkDeviceSize)vstride;
-    const VkDeviceSize ibytes = (VkDeviceSize)batch.indexCount * sizeof(uint32_t);
+    const VkDeviceSize vbytes = (VkDeviceSize)draw.vertexByteSize
+                                    ? (VkDeviceSize)draw.vertexByteSize
+                                    : (VkDeviceSize)batch.vertCount * (VkDeviceSize)vstride;
+    const VkDeviceSize ibytes = (VkDeviceSize)draw.indexByteSize
+                                    ? (VkDeviceSize)draw.indexByteSize
+                                    : (VkDeviceSize)batch.indexCount * sizeof(uint32_t);
     if (vbytes > s_arenaBytes || ibytes > s_arenaBytes)
     {
         error = "draw exceeds per-frame ring capacity";
@@ -3321,7 +3339,8 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
     const uint64_t tPipe0 = MonoNs();
     const uint64_t tPk0 = MonoNs();
     PipeKey pk{};
-    pk.topo = (uint8_t)batch.topo;
+    // A7j: pipeline topology from sealed NativeDraw (not GX prim / loose GfxTopo alone).
+    pk.topo = (uint8_t)draw.topology;
     pk.cull = (uint8_t)batch.cull;
     pk.blendMode = batch.blendMode;
     pk.colorWriteMask = batch.colorWriteMask;
@@ -3380,7 +3399,10 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
         s_stats.bindPipeSkip++;
     VkDeviceSize off = vbOff;
     pfn_vkCmdBindVertexBuffers(f->cmd, 0, 1, &f->vb.buf, &off);
-    pfn_vkCmdBindIndexBuffer(f->cmd, f->ib.buf, ibOff, VK_INDEX_TYPE_UINT32);
+    const VkIndexType vkIndexType = (draw.indexType == NativeDraw::IndexType::U16)
+                                        ? VK_INDEX_TYPE_UINT16
+                                        : VK_INDEX_TYPE_UINT32;
+    pfn_vkCmdBindIndexBuffer(f->cmd, f->ib.buf, ibOff, vkIndexType);
     pfn_vkCmdBindDescriptorSets(f->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeLayout, 0, 1, &drawSet, 2,
                                 s_lastDynOffs);
 
@@ -3411,11 +3433,12 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
     else
         s_stats.bindScissorSkip++;
 
-    pfn_vkCmdDrawIndexed(f->cmd, batch.indexCount, 1, 0, 0, 0);
+    pfn_vkCmdDrawIndexed(f->cmd, draw.indexCount, draw.instanceCount, draw.firstIndex, draw.baseVertex,
+                         draw.firstInstance);
     s_stats.drawRecordNsEx += MonoNs() - tRec0;
     s_stats.draws++;
-    s_stats.vertices += batch.vertCount;
-    s_stats.indices += batch.indexCount;
+    s_stats.vertices += draw.vertexCount;
+    s_stats.indices += draw.indexCount;
     s_stats.drawEntryNs += MonoNs() - tDraw0;
     s_stats.drawRecordNs += MonoNs() - tDraw0; // legacy alias
     // A5q: snapshot bind identity for DRAW_DUMP (cheap; always updated).

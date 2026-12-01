@@ -94,6 +94,19 @@ struct NativeRenderStats
     uint64_t vertDirectFails = 0;
     uint64_t vertHostVertexBytesAvoided = 0; // vertCount * sizeof(HostVertex) on direct seals
 
+    // A7j: native draw command + index validation
+    uint64_t drawCmdSeals = 0;
+    uint64_t drawCmdSealFails = 0;
+    uint64_t drawCmdAlreadySealed = 0;
+    uint64_t drawCmdUnique = 0;
+    uint64_t indexValidations = 0;
+    uint64_t indexValidationFails = 0;
+    uint64_t indexBytesSealed = 0;
+    uint64_t indexedDraws = 0;
+    uint64_t topoTri = 0;
+    uint64_t topoLine = 0;
+    uint64_t topoPoint = 0;
+
     // A7e clear / EFB / XFB facades
     uint64_t clearSeals = 0;
     uint64_t clearExecs = 0;
@@ -128,6 +141,7 @@ bool NativeRender_XfIsSealed(const GfxDrawBatch& batch);
 bool NativeRender_GeomIsSealed(const GfxDrawBatch& batch);
 bool NativeRender_TexIsSealed(const GfxDrawBatch& batch);
 bool NativeRender_MaterialIsSealed(const GfxDrawBatch& batch);
+bool NativeRender_DrawCommandIsSealed(const GfxDrawBatch& batch);
 
 // Hash accelerator for shader keys (not a proof of equality — use memcmp / ==).
 uint64_t NativeRender_HashShaderKeys(const VSKey& vs, const PSKey& ps);

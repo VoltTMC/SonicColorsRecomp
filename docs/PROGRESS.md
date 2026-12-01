@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-01 — A7j: native draw commands and index representation
+
+**Direct `main`.** Extends A7i: sealed `NativeDraw::Command` (list topology, U32 index ranges) on `GfxDrawBatch`; GX prims expand via `NativeDraw::ExpandGxPrimitive`; Vulkan draws from `nativeDraw` only. Index validation at seal. Sync unchanged. `scr_a7j_native_draw_command_test` + A7a–A7i regression. Docs `A7J_*`. RTX 3080 smoke; no FPS claim. A5q outdoor visuals still unsigned-off.
+
 ## 2026-12-01 — A7i: direct native vertex loading
 
 **Direct `main`.** Extends A7h: Vulkan path decodes GX attributes straight into packed `NativeVertex::Layout` bytes in the A7b pending geom slot (`VertexLoader_DecodePacked` + `NativeRender_GeomAppendPacked`); SealGeom adopts without a `HostVertex[]`. Shared GX fetch/convert with D3D `HostVertex` sink. Sync unchanged. `scr_a7i_direct_native_vertex_loader_test` + A7a–A7h regression. Docs `A7I_*`. RTX 3080 smoke; measure avoided HostVertex MiB — no FPS claim. A5q outdoor visuals still unsigned-off.

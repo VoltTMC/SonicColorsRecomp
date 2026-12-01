@@ -11,12 +11,12 @@ Recompiled DOL / GX SDK (CPU fiber)
   → GXFIFO MMIO (0xCC008000) → GPFifo_Write*          [runtime/hw/mmio.cpp, gx/gx_fifo.cpp]
   → Gather pipe / SPSC ring / display-list RAM
   → RunCommands: CP / XF / BP / prim                   [gx_fifo.cpp → g_gx]
-  → Render_Draw → VertexLoader_DecodePacked (VK) / Decode (D3D)
+  → Render_Draw → DecodePacked (VK) + ExpandGxPrimitive [vertex_loader.*, native_draw.*]
   → FlushVulkan → GfxDrawBatch                         [gfx_draw.h]
-  → NativeRender_SealDrawBatch / SubmitDraw            [native_render.*]  ← A7a–A7d + A7f–A7i
+  → NativeRender_SealDrawBatch / SubmitDraw            [native_render.*]  ← A7a–A7d + A7f–A7j
   → NativeShader_FromGxKeys / Intern                   [render/native_shader_ir.*] ← A7f
-  → NativeVertex layout + A7i direct packed / A7h pack [render/native_vertex_layout.*]
-  → VkGx_Draw → Generate*Glsl(IR) / packed VI          [vk/vk_gx.cpp]
+  → NativeVertex + NativeDraw::Command                 [native_vertex_layout.*, native_draw.*]
+  → VkGx_Draw → IR GLSL / packed VI / sealed draw cmd  [vk/vk_gx.cpp]
   → NativeRender_Clear / CopyEfb / PresentXfb          [native_render.*]  ← A7e
   → VkGx_ClearEfb / CopyEfbToTexture / PresentXfb      [vk/vk_gx.cpp]
 ```
