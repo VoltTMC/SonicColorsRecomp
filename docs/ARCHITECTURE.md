@@ -81,6 +81,8 @@ A6b (host FS/disc I/O): `docs/A6B_HOST_FILESYSTEM_AND_DISC_IO.md` — `runtime/i
 
 A6c (AX host audio buffers): `docs/A6C_AX_AUDIO_ARCHITECTURE.md`, `docs/A6C_NATIVE_AUDIO_BUFFER_PIPELINE.md`, `docs/A6C_AX_AUDIO_PERFORMANCE.md` — shared `audio_convert` + staging/pool; AI/AX timing unchanged.
 
+A6d (async asset I/O): `docs/A6D_ASYNC_ASSET_IO_ARCHITECTURE.md`, `docs/A6D_WORKER_OWNERSHIP_AND_COMPLETION.md`, `docs/A6D_ASSET_LOADING_PERFORMANCE.md` — bounded DI workers + seq-ordered MQ completion; host staging; CPK/AAX guest decompress unchanged.
+
 ## Known gaps (post-boot)
 
 1. HOME menu RSO still not recompiled (optional polish).

@@ -317,6 +317,32 @@ if(WIN32 OR LINUX)
                                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
                                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
 
+    # A6d: bounded async host I/O + zlib inflate (no game NAND / disc required).
+    # Uses ExternalProject zlib (scr_zlib / SCR_ZLIB_LIB) — same as scr_archive (needed on MinGW).
+    add_executable(scr_a6d_async_asset_io_test EXCLUDE_FROM_ALL
+                   tools/a6d_async_asset_io_test/main.cpp
+                   runtime/ios/async_io.cpp runtime/ios/host_io.cpp runtime/ios/host_inflate.cpp
+                   runtime/ios/fs_atomic.cpp)
+    target_include_directories(scr_a6d_async_asset_io_test PRIVATE runtime ${SCR_DEPS_INSTALL}/include)
+    add_dependencies(scr_a6d_async_asset_io_test scr_zlib)
+    target_link_libraries(scr_a6d_async_asset_io_test PRIVATE ${SCR_ZLIB_LIB})
+    if(LINUX)
+        target_compile_options(scr_a6d_async_asset_io_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(scr_a6d_async_asset_io_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_libraries(scr_a6d_async_asset_io_test PRIVATE pthread)
+    endif()
+    if(MINGW)
+        target_compile_options(scr_a6d_async_asset_io_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(scr_a6d_async_asset_io_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_libraries(scr_a6d_async_asset_io_test PRIVATE pthread)
+    endif()
+    if(MSVC_FRONTEND)
+        target_compile_options(scr_a6d_async_asset_io_test PRIVATE /EHsc /utf-8)
+    endif()
+    set_target_properties(scr_a6d_async_asset_io_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                                 RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                                 RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+
     # Header-only nand_paths backup/restore (tests use rootOverride; no IOS/platform link)
     add_executable(scr_nand_backup_test EXCLUDE_FROM_ALL tools/nand_backup_test/main.cpp)
     target_include_directories(scr_nand_backup_test PRIVATE runtime)
@@ -903,6 +929,7 @@ if(WIN32)
         set(SCR_XAUDIO_LIB xaudio2)
     endif()
     # SDL3 provides gamepads (HIDAPI DualShock/DualSense + XInput Xbox). No hard XInput link.
+    # zlib via scr_archive (SCR_ZLIB_LIB); host_inflate uses the same headers/libs.
     target_link_libraries(SonicColorsRecomp PRIVATE scr_installer imgui scr_archive scr_json SDL3::SDL3
                           winhttp windowscodecs bcrypt d3d11 dxgi d3dcompiler winmm ole32 uuid shell32
                           psapi ${SCR_XAUDIO_LIB} dbghelp dwmapi)

@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-01 — A6d: bounded async DI / host asset I/O
+
+**Direct `main`.** `runtime/ios/async_io.*` — 1–4 workers (default 2), bounded queue, seq-ordered `Poll` delivery; DI `dev_di` hostBuf staging then game-thread memcpy→guest + IOS delayed reply; `disc.cpp` resolve-under-lock / unlocked `HostIo_ReadAt`; `host_inflate` zlib helper; `scr_a6d_async_asset_io_test` (concurrency, OOO hold, cancel, shutdown, inflate). Guest DI/FS ABI, CPK/AAX, NAND fixtures unchanged. Profile: `SCR_A6D_IO_PROFILE`. Docs `A6D_*`. No GX/Vulkan/AX-timing changes.
+
 ## 2026-12-01 — A6c: AX host audio convert / buffer path
 
 **Direct `main`.** Shared `runtime/audio/audio_convert.*` bulk BE→LE stereo convert+volume; Linux/Win `AudioOut_PushDSP` write into reserved staging (no per-sample `push_back`); Windows XAudio2 submit buffer recycle pool; `audio_ring.h` + `scr_a6c_ax_audio_buffer_test`; profile via `SCR_A6C_AUDIO_PROFILE`. Microbench ~1.8× vs legacy push_back convert. AX/DSP/AI DMA timing and batch underrun/drop policy unchanged. Docs `A6C_*`. No GX/Vulkan changes.

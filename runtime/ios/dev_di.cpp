@@ -1,17 +1,18 @@
 // /dev/di : disc drive interface
 #include "ios.h"
 #include "disc.h"
+#include "async_io.h"
 #include "../kernel/memory.h"
 #include "../log.h"
 #include "../kernel/scheduler.h"
 #include "../cpu/ppc_context.h"
 #include "../cpu/cpu.h"
-#include <thread>
-#include <mutex>
-#include <deque>
-#include <condition_variable>
-#include <atomic>
 
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
 #include <vector>
 
 enum DIResult : int32_t
@@ -24,6 +25,7 @@ enum DIResult : int32_t
 };
 
 static bool s_partitionOpen = true;
+static bool s_hookInstalled = false;
 static uint32_t s_lastError = 0;   // the system menu opened it before launching us
 
 static uint64_t ReadTicks(uint32_t len)
@@ -32,72 +34,67 @@ static uint64_t ReadTicks(uint32_t len)
     return 6000 + (uint64_t)len * 6;
 }
 
-// Disc reads run on an I/O thread so the game thread never blocks on host file I/O
-// (synchronous reads stalled it for milliseconds while streamed sounds refilled,
-// delaying audio interrupts: stutter). Completions are handed back to the game thread
-// and replied after the same modelled drive latency as before. A single worker keeps
-// reads in order.
 namespace
 {
-struct ReadJob { uint32_t replyAddr; uint64_t pos; uint32_t len; uint32_t outAddr; bool raw; uint64_t readyTb; };
-struct ReadDone { uint32_t replyAddr; uint64_t readyTb; };
-std::mutex s_jobMutex;
-std::condition_variable s_jobCv;
-std::deque<ReadJob> s_jobs;
-std::mutex s_doneMutex;
-std::deque<ReadDone> s_done;
-std::atomic<bool> s_doneAvail{ false };
-bool s_workerStarted = false;
-
-void ReadWorker()
+void DiWake()
 {
-    for (;;)
-    {
-        ReadJob j;
-        {
-            std::unique_lock lk(s_jobMutex);
-            s_jobCv.wait(lk, [] { return !s_jobs.empty(); });
-            j = s_jobs.front();
-            s_jobs.pop_front();
-        }
-        if (j.raw) Disc_ReadRaw(j.pos, j.len, PhysPtr(j.outAddr));
-        else Disc_ReadPartition(j.pos, j.len, PhysPtr(j.outAddr));
-        {
-            std::lock_guard lk(s_doneMutex);
-            s_done.push_back({ j.replyAddr, j.readyTb });
-        }
-        s_doneAvail = true;
-        g_ppcIrqPending = 1;
-        Sched_WakeIdle();
-    }
+    g_ppcIrqPending = 1;
+    Sched_WakeIdle();
 }
 
-// game thread (scheduler poll hook)
 void DeliverReadCompletions()
 {
-    if (!s_doneAvail.exchange(false)) return;
-    std::deque<ReadDone> done;
-    {
-        std::lock_guard lk(s_doneMutex);
-        done.swap(s_done);
-    }
-    uint64_t now = Timebase_Now();
-    for (auto& d : done) IOS_SendDelayedReply(d.replyAddr, DI_SUCCESS, d.readyTb > now ? d.readyTb - now : 1);
+    AsyncIo_Poll([](AsyncIoJob& j) -> bool {
+        // Host→guest copy on the game/sched thread (A6d ownership).
+        using clock = std::chrono::steady_clock;
+        clock::time_point t0;
+        const bool prof = AsyncIo_ProfileEnabled();
+        if (prof) t0 = clock::now();
+
+        if (!j.cancel && j.result == 0 && j.guestOutAddr && j.len)
+        {
+            const uint32_t n = j.bytesReturned ? j.bytesReturned : j.len;
+            memcpy(PhysPtr(j.guestOutAddr), j.hostBuf.data(), std::min(n, j.len));
+            if (n < j.len)
+                memset(PhysPtr(j.guestOutAddr) + n, 0, j.len - n);
+        }
+
+        if (prof)
+            AsyncIo_AddHostCopyNs(
+                (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - t0).count());
+
+        const int32_t reply = (j.cancel || j.result != 0) ? DI_DRIVE_ERROR : DI_SUCCESS;
+        uint64_t now = Timebase_Now();
+        IOS_SendDelayedReply(j.replyAddr, reply, j.readyTb > now ? j.readyTb - now : 1);
+        return true;
+    });
 }
 
 IOSReply QueueRead(const IOSRequest& r, uint64_t pos, uint32_t len, bool raw)
 {
-    if (!s_workerStarted)
+    if (!s_hookInstalled)
     {
-        s_workerStarted = true;
+        s_hookInstalled = true;
+        AsyncIo_SetWakeHook(DiWake);
+        AsyncIo_Start(0, 0);
         Sched_AddPollHook(DeliverReadCompletions);
-        std::thread(ReadWorker).detach();
     }
+
+    AsyncIoJob job;
+    job.kind = raw ? AsyncIoKind::DiscRaw : AsyncIoKind::DiscPartition;
+    job.pos = pos;
+    job.len = len;
+    job.guestOutAddr = r.outAddr;
+    job.replyAddr = r.addr;
+    job.readyTb = Timebase_Now() + ReadTicks(len);
+    job.hostBuf.resize(len);
+
+    const uint64_t seq = AsyncIo_Submit(std::move(job));
+    if (!seq)
     {
-        std::lock_guard lk(s_jobMutex);
-        s_jobs.push_back({ r.addr, pos, len, r.outAddr, raw, Timebase_Now() + ReadTicks(len) });
+        LOG_WARN("DI: async queue full — drive error");
+        return { DI_DRIVE_ERROR, false, 20000 };
     }
-    s_jobCv.notify_one();
     IOSReply rep;
     rep.pending = true;
     return rep;

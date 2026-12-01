@@ -20,8 +20,8 @@ Phases are **sequential where dependent**; items marked ∥ may proceed in paral
 |---|---|---|---|---|
 | **0** | A5q correctness | Open PR #11 outdoor visual acceptance | Stable Vulkan truth for draws/textures/XF/EFB | — |
 | **1** | Vulkan-as-default path prep | Phase 0 | Document dual-run matrix; keep D3D11 as optional reference only; no D3D feature work | Low |
-| **2** | Host I/O efficiency ∥ | None (isolated) | Buffered/async disc & NAND reads; preserve IOS errors; CPK override unchanged | Low–med |
-| **3** | Audio host path ∥ | Timing regression tests | Reduce AX→device copies; keep DSP HLE contract | Med |
+| **2** | Host I/O efficiency ∥ | None (isolated) | **Done A6b/A6d:** buffered `host_io` + bounded async DI workers; ordered MQ; CPK override unchanged | Low–med |
+| **3** | Audio host path ∥ | Timing regression tests | **Done A6c:** Reduce AX→device copies; keep DSP HLE contract | Med |
 | **4** | Input path cleanup ∥ | Pad ABI tests | Single SDL→PAD/WPAD status pipeline | Low |
 | **5** | GX transport expansion | Phase 0 + decode profiles | More measured `PPC_OVERRIDE` direct adapters; **keep DL decoder** | Med–high |
 | **6** | Vulkan host CPU (post-correctness) | Phase 0 + A5l–A5p matrix | Opt-in→default only after outdoor parity + isolation matrix | Med |

@@ -49,7 +49,7 @@ Vulkan (A4b–A5g): Stage A smoke (`--list-vulkan-devices`, `--vk-smoke`); opt-i
 | Area | State |
 |---|---|
 | Recompilation | **Done** — Broadway/Gekko → native x86-64 |
-| Runtime | OS / IOS / GX / AX / WPAD / PAD HLE (A6b host FS I/O; A6c AX host convert/buffers) |
+| Runtime | OS / IOS / GX / AX / WPAD / PAD HLE (A6b host FS I/O; A6c AX host convert/buffers; A6d bounded async DI workers) |
 | Boot → title → Tropical Resort Act 1 | **Verified** (Linux) |
 | Windows | Cross-build + Wine smoke; **native** Windows play still checklist-open |
 | Music Library (launcher) | Catalog, preview, WAV export, file-based replacement prep |

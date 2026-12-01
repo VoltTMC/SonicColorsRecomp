@@ -225,52 +225,102 @@ bool Disc_Open(const std::string& dataDir, const std::string& isoPath, const std
 
 bool Disc_ReadPartition(uint64_t offset, uint32_t length, uint8_t* out)
 {
-    std::lock_guard<std::mutex> lk(s_mutex);
-    memset(out, 0, length);
-    uint64_t end = offset + length;
-    // first extent that might overlap
-    auto it = std::upper_bound(s_extents.begin(), s_extents.end(), offset, [](uint64_t v, const Extent& e) { return v < e.offset; });
-    if (it != s_extents.begin()) --it;
-    bool any = false;
-    for (; it != s_extents.end() && it->offset < end; ++it)
+    // A6d: resolve extents under lock, then HostIo_ReadAt without holding s_mutex so
+    // multiple DI workers can overlap independent file reads (pread is thread-safe).
+    struct Slice
     {
-        uint64_t s = std::max(offset, it->offset);
-        uint64_t e = std::min(end, it->offset + it->size);
-        if (s >= e) continue;
-        if (it->host.empty())
+        bool isFst = false;
+        uint64_t fstOff = 0;
+        std::string path;
+        std::filesystem::path host;
+        uint64_t hostOff = 0;
+        size_t outOff = 0;
+        size_t n = 0;
+        bool notifyOpen = false;
+    };
+    std::vector<Slice> slices;
+    std::vector<uint8_t> fstSnap;
+    {
+        std::lock_guard<std::mutex> lk(s_mutex);
+        memset(out, 0, length);
+        uint64_t end = offset + length;
+        auto it = std::upper_bound(s_extents.begin(), s_extents.end(), offset,
+                                   [](uint64_t v, const Extent& e) { return v < e.offset; });
+        if (it != s_extents.begin()) --it;
+        for (; it != s_extents.end() && it->offset < end; ++it)
         {
-            memcpy(out + (s - offset), s_fst.data() + (s - it->offset), (size_t)(e - s));
+            uint64_t s = std::max(offset, it->offset);
+            uint64_t e = std::min(end, it->offset + it->size);
+            if (s >= e) continue;
+            Slice sl;
+            sl.outOff = (size_t)(s - offset);
+            sl.n = (size_t)(e - s);
+            if (it->host.empty())
+            {
+                sl.isFst = true;
+                sl.fstOff = s - it->offset;
+                slices.push_back(sl);
+                continue;
+            }
+            sl.path = it->path;
+            sl.host = it->host;
+            sl.hostOff = s - it->offset;
+            sl.notifyOpen = (s == it->offset);
+            slices.push_back(std::move(sl));
+        }
+        if (slices.empty())
+        {
+            LOG_WARN("disc read {:x}+{:x} hits no file", offset, length);
+            return true;
+        }
+        // Snapshot FST bytes needed while locked.
+        for (auto& sl : slices)
+        {
+            if (!sl.isFst) continue;
+            if (fstSnap.empty()) fstSnap = s_fst;
+            break;
+        }
+    }
+
+    bool any = false;
+    for (auto& sl : slices)
+    {
+        if (sl.isFst)
+        {
+            if (sl.fstOff + sl.n > fstSnap.size()) continue;
+            memcpy(out + sl.outOff, fstSnap.data() + sl.fstOff, sl.n);
             any = true;
             continue;
         }
-        FILE* f = GetFile(it->path, it->host);
-        if (!f) continue;
-        if (s == it->offset)
+        if (sl.notifyOpen)
         {
-            Tas_OnFileRead(it->path);
-            MusicMod_OnDiscPath(it->path);
-            MovieMod_OnDiscPath(it->path);
+            // Path hooks are best-effort; may run on DI worker threads.
+            Tas_OnFileRead(sl.path);
+            MusicMod_OnDiscPath(sl.path);
+            MovieMod_OnDiscPath(sl.path);
             extern void A2gNat_OnDiscPathHint(const char*);
-            A2gNat_OnDiscPathHint(it->path.c_str());
+            A2gNat_OnDiscPathHint(sl.path.c_str());
         }
-        const uint64_t hostOff = s - it->offset;
-        const size_t n = (size_t)(e - s);
-        HostIo_ReadAt(f, hostOff, out + (s - offset), n);
-        // Prove music CPK override supplies replacement AAX bytes (not perf-critical path).
-        if (!it->host.empty() && it->path.find("sonic2010_0.cpk") != std::string::npos)
-            MusicMod_OnCpkHostRead(it->path, hostOff, (uint32_t)n, out + (s - offset));
+        FILE* f = GetFile(sl.path, sl.host);
+        if (!f) continue;
+        HostIo_ReadAt(f, sl.hostOff, out + sl.outOff, sl.n);
+        if (sl.path.find("sonic2010_0.cpk") != std::string::npos)
+            MusicMod_OnCpkHostRead(sl.path, sl.hostOff, (uint32_t)sl.n, out + sl.outOff);
         any = true;
     }
     if (!any)
-        LOG_WARN("disc read {:x}+{:x} hits no file", offset, length);
+        LOG_WARN("disc read {:x}+{:x} produced no data", offset, length);
     return true;
 }
 
 bool Disc_ReadRaw(uint64_t offset, uint32_t length, uint8_t* out)
 {
-    std::lock_guard<std::mutex> lk(s_mutex);
-    memset(out, 0, length);
-    FILE* f = GetFile(s_rawPath, std::filesystem::path(s_rawPath));
+    FILE* f = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(s_mutex);
+        memset(out, 0, length);
+        f = GetFile(s_rawPath, std::filesystem::path(s_rawPath));
+    }
     if (!f) return false;
     HostIo_ReadAt(f, offset, out, length);
     return true;
