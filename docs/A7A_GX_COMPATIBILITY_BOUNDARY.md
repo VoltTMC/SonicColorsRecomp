@@ -26,9 +26,10 @@ Vulkan records draws from a sealed batch and executes clear/EFB/XFB from sealed
 | `nativeShader` | Interned `NativeShader::Program` (A7f) | Typed IR; GLSL gen must not read GX keys |
 | `nativeVertexLayout` | Interned `NativeVertex::Layout` (A7g–A7i) | Packed stream schema; VK VI from layout |
 | `nativeDraw` | Interned `NativeDraw::Command` (A7j) | List topology + U32 index ranges; no GX prim |
+| `nativePipeline` | Interned `NativePipeline::Description` (A7k) | Immutable pipe identity; VK creates from this |
 | `verts` (post-seal) | Packed bytes in A7b arena (A7h/A7i) | A7i writes packed at decode; seal adopts |
 | `indices` (post-seal) | Host U32 in A7b arena (A7b/A7j) | Expanded from GX prims; validated vs verts |
-| `vs` / `ps` + blend/depth/cull/vp | Per-draw material slot (A7d) | Independent when identities are shared |
+| `vs` / `ps` + blend/depth/cull/vp | Per-draw material slot (A7d); pipe fields also in A7k | Independent when identities are shared; vp/scissor stay dynamic |
 | Resource handles inside VK | Frame/fence lifetime | Host-owned (`VkGx` caches); retirement after fences (A5q) |
 
 ## Compatibility front-end (above the boundary)

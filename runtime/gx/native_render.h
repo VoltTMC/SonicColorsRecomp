@@ -107,6 +107,14 @@ struct NativeRenderStats
     uint64_t topoLine = 0;
     uint64_t topoPoint = 0;
 
+    // A7k: native graphics pipeline identity
+    uint64_t pipeSeals = 0;
+    uint64_t pipeSealFails = 0;
+    uint64_t pipeAlreadySealed = 0;
+    uint64_t pipeUnique = 0;
+    uint64_t pipeInternHits = 0;
+    uint64_t pipeInternMisses = 0;
+
     // A7e clear / EFB / XFB facades
     uint64_t clearSeals = 0;
     uint64_t clearExecs = 0;
@@ -142,6 +150,7 @@ bool NativeRender_GeomIsSealed(const GfxDrawBatch& batch);
 bool NativeRender_TexIsSealed(const GfxDrawBatch& batch);
 bool NativeRender_MaterialIsSealed(const GfxDrawBatch& batch);
 bool NativeRender_DrawCommandIsSealed(const GfxDrawBatch& batch);
+bool NativeRender_PipelineIsSealed(const GfxDrawBatch& batch);
 
 // Hash accelerator for shader keys (not a proof of equality — use memcmp / ==).
 uint64_t NativeRender_HashShaderKeys(const VSKey& vs, const PSKey& ps);

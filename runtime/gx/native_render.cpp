@@ -1,5 +1,6 @@
 #include "native_render.h"
 #include "../render/native_draw.h"
+#include "../render/native_pipeline.h"
 #include "../render/native_shader_ir.h"
 #include "../render/native_vertex_layout.h"
 
@@ -132,6 +133,7 @@ void ClearGeomPointers(GfxDrawBatch& batch)
     batch.indexCount = 0;
     batch.nativeVertexLayout = nullptr;
     batch.nativeDraw = nullptr;
+    batch.nativePipeline = nullptr;
 }
 
 } // namespace (pause for A7i exports — resumed below)
@@ -921,6 +923,17 @@ bool NativeRender_DrawCommandIsSealed(const GfxDrawBatch& batch)
            NativeDraw::TopologyFromUint8((uint8_t)batch.topo) == batch.nativeDraw->topology;
 }
 
+bool NativeRender_PipelineIsSealed(const GfxDrawBatch& batch)
+{
+    if (batch.indexCount == 0) return batch.nativePipeline == nullptr;
+    if (!batch.nativePipeline) return false;
+    return batch.nativePipeline->layout == batch.nativeVertexLayout &&
+           batch.nativePipeline->topology ==
+               (batch.nativeDraw ? batch.nativeDraw->topology
+                                 : NativeDraw::TopologyFromUint8((uint8_t)batch.topo)) &&
+           batch.nativePipeline->schemaVersion == 1;
+}
+
 uint64_t NativeRender_HashShaderKeys(const VSKey& vs, const PSKey& ps)
 {
     return MixShaderHash(Fnv1a64(&vs, sizeof(vs)), Fnv1a64(&ps, sizeof(ps)));
@@ -994,6 +1007,62 @@ bool SealDrawCommand(GfxDrawBatch& batch)
 }
 } // namespace
 
+namespace
+{
+uint64_t Fnv1a64Keys(const void* data, size_t n)
+{
+    const auto* p = static_cast<const uint8_t*>(data);
+    uint64_t h = 14695981039346656037ull;
+    for (size_t i = 0; i < n; i++)
+    {
+        h ^= p[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+bool SealPipeline(GfxDrawBatch& batch)
+{
+    if (batch.indexCount == 0)
+    {
+        batch.nativePipeline = nullptr;
+        return true;
+    }
+    if (batch.nativePipeline)
+    {
+        s_stats.pipeAlreadySealed++;
+        return true;
+    }
+    if (!batch.nativeDraw || !batch.nativeVertexLayout)
+    {
+        s_stats.pipeSealFails++;
+        ClearGeomPointers(batch);
+        return false;
+    }
+
+    // Same FNV-1a as VkGx HashKeyBytes (module-cache identity).
+    const uint64_t vsH = Fnv1a64Keys(&batch.vsKey, sizeof(batch.vsKey));
+    const uint64_t psH = Fnv1a64Keys(&batch.psKey, sizeof(batch.psKey));
+
+    NativePipeline::Description desc{};
+    std::string err;
+    if (!NativePipeline::FromSealedBatch(batch, vsH, psH, desc, &err))
+    {
+        s_stats.pipeSealFails++;
+        ClearGeomPointers(batch);
+        return false;
+    }
+    const uint64_t beforeHits = NativePipeline::GetStats().internHits;
+    const uint64_t beforeMiss = NativePipeline::GetStats().internMisses;
+    batch.nativePipeline = NativePipeline::Intern(desc);
+    if (NativePipeline::GetStats().internHits > beforeHits) s_stats.pipeInternHits++;
+    if (NativePipeline::GetStats().internMisses > beforeMiss) s_stats.pipeInternMisses++;
+    s_stats.pipeUnique = NativePipeline::GetStats().uniqueDescriptions;
+    s_stats.pipeSeals++;
+    return true;
+}
+} // namespace
+
 bool NativeRender_SealDrawBatch(GfxDrawBatch& batch)
 {
     SealXf(batch);
@@ -1001,6 +1070,7 @@ bool NativeRender_SealDrawBatch(GfxDrawBatch& batch)
     if (!SealDrawCommand(batch)) return false;
     if (!SealTex(batch)) return false;
     if (!SealMaterial(batch)) return false;
+    if (!SealPipeline(batch)) return false;
     return true;
 }
 

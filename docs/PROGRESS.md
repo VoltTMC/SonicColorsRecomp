@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-01 — A7k: native graphics pipeline identity
+
+**Direct `main`.** Extends A7j: sealed `NativePipeline::Description` (shaders, layout, topology, raster, depth, blend, write mask) on `GfxDrawBatch`; Vulkan `GetOrCreatePipe` / PipeKey consume it (no mutable GX BP). Viewport/scissor remain dynamic. A5o/A5p + `VkPipelineCache` retained. `scr_a7k_native_pipeline_test` + A7a–A7j regression. Docs `A7K_*`. RTX 3080 smoke; no FPS claim. A5q outdoor visuals still unsigned-off.
+
 ## 2026-12-01 — A7j: native draw commands and index representation
 
 **Direct `main`.** Extends A7i: sealed `NativeDraw::Command` (list topology, U32 index ranges) on `GfxDrawBatch`; GX prims expand via `NativeDraw::ExpandGxPrimitive`; Vulkan draws from `nativeDraw` only. Index validation at seal. Sync unchanged. `scr_a7j_native_draw_command_test` + A7a–A7i regression. Docs `A7J_*`. RTX 3080 smoke; no FPS claim. A5q outdoor visuals still unsigned-off.

@@ -17,6 +17,7 @@
 #include "../shadergen.h"
 #include "../shadergen_glsl.h"
 #include "../../render/native_draw.h"
+#include "../../render/native_pipeline.h"
 #include "../../render/native_shader_ir.h"
 #include "../../render/native_vertex_layout.h"
 #include "../vertex_loader.h"
@@ -150,42 +151,11 @@ struct Img
     uint32_t w = 0, h = 0;
 };
 
-struct PipeKey
-{
-    uint8_t topo = 0, cull = 0, depthWrite = 1, depthTest = 1, depthCompare = 3;
-    uint8_t colorWriteMask = 0xF;
-    uint8_t hasDestAlpha = 0; // GX pixel format RGBA6
-    uint16_t blendMode = 0;   // GX BP 0x41 & 0xFFFF (enable + factors + subtract)
-    uint64_t vsHash = 0, psHash = 0;
-    // A7g: interned layout pointer is identity (hash is lookup accelerator only).
-    uint64_t layoutHash = 0;
-    const NativeVertex::Layout* layout = nullptr;
-    bool operator==(const PipeKey& o) const
-    {
-        if (!(topo == o.topo && cull == o.cull && depthWrite == o.depthWrite && depthTest == o.depthTest &&
-              depthCompare == o.depthCompare && colorWriteMask == o.colorWriteMask &&
-              hasDestAlpha == o.hasDestAlpha && blendMode == o.blendMode && vsHash == o.vsHash &&
-              psHash == o.psHash && layoutHash == o.layoutHash))
-            return false;
-        // Collision-safe: pointer identity after Intern, else deep compare.
-        if (layout == o.layout) return true;
-        if (!layout || !o.layout) return false;
-        return *layout == *o.layout;
-    }
-};
+// A7k: pipeline cache key is the sealed NativePipeline::Description (no GX BP packing).
+using PipeKey = NativePipeline::Description;
 struct PipeKeyHash
 {
-    size_t operator()(const PipeKey& k) const
-    {
-        size_t h = (size_t)k.topo | ((size_t)k.cull << 8) | ((size_t)k.depthWrite << 16) |
-                   ((size_t)k.depthTest << 17) | ((size_t)k.depthCompare << 18) |
-                   ((size_t)k.colorWriteMask << 21) | ((size_t)k.hasDestAlpha << 25);
-        h ^= (size_t)k.blendMode + 0x9e3779b9u + (h << 6) + (h >> 2);
-        h ^= k.vsHash + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
-        h ^= k.psHash + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
-        h ^= k.layoutHash + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
-        return h;
-    }
+    size_t operator()(const PipeKey& k) const { return (size_t)NativePipeline::Hash(k); }
 };
 
 static VkFormat HostFormatToVk(NativeVertex::HostFormat f)
@@ -1649,8 +1619,7 @@ static bool LookupEfbCopyLocked(uint32_t destAddr, VkImageView& outView, uint32_
     return true;
 }
 
-static VkPipeline GetOrCreatePipe(const PipeKey& key, const NativeVertex::Layout* layout,
-                                  std::string& error)
+static VkPipeline GetOrCreatePipe(const PipeKey& key, std::string& error)
 {
     const uint64_t tL0 = MonoNs();
     auto it = s_pipes.find(key);
@@ -1662,7 +1631,8 @@ static VkPipeline GetOrCreatePipe(const PipeKey& key, const NativeVertex::Layout
     }
     s_stats.pipelineMisses++;
 
-    // A7g: derive Vulkan vertex input from host-native layout (not GX VCD/VAT).
+    // A7k: vertex input + fixed state from sealed NativePipeline (not GX BP / VCD).
+    const NativeVertex::Layout* layout = key.layout;
     NativeVertex::Layout fallback{};
     if (!layout)
     {
@@ -1710,9 +1680,9 @@ static VkPipeline GetOrCreatePipe(const PipeKey& key, const NativeVertex::Layout
     vi.pVertexAttributeDescriptions = attrs;
 
     VkPipelineInputAssemblyStateCreateInfo ia{ VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
-    ia.topology = key.topo == 1   ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST
-                  : key.topo == 2 ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST
-                                  : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    ia.topology = key.topology == NativeDraw::Topology::LineList    ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST
+                  : key.topology == NativeDraw::Topology::PointList ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST
+                                                                    : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
 
     VkPipelineViewportStateCreateInfo vp{ VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
     vp.viewportCount = 1;
@@ -1720,17 +1690,14 @@ static VkPipeline GetOrCreatePipe(const PipeKey& key, const NativeVertex::Layout
 
     VkPipelineRasterizationStateCreateInfo rs{ VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
     rs.polygonMode = VK_POLYGON_MODE_FILL;
-    // Match D3D11: GX front faces are clockwise in screen space (FrontCounterClockwise=FALSE).
-    // A4g used CCW to "compensate" for clip.y = -clip.y; that made cull-back discard the
-    // intended front faces (sky/background and solid meshes). Keep clip.y negate for NDC Y
-    // position parity; do not invert winding/cull on top of it. See GfxCullHwMode.
+    // Match D3D11: CW fronts. See GfxCullHwMode.
     {
         const uint8_t hw = GfxCullHwMode(static_cast<GfxCull>(key.cull));
         rs.cullMode = hw == 2   ? VK_CULL_MODE_BACK_BIT
                       : hw == 1 ? VK_CULL_MODE_FRONT_BIT
                                 : VK_CULL_MODE_NONE;
     }
-    rs.frontFace = VK_FRONT_FACE_CLOCKWISE;
+    rs.frontFace = key.frontFaceClockwise ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
     rs.lineWidth = 1.0f;
 
     VkPipelineMultisampleStateCreateInfo ms{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
@@ -1739,18 +1706,15 @@ static VkPipeline GetOrCreatePipe(const PipeKey& key, const NativeVertex::Layout
     VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
     ds.depthTestEnable = key.depthTest ? VK_TRUE : VK_FALSE;
     ds.depthWriteEnable = key.depthWrite ? VK_TRUE : VK_FALSE;
-    ds.depthCompareOp = GxDepthCompareToVk(key.depthCompare);
+    ds.depthCompareOp = GxDepthCompareToVk((uint8_t)key.depthCompare);
 
     VkPipelineColorBlendAttachmentState ba{};
     ba.colorWriteMask = key.colorWriteMask & 0xF;
-    const uint32_t bm = key.blendMode;
-    const bool blendEn = (bm & 1) != 0;
     const bool hasAlpha = key.hasDestAlpha != 0;
-    if (blendEn)
+    if (key.blendEnable)
     {
         ba.blendEnable = VK_TRUE;
-        const bool sub = (bm >> 11) & 1;
-        if (sub)
+        if (key.blendSubtract || key.colorBlendOp == NativePipeline::BlendOp::ReverseSubtract)
         {
             ba.srcColorBlendFactor = ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
             ba.colorBlendOp = VK_BLEND_OP_REVERSE_SUBTRACT;
@@ -1759,9 +1723,8 @@ static VkPipeline GetOrCreatePipe(const PipeKey& key, const NativeVertex::Layout
         }
         else
         {
-            const uint32_t dstF = (bm >> 5) & 7, srcF = (bm >> 8) & 7;
-            ba.srcColorBlendFactor = GxBlendSrcToVk(srcF, hasAlpha);
-            ba.dstColorBlendFactor = GxBlendDstToVk(dstF, hasAlpha);
+            ba.srcColorBlendFactor = GxBlendSrcToVk(key.blendSrcFactor, hasAlpha);
+            ba.dstColorBlendFactor = GxBlendDstToVk(key.blendDstFactor, hasAlpha);
             ba.colorBlendOp = VK_BLEND_OP_ADD;
             ba.srcAlphaBlendFactor = GxBlendToAlphaFactor(ba.srcColorBlendFactor);
             ba.dstAlphaBlendFactor = GxBlendToAlphaFactor(ba.dstColorBlendFactor);
@@ -1777,8 +1740,8 @@ static VkPipeline GetOrCreatePipe(const PipeKey& key, const NativeVertex::Layout
     dy.dynamicStateCount = 2;
     dy.pDynamicStates = dyn;
 
-    auto vit = s_vsModuleCache.find(key.vsHash);
-    auto fit = s_fsModuleCache.find(key.psHash);
+    auto vit = s_vsModuleCache.find(key.vsKeyHash);
+    auto fit = s_fsModuleCache.find(key.psKeyHash);
     if (vit == s_vsModuleCache.end() || fit == s_fsModuleCache.end())
     {
         error = "shader modules missing for pipeline";
@@ -1822,9 +1785,9 @@ static VkPipeline GetOrCreatePipe(const PipeKey& key, const NativeVertex::Layout
     if (cache) s_pipelineCacheDirty = true;
     s_pipes[key] = pipe;
     s_stats.pipeCreateNs += MonoNs() - tC0;
-    LOG_INFO("vulkan gx: created pipeline topo={} cull={} blend={:04x} cwm={:x} depth={}/{}", (int)key.topo,
-             (int)key.cull, (unsigned)key.blendMode, (unsigned)key.colorWriteMask, (int)key.depthTest,
-             (int)key.depthWrite);
+    LOG_INFO("vulkan gx: created pipeline topo={} cull={} blendEn={} cwm={:x} depth={}/{}",
+             (int)key.topology, (int)key.cull, (int)key.blendEnable, (unsigned)key.colorWriteMask,
+             (int)key.depthTest, (int)key.depthWrite);
     return pipe;
 }
 
@@ -2895,6 +2858,12 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
         VkGx_NoteUnsupported("native-draw-mismatch");
         return true;
     }
+    // A7k: sealed native pipeline identity required.
+    if (!batch.nativePipeline || batch.nativePipeline->schemaVersion != 1)
+    {
+        VkGx_NoteUnsupported("missing-native-pipeline");
+        return true;
+    }
     if (s_deviceLost)
     {
         error = "vulkan device previously lost";
@@ -3338,20 +3307,14 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
 
     const uint64_t tPipe0 = MonoNs();
     const uint64_t tPk0 = MonoNs();
-    PipeKey pk{};
-    // A7j: pipeline topology from sealed NativeDraw (not GX prim / loose GfxTopo alone).
-    pk.topo = (uint8_t)draw.topology;
-    pk.cull = (uint8_t)batch.cull;
-    pk.blendMode = batch.blendMode;
-    pk.colorWriteMask = batch.colorWriteMask;
-    pk.hasDestAlpha = (batch.pixelFormat == 1) ? 1 : 0;
-    pk.depthTest = batch.depthTest ? 1 : 0;
-    pk.depthWrite = batch.depthWrite ? 1 : 0;
-    pk.depthCompare = batch.depthCompare;
-    pk.vsHash = vsHash;
-    pk.psHash = psHash;
-    pk.layout = batch.nativeVertexLayout;
-    pk.layoutHash = batch.nativeVertexLayout ? NativeVertex::Hash(*batch.nativeVertexLayout) : 0;
+    // A7k: use sealed NativePipeline; align module-cache hashes from this draw.
+    PipeKey pk = *batch.nativePipeline;
+    if (pk.vsKeyHash != vsHash || pk.psKeyHash != psHash)
+    {
+        pk.vsKeyHash = vsHash;
+        pk.psKeyHash = psHash;
+        pk = *NativePipeline::Intern(pk);
+    }
     s_stats.pipeKeyNs += MonoNs() - tPk0;
     VkPipeline pipe = VK_NULL_HANDLE;
     const bool a5oPipe = a5oSh; // same switch: sticky pipe rides with shader-pipe opt
@@ -3374,7 +3337,7 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
     {
         if (a5oPipe) s_stats.pipeStickyMiss++;
         if (a5pLook) s_stats.pipeLastMiss++;
-        pipe = GetOrCreatePipe(pk, batch.nativeVertexLayout, error);
+        pipe = GetOrCreatePipe(pk, error);
         pipeResolved = pipe != VK_NULL_HANDLE;
     }
     if (a5oPipe && pipe)

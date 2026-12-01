@@ -6,6 +6,7 @@
 #include "shadergen.h"
 #include "vertex_loader.h"
 #include "../render/native_draw.h"
+#include "../render/native_pipeline.h"
 #include "../render/native_shader_ir.h"
 #include "../render/native_vertex_layout.h"
 
@@ -98,6 +99,8 @@ struct GfxDrawBatch
     const NativeVertex::Layout* nativeVertexLayout = nullptr;
     // A7j: sealed host-native draw command (topology + index/vertex ranges). Null until seal.
     const NativeDraw::Command* nativeDraw = nullptr;
+    // A7k: sealed host-native graphics pipeline identity. Null until seal.
+    const NativePipeline::Description* nativePipeline = nullptr;
 
     // After NativeRender_SealDrawBatch (A7a): host XF snapshot (never g_gx.xfmem).
     // Flush may temporarily set g_gx.xfmem; Seal retargets before Vulkan records.
