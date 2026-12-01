@@ -215,6 +215,16 @@ bool BuildPacketRetains(const NativeDrawPacket& packet, RetainTable& out, std::s
         }
     }
 
+    // A7s: retain sealed render-target identity (shared across packets).
+    if (packet.renderTarget && packet.renderTarget->sealed)
+    {
+        const uint64_t rtId = MixId(packet.renderTarget->targetId, packet.renderTarget->generation);
+        uint64_t gen = CurrentGeneration(Kind::RenderTarget, rtId);
+        if (gen == 0) gen = NextGeneration(Kind::RenderTarget, rtId);
+        if (!Push(out, Kind::RenderTarget, rtId, gen)) return fail("retain overflow render target");
+        s_stats.sharedReuse++;
+    }
+
     out.sealed = 1;
     if (!ValidateRetains(out, error))
     {

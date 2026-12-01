@@ -81,12 +81,15 @@ int main()
     Expect(NativeRender::CurrentFrameId() == 10, "frame id");
     Expect(NativeRender::FrameIsOpen(), "open");
 
+    NativeClearRequest clearIn{};
+    clearIn.x0 = 0;
+    clearIn.y0 = 0;
+    clearIn.x1 = 10;
+    clearIn.y1 = 10;
+    clearIn.clearColor = true;
     NativeClearRequest clear{};
-    clear.x0 = 0;
-    clear.y0 = 0;
-    clear.x1 = 10;
-    clear.y1 = 10;
-    clear.clearColor = true;
+    Expect(NativeRender_SealClear(clearIn, clear), "seal clear");
+    Expect(clear.target && clear.target->sealed, "clear has target");
     NativeRender::FrameCommand cClear{};
     Expect(NativeRender::RecordClear(clear, cClear), "record clear");
     Expect(cClear.kind == NativeRender::CmdKind::Clear && cClear.ordinal == 0, "clear ord0");
@@ -95,17 +98,21 @@ int main()
     Expect(NativeRender_SealDrawBatch(batch), "seal");
     NativeDrawPacket pkt{};
     Expect(NativeRender_AssembleDrawPacket(batch, pkt), "assemble");
+    Expect(pkt.renderTarget && pkt.renderTarget->sealed, "draw has target");
     NativeRender::FrameCommand cDraw{};
     Expect(NativeRender::RecordDraw(pkt, cDraw), "record draw");
     Expect(cDraw.kind == NativeRender::CmdKind::Draw && cDraw.ordinal == 1, "draw after clear");
     Expect(cDraw.draw == &pkt, "draw ptr live");
 
+    NativeEfbCopyRequest efbIn{};
+    efbIn.sx = 0;
+    efbIn.sy = 0;
+    efbIn.sw = 16;
+    efbIn.sh = 16;
+    efbIn.destKey = 0x55;
     NativeEfbCopyRequest efb{};
-    efb.sx = 0;
-    efb.sy = 0;
-    efb.sw = 16;
-    efb.sh = 16;
-    efb.destKey = 0x55;
+    Expect(NativeRender_SealEfbCopy(efbIn, efb), "seal efb");
+    Expect(efb.sourceTarget && efb.sourceTarget->sealed, "efb has source");
     NativeRender::FrameCommand cEfb{};
     Expect(NativeRender::RecordEfbCopy(efb, cEfb), "record efb");
     Expect(cEfb.ordinal == 2, "efb ord");
@@ -130,6 +137,7 @@ int main()
     // Sealed command values immutable from caller mutation of source request
     clear.x1 = 999;
     Expect(cClear.clear.x1 == 10, "clear sealed copy");
+    Expect(cClear.clear.target == clear.target, "clear target retained");
 
     Expect(NativeRender::EndFrame(), "end");
     Expect(!NativeRender::FrameIsOpen(), "closed");
@@ -144,7 +152,9 @@ int main()
     Expect(!NativeRender::RecordDraw(bad, cBad), "bad draw fails");
     Expect(NativeRender::CurrentFrame().cmdCount() == 0, "no partial cmd");
 
-    // Cancel releases
+    // Cancel releases — reseal clear after prior mutation of local copy fields
+    clearIn.x1 = 10;
+    Expect(NativeRender_SealClear(clearIn, clear), "reseal clear");
     Expect(NativeRender::RecordClear(clear, cClear), "clear2");
     Expect(NativeRender::CancelFrame(), "cancel");
     Expect(!NativeRender::FrameIsOpen(), "cancelled");

@@ -87,7 +87,7 @@ A6e (Vulkan default renderer): `docs/A6E_VULKAN_DEFAULT_RENDERER.md`, `docs/A6E_
 
 A6f (Vulkan launcher settings): `docs/A6F_VULKAN_LAUNCHER_SETTINGS.md` — resolution/letterbox, anisotropy, ImGui overlay, vsync, and related launcher options wired into the Vulkan path.
 
-A7a–A7r (native rendering boundary): `docs/A7A_*`…`docs/A7R_*` — seal XF, geom, textures/samplers, material keys, native shader IR + parameters, resource layout/bindings, packet retains + fence-aware retirement, and an **ordered native frame command stream** (`NativeRender::FrameCommand` → `VkGx_ExecuteFrameCommand`, Sync Record→Execute); complete `NativeDrawPacket`; EFB freshness; native texture upload; clear/EFB/XFB; Sync submit and A5q/A5o/A5p caches unchanged; FIFO/TEV/VI orchestration remain compatibility front-end.
+A7a–A7s (native rendering boundary): `docs/A7A_*`…`docs/A7S_*` — seal XF, geom, textures/samplers, material keys, native shader IR + parameters, resource layout/bindings, packet retains + fence-aware retirement, ordered frame commands, and **explicit render targets** (`NativeRenderTarget::Target` on draws/clears/EFB; Vulkan resolves primary EFB by sealed identity); complete `NativeDrawPacket`; EFB freshness; native texture upload; clear/EFB/XFB; Sync submit and A5q/A5o/A5p caches unchanged; FIFO/TEV/VI orchestration remain compatibility front-end.
 
 ## Known gaps (post-boot)
 

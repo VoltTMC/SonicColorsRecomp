@@ -174,7 +174,19 @@ bool ValidateCommand(const FrameCommand& cmd, std::string* error)
         // draw pointer required only at execute time.
         return true;
     case CmdKind::Clear:
+        if (!cmd.clear.target || !cmd.clear.target->sealed)
+        {
+            if (error) *error = "clear missing sealed target";
+            return false;
+        }
+        return true;
     case CmdKind::EfbCopy:
+        if (!cmd.efb.sourceTarget || !cmd.efb.sourceTarget->sealed)
+        {
+            if (error) *error = "efb copy missing sealed source target";
+            return false;
+        }
+        return true;
     case CmdKind::XfbPresent:
         return true;
     default:
@@ -221,38 +233,79 @@ bool RecordDraw(const NativeDrawPacket& packet, FrameCommand& out, std::string* 
 bool RecordClear(const NativeClearRequest& req, FrameCommand& out, std::string* error)
 {
     out = {};
+    if (!req.target || !req.target->sealed)
+    {
+        s_stats.recordFails++;
+        if (error) *error = "RecordClear: missing sealed render target";
+        return false;
+    }
+    if (!EnsureOpen(error))
+    {
+        s_stats.recordFails++;
+        return false;
+    }
     FrameCommand cmd{};
     cmd.schemaVersion = 1;
     cmd.kind = CmdKind::Clear;
     cmd.clear = req;
     cmd.retains.schemaVersion = 1;
     cmd.retains.sealed = 1;
-    // Clear touches EFB attachments — record a stable frame-local identity.
+    // A7s: retain exact attachments; also keep a frame-op marker for the rect.
+    const uint64_t rtId = NativeLifetime::MixId(req.target->targetId, req.target->generation);
+    uint64_t rtGen = NativeLifetime::CurrentGeneration(NativeLifetime::Kind::RenderTarget, rtId);
+    if (rtGen == 0) rtGen = NativeLifetime::NextGeneration(NativeLifetime::Kind::RenderTarget, rtId);
+    cmd.retains.items[0] = {NativeLifetime::Kind::RenderTarget, {}, rtId, rtGen};
     const uint64_t id = NativeLifetime::MixId((uint64_t)req.x0 << 32 | (uint32_t)req.y0,
                                               (uint64_t)req.x1 << 32 | (uint32_t)req.y1);
     uint64_t gen = NativeLifetime::CurrentGeneration(NativeLifetime::Kind::FrameOp, id);
     if (gen == 0) gen = NativeLifetime::NextGeneration(NativeLifetime::Kind::FrameOp, id);
-    cmd.retains.items[0] = {NativeLifetime::Kind::FrameOp, {}, id, gen};
-    cmd.retains.count = 1;
+    cmd.retains.items[1] = {NativeLifetime::Kind::FrameOp, {}, id, gen};
+    cmd.retains.count = 2;
     cmd.sealed = 1;
+    if (!MergeRetains(s_current.retains, cmd.retains, error))
+    {
+        s_stats.recordFails++;
+        return false;
+    }
     return Append(std::move(cmd), out, error);
 }
 
 bool RecordEfbCopy(const NativeEfbCopyRequest& req, FrameCommand& out, std::string* error)
 {
     out = {};
+    if (!req.sourceTarget || !req.sourceTarget->sealed)
+    {
+        s_stats.recordFails++;
+        if (error) *error = "RecordEfbCopy: missing sealed source target";
+        return false;
+    }
+    if (!EnsureOpen(error))
+    {
+        s_stats.recordFails++;
+        return false;
+    }
     FrameCommand cmd{};
     cmd.schemaVersion = 1;
     cmd.kind = CmdKind::EfbCopy;
     cmd.efb = req;
     cmd.retains.schemaVersion = 1;
     cmd.retains.sealed = 1;
+    const uint64_t rtId =
+        NativeLifetime::MixId(req.sourceTarget->targetId, req.sourceTarget->generation);
+    uint64_t rtGen = NativeLifetime::CurrentGeneration(NativeLifetime::Kind::RenderTarget, rtId);
+    if (rtGen == 0) rtGen = NativeLifetime::NextGeneration(NativeLifetime::Kind::RenderTarget, rtId);
+    cmd.retains.items[0] = {NativeLifetime::Kind::RenderTarget, {}, rtId, rtGen};
     const uint64_t id = NativeLifetime::MixId(req.destKey, req.ramHash);
     uint64_t gen = NativeLifetime::CurrentGeneration(NativeLifetime::Kind::TexImage, id);
     if (gen == 0) gen = NativeLifetime::NextGeneration(NativeLifetime::Kind::TexImage, id);
-    cmd.retains.items[0] = {NativeLifetime::Kind::TexImage, {}, id, gen};
-    cmd.retains.count = 1;
+    cmd.retains.items[1] = {NativeLifetime::Kind::TexImage, {}, id, gen};
+    cmd.retains.count = 2;
     cmd.sealed = 1;
+    if (!MergeRetains(s_current.retains, cmd.retains, error))
+    {
+        s_stats.recordFails++;
+        return false;
+    }
     return Append(std::move(cmd), out, error);
 }
 

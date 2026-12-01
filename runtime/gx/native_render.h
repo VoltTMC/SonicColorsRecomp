@@ -27,6 +27,7 @@
 //
 // Sync submission / fences / queue behaviour are unchanged by A7a–A7e.
 #include "gfx_draw.h"
+#include "render/native_render_target.h"
 #include "render/native_resource_layout.h"
 #include "render/native_resource_lifetime.h"
 #include "render/native_texture.h"
@@ -97,6 +98,13 @@ struct NativeRenderStats
     uint64_t frameEnds = 0;
     uint64_t frameRecordFails = 0;
     uint64_t frameExecFails = 0;
+
+    // A7s: native render targets
+    uint64_t rtSeals = 0;
+    uint64_t rtSealFails = 0;
+    uint64_t rtPacketTargets = 0;
+    uint64_t rtClearTargets = 0;
+    uint64_t rtEfbTargets = 0;
 
     // A7f native shader IR
     uint64_t shaderIrTranslations = 0;
@@ -269,6 +277,9 @@ struct NativeDrawPacket
     // A7q: explicit CPU retain table (identities + generations; no Vk*)
     NativeLifetime::RetainTable resourceRetains{};
 
+    // A7s: exact colour/depth attachments for this draw (immutable after seal)
+    const NativeRenderTarget::Target* renderTarget = nullptr;
+
     // Dynamic draw state (not pipeline identity)
     GfxViewport viewport{};
     GfxScissor scissor{};
@@ -296,6 +307,8 @@ struct NativeClearRequest
     // Stencil clear is unused by current GX PE path; reserved for completeness.
     bool clearStencil = false;
     uint32_t stencil = 0;
+    // A7s: sealed attachments being cleared (required after SealClear).
+    const NativeRenderTarget::Target* target = nullptr;
 };
 
 // Opaque destKey: host cache identity derived at the compatibility boundary
@@ -313,6 +326,8 @@ struct NativeEfbCopyRequest
     uint64_t ramHash = 0;
     uint32_t ramSize = 0;
     bool hasRamFingerprint = false;
+    // A7s: sealed source EFB target (required after SealEfbCopy). Dest remains destKey.
+    const NativeRenderTarget::Target* sourceTarget = nullptr;
 };
 
 // A7m: host-native EFB-copy cache lookup identity. Guest RAM is fingerprinted at the

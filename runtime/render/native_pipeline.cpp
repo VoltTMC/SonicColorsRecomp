@@ -37,8 +37,9 @@ bool Description::operator==(const Description& o) const
         blendSubtract != o.blendSubtract || blendSrcFactor != o.blendSrcFactor ||
         blendDstFactor != o.blendDstFactor || colorBlendOp != o.colorBlendOp ||
         alphaBlendOp != o.alphaBlendOp || colorWriteMask != o.colorWriteMask ||
-        hasDestAlpha != o.hasDestAlpha || sampleCount != o.sampleCount || vsKeyHash != o.vsKeyHash ||
-        psKeyHash != o.psKeyHash || layoutHash != o.layoutHash || shaderHash != o.shaderHash)
+        hasDestAlpha != o.hasDestAlpha || sampleCount != o.sampleCount || colorFormat != o.colorFormat ||
+        depthFormat != o.depthFormat || vsKeyHash != o.vsKeyHash || psKeyHash != o.psKeyHash ||
+        layoutHash != o.layoutHash || shaderHash != o.shaderHash)
         return false;
     if (shader != o.shader)
     {
@@ -128,6 +129,18 @@ bool FromSealedBatch(const GfxDrawBatch& batch, uint64_t vsKeyHash, uint64_t psK
     out.colorWriteMask = batch.colorWriteMask & 0xF;
     out.hasDestAlpha = (batch.pixelFormat == 1) ? 1 : 0;
     out.sampleCount = 1;
+    // A7s: colour/depth formats from published primary EFB (or defaults).
+    if (const NativeRenderTarget::Target* rt = NativeRenderTarget::CurrentPrimary())
+    {
+        out.colorFormat = rt->compat.colorFormat;
+        out.depthFormat = rt->compat.depthFormat;
+        out.sampleCount = rt->compat.sampleCount ? rt->compat.sampleCount : 1;
+    }
+    else
+    {
+        out.colorFormat = NativeRenderTarget::ColorFormat::B8G8R8A8_Unorm;
+        out.depthFormat = NativeRenderTarget::DepthFormat::D32_Sfloat;
+    }
 
     out.vsKeyHash = vsKeyHash;
     out.psKeyHash = psKeyHash;

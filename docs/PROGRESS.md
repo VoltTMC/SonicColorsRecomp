@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-01 — A7s: native render targets and attachments
+
+**Direct `main`.** Extends A7e/A7k/A7l/A7q/A7r: `NativeRenderTarget::Target` seals colour/depth identity; draw/clear/EFB carry sealed targets; pipeline key includes attachment formats; Vulkan `RequireSealedPrimaryTarget` (no active GX/EFB inference). Sync / frame stream unchanged. `scr_a7s_native_render_target_test` + A7a–A7r regression (Linux + Wine/MinGW). Docs `A7S_*`. RTX 3080: `--vk-smoke` OK; ~901 XFB `a7sRtSeal=80354` `a7sPkt/Clr/Efb=65969/900/13485` `a7sRtFail=0` `a7rFrmFail=0/0` `unsup=0` — no FPS claim. A5q outdoor visuals still unsigned-off.
+
 ## 2026-12-01 — A7r: native frame command stream
 
 **Direct `main`.** Extends A7e/A7l/A7q: `NativeRender::FrameCommand` / `Frame`; Record→Execute Sync path for Draw/Clear/EFB/XFB; `VkGx_ExecuteFrameCommand`; XFB ends frame. No async/render-graph. `scr_a7r_native_frame_stream_test` + A7a–A7q regression (Linux + Wine/MinGW). Docs `A7R_*`. RTX 3080: `--vk-smoke` OK; ~901 XFB `a7rFrmCmd=78246` `a7rFrmEnd=901` `a7rFrmFail=0/0` `unsup=0` — no FPS claim. A5q outdoor visuals still unsigned-off.

@@ -1368,6 +1368,38 @@ bool NativeRender_AssembleDrawPacket(const GfxDrawBatch& sealedBatch, NativeDraw
     out.viewport = sealedBatch.viewport;
     out.scissor = sealedBatch.scissor;
 
+    // A7s: seal exact colour/depth attachments (primary EFB today).
+    {
+        std::string rtErr;
+        out.renderTarget = NativeRenderTarget::SealPrimary(&rtErr);
+        if (!out.renderTarget || !out.renderTarget->sealed)
+        {
+            s_stats.rtSealFails++;
+            s_stats.packetFails++;
+            std::memset(&out, 0, sizeof(out));
+            return false;
+        }
+        if (out.pipeline)
+        {
+            NativeRenderTarget::Compatibility pipeCompat{};
+            pipeCompat.schemaVersion = 1;
+            pipeCompat.colorFormat = out.pipeline->colorFormat;
+            pipeCompat.depthFormat = out.pipeline->depthFormat;
+            pipeCompat.sampleCount = out.pipeline->sampleCount ? out.pipeline->sampleCount : 1;
+            pipeCompat.hasColor = 1;
+            pipeCompat.hasDepth = 1;
+            if (!NativeRenderTarget::CompatibleWithPipeline(*out.renderTarget, pipeCompat, &rtErr))
+            {
+                s_stats.rtSealFails++;
+                s_stats.packetFails++;
+                std::memset(&out, 0, sizeof(out));
+                return false;
+            }
+        }
+        s_stats.rtSeals++;
+        s_stats.rtPacketTargets++;
+    }
+
     // A7q: seal explicit retain table for every host resource the packet references.
     {
         std::string retainErr;
@@ -1405,6 +1437,8 @@ bool NativeRender_DrawPacketIsComplete(const NativeDrawPacket& packet)
     // A7q: non-empty draws must carry a sealed retain table covering core refs.
     if (!packet.resourceRetains.sealed) return false;
     if (!NativeLifetime::ValidateRetains(packet.resourceRetains, nullptr)) return false;
+    // A7s: non-empty draws must name their exact target.
+    if (!packet.renderTarget || !packet.renderTarget->sealed) return false;
     return true;
 }
 
@@ -1536,8 +1570,18 @@ bool NativeRender_SealClear(const NativeClearRequest& in, NativeClearRequest& ou
         return false;
     }
     out = in;
+    out.target = NativeRenderTarget::SealPrimary(&err);
+    if (!out.target || !out.target->sealed)
+    {
+        s_stats.clearFails++;
+        s_stats.rtSealFails++;
+        out = {};
+        return false;
+    }
     s_lastClear = out;
     s_stats.clearSeals++;
+    s_stats.rtSeals++;
+    s_stats.rtClearTargets++;
     return true;
 }
 
@@ -1550,8 +1594,18 @@ bool NativeRender_SealEfbCopy(const NativeEfbCopyRequest& in, NativeEfbCopyReque
         return false;
     }
     out = in;
+    out.sourceTarget = NativeRenderTarget::SealPrimary(&err);
+    if (!out.sourceTarget || !out.sourceTarget->sealed)
+    {
+        s_stats.efbFails++;
+        s_stats.rtSealFails++;
+        out = {};
+        return false;
+    }
     s_lastEfb = out;
     s_stats.efbSeals++;
+    s_stats.rtSeals++;
+    s_stats.rtEfbTargets++;
     const uint32_t tw = out.half ? (uint32_t)std::max(1, out.sw / 2) : (uint32_t)out.sw;
     const uint32_t th = out.half ? (uint32_t)std::max(1, out.sh / 2) : (uint32_t)out.sh;
     s_stats.efbBytes += (uint64_t)tw * (uint64_t)th * 4u;

@@ -5,6 +5,7 @@
 // depth, blend, and colour-target compatibility. Viewport/scissor are dynamic
 // (not in this key). No Vk* handles and no GX register types.
 #include "native_draw.h"
+#include "native_render_target.h"
 #include "native_shader_ir.h"
 #include "native_vertex_layout.h"
 
@@ -76,6 +77,9 @@ struct Description
     uint8_t colorWriteMask = 0xF;
     uint8_t hasDestAlpha = 0; // RGBA6 dest-alpha path
     uint8_t sampleCount = 1;
+    // A7s: attachment formats for pipeline compatibility (not image identity / viewport).
+    NativeRenderTarget::ColorFormat colorFormat = NativeRenderTarget::ColorFormat::B8G8R8A8_Unorm;
+    NativeRenderTarget::DepthFormat depthFormat = NativeRenderTarget::DepthFormat::D32_Sfloat;
     uint8_t _pad0 = 0;
     uint64_t vsKeyHash = 0; // accelerator + module-cache key (from VSKey bytes)
     uint64_t psKeyHash = 0;

@@ -19,6 +19,7 @@
 #include "../../render/native_draw.h"
 #include "../../render/native_pipeline.h"
 #include "../../render/native_frame.h"
+#include "../../render/native_render_target.h"
 #include "../../render/native_resource_layout.h"
 #include "../../render/native_shader_ir.h"
 #include "../../render/native_shader_parameters.h"
@@ -250,6 +251,7 @@ std::mutex s_mu;
 bool s_active = false;
 int s_scale = 1;
 uint32_t s_efbW = 640, s_efbH = 528;
+uint64_t s_efbGeneration = 0; // A7s: bumped on primary EFB create/replace
 VkGxStats s_stats{};
 
 VkRenderPass s_efbPass = VK_NULL_HANDLE;
@@ -1510,6 +1512,34 @@ static void EndEfbPass(FrameSlot& fr)
     fr.inEfbPass = false;
 }
 
+// A7s: resolve sealed native target to the live primary EFB (no g_gx / active-EFB inference).
+static bool RequireSealedPrimaryTarget(const NativeRenderTarget::Target* t, const char* what,
+                                       std::string& error)
+{
+    if (!t || !t->sealed || t->schemaVersion != 1)
+    {
+        error = std::string("vulkan: ") + what + " missing sealed render target";
+        return false;
+    }
+    if (!t->isPrimaryEfb || t->targetId != NativeRenderTarget::kPrimaryEfbTargetId)
+    {
+        error = std::string("vulkan: ") + what + " target is not the primary EFB";
+        return false;
+    }
+    if (!NativeRenderTarget::MatchesPrimary(*t))
+    {
+        error = std::string("vulkan: ") + what + " target generation/size mismatch with live EFB";
+        return false;
+    }
+    // Dimensions / formats come from the sealed description — confirm live FB agrees.
+    if (t->width != s_efbW || t->height != s_efbH)
+    {
+        error = std::string("vulkan: ") + what + " target dimensions disagree with Vulkan EFB";
+        return false;
+    }
+    return true;
+}
+
 static bool DrainFrameSlot(FrameSlot& fr, std::string& error, bool accountEfbCopy = false)
 {
     if (!fr.recording) return true;
@@ -2531,6 +2561,12 @@ bool VkGx_Init(const VkGxInitOptions& opt, std::string& error)
         }
     }
 
+    // A7s: publish host-native primary EFB identity (formats/dims/generation).
+    ++s_efbGeneration;
+    NativeRenderTarget::PublishPrimary(s_efbW, s_efbH, s_efbGeneration,
+                                       NativeRenderTarget::ColorFormat::B8G8R8A8_Unorm,
+                                       NativeRenderTarget::DepthFormat::D32_Sfloat);
+
     // Transition EFB to attachment layouts + clear once.
     {
         VkCommandPoolCreateInfo pci{ VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
@@ -2846,6 +2882,8 @@ void VkGx_Shutdown()
         DestroyImg(kv.second.img);
     s_texCache.clear();
     DestroyImg(s_whiteTex);
+    // A7s: drop published primary before destroying attachment images.
+    NativeRenderTarget::ClearPrimary();
     DestroyImg(s_efbColor);
     DestroyImg(s_efbDepth);
     DestroyBuf(s_xfBuf);
@@ -2954,6 +2992,8 @@ bool VkGx_ExecuteFrameCommand(const NativeRender::FrameCommand& cmd, std::string
     case NativeRender::CmdKind::Clear:
     {
         if (!cmd.clear.clearColor && !cmd.clear.clearDepth) return true;
+        if (s_active && !RequireSealedPrimaryTarget(cmd.clear.target, "clear", error))
+            return false;
         return VkGx_ClearEfb(cmd.clear.x0, cmd.clear.y0, cmd.clear.x1, cmd.clear.y1,
                              cmd.clear.color[0], cmd.clear.color[1], cmd.clear.color[2],
                              cmd.clear.color[3], cmd.clear.depth, cmd.clear.clearColor,
@@ -2961,6 +3001,8 @@ bool VkGx_ExecuteFrameCommand(const NativeRender::FrameCommand& cmd, std::string
     }
     case NativeRender::CmdKind::EfbCopy:
     {
+        if (s_active && !RequireSealedPrimaryTarget(cmd.efb.sourceTarget, "efb-copy", error))
+            return false;
         GfxEfbCopyRequest gx{};
         gx.sx = cmd.efb.sx;
         gx.sy = cmd.efb.sy;
@@ -3038,6 +3080,21 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
     {
         VkGx_NoteUnsupported("missing-native-pipeline");
         return true;
+    }
+    // A7s: sealed render-target required — resolve primary EFB from identity, not g_gx.
+    if (!packet.renderTarget || !packet.renderTarget->sealed)
+    {
+        VkGx_NoteUnsupported("missing-native-render-target");
+        return true;
+    }
+    if (!RequireSealedPrimaryTarget(packet.renderTarget, "draw", error))
+        return false;
+    if (packet.pipeline->colorFormat != packet.renderTarget->compat.colorFormat ||
+        packet.pipeline->depthFormat != packet.renderTarget->compat.depthFormat ||
+        packet.pipeline->sampleCount != packet.renderTarget->compat.sampleCount)
+    {
+        error = "vulkan: pipeline attachment formats disagree with sealed target";
+        return false;
     }
     if (s_deviceLost)
     {
