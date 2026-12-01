@@ -1,18 +1,29 @@
-// GX vertex stream -> HostVertex
+// GX vertex stream → HostVertex (D3D11) or packed NativeVertex::Layout (Vulkan A7i).
 //
 // Hot path: per draw, attribute formats are fixed, so all per-format decisions are
-// hoisted out of the vertex loop into small specialised readers.
+// hoisted out of the vertex loop into small specialised readers. A7i shares the
+// same fetch/convert path; only the per-vertex write target differs.
 #include "vertex_loader.h"
 #include "../kernel/memory.h"
+#include "../render/native_vertex_layout.h"
 
 #include <cstring>
 
 static inline uint16_t BE16(const uint8_t* p) { return (uint16_t)((p[0] << 8) | p[1]); }
-static inline uint32_t BE32(const uint8_t* p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
-static inline float BEF(const uint8_t* p) { uint32_t u = BE32(p); float f; memcpy(&f, &u, 4); return f; }
+static inline uint32_t BE32(const uint8_t* p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+static inline float BEF(const uint8_t* p)
+{
+    uint32_t u = BE32(p);
+    float f;
+    memcpy(&f, &u, 4);
+    return f;
+}
 
-static const uint8_t kCompSize[8] = { 1, 1, 2, 2, 4, 0, 0, 0 };
-static const uint8_t kColorSize[8] = { 2, 3, 4, 2, 3, 4, 0, 0 };
+static const uint8_t kCompSize[8] = {1, 1, 2, 2, 4, 0, 0, 0};
+static const uint8_t kColorSize[8] = {2, 3, 4, 2, 3, 4, 0, 0};
 
 uint32_t VertexLoader_Components(const VertexLayout& l)
 {
@@ -31,7 +42,6 @@ uint32_t VertexLoader_Components(const VertexLayout& l)
     return c;
 }
 
-// Readers for N components of one format, fully unrolled (N is a template parameter).
 typedef void (*CompReader)(const uint8_t* p, float* out, float scale);
 
 template <int FMT>
@@ -75,12 +85,53 @@ static inline uint32_t ReadColor(const uint8_t* p, uint32_t fmt)
     uint32_t r, g, b, a;
     switch (fmt)
     {
-    case 0: { uint16_t v = BE16(p); r = (v >> 11) & 31; g = (v >> 5) & 63; b = v & 31; r = (r << 3) | (r >> 2); g = (g << 2) | (g >> 4); b = (b << 3) | (b >> 2); a = 255; break; }
-    case 1: case 2: r = p[0]; g = p[1]; b = p[2]; a = 255; break;
-    case 3: { uint16_t v = BE16(p); r = ((v >> 12) & 15) * 17; g = ((v >> 8) & 15) * 17; b = ((v >> 4) & 15) * 17; a = (v & 15) * 17; break; }
-    case 4: { uint32_t v = ((uint32_t)p[0] << 16) | (p[1] << 8) | p[2]; r = (v >> 18) & 63; g = (v >> 12) & 63; b = (v >> 6) & 63; a = v & 63;
-              r = (r << 2) | (r >> 4); g = (g << 2) | (g >> 4); b = (b << 2) | (b >> 4); a = (a << 2) | (a >> 4); break; }
-    default: { uint32_t v; memcpy(&v, p, 4); return v; }   // RGBA8 bytes are already in R,G,B,A order
+    case 0:
+    {
+        uint16_t v = BE16(p);
+        r = (v >> 11) & 31;
+        g = (v >> 5) & 63;
+        b = v & 31;
+        r = (r << 3) | (r >> 2);
+        g = (g << 2) | (g >> 4);
+        b = (b << 3) | (b >> 2);
+        a = 255;
+        break;
+    }
+    case 1:
+    case 2:
+        r = p[0];
+        g = p[1];
+        b = p[2];
+        a = 255;
+        break;
+    case 3:
+    {
+        uint16_t v = BE16(p);
+        r = ((v >> 12) & 15) * 17;
+        g = ((v >> 8) & 15) * 17;
+        b = ((v >> 4) & 15) * 17;
+        a = (v & 15) * 17;
+        break;
+    }
+    case 4:
+    {
+        uint32_t v = ((uint32_t)p[0] << 16) | (p[1] << 8) | p[2];
+        r = (v >> 18) & 63;
+        g = (v >> 12) & 63;
+        b = (v >> 6) & 63;
+        a = v & 63;
+        r = (r << 2) | (r >> 4);
+        g = (g << 2) | (g >> 4);
+        b = (b << 2) | (b >> 4);
+        a = (a << 2) | (a >> 4);
+        break;
+    }
+    default:
+    {
+        uint32_t v;
+        memcpy(&v, p, 4);
+        return v; // RGBA8 bytes already R,G,B,A
+    }
     }
     return r | (g << 8) | (b << 16) | (a << 24);
 }
@@ -91,8 +142,8 @@ struct Array
     uint32_t stride;
 };
 
-// Fetch attribute data pointer: direct (in stream) or indexed (in array)
-static inline const uint8_t* Fetch(uint8_t type, const uint8_t*& s, const Array& arr, uint32_t directSize, bool* nullIndex)
+static inline const uint8_t* Fetch(uint8_t type, const uint8_t*& s, const Array& arr, uint32_t directSize,
+                                   bool* nullIndex)
 {
     if (type == 1)
     {
@@ -115,14 +166,151 @@ static inline const uint8_t* Fetch(uint8_t type, const uint8_t*& s, const Array&
     return arr.base + idx * arr.stride;
 }
 
-void VertexLoader_Decode(const VertexLayout& l, const uint8_t* src, uint32_t count, HostVertex* out, std::vector<uint8_t>& skip)
+// Sink writes converted attributes. HostVertex path writes every field; packed path
+// writes only offsets present in NativeVertex::Layout.
+struct HostSink
+{
+    HostVertex* out = nullptr;
+    HostVertex* cur = nullptr;
+
+    void Begin(uint32_t v)
+    {
+        cur = &out[v];
+    }
+    void WriteMtx(uint32_t m0, uint32_t m1, uint32_t m2)
+    {
+        cur->mtx[0] = m0;
+        cur->mtx[1] = m1;
+        cur->mtx[2] = m2;
+    }
+    void WritePos(const float* p)
+    {
+        cur->pos[0] = p[0];
+        cur->pos[1] = p[1];
+        cur->pos[2] = p[2];
+    }
+    void WriteNrm(const float* p)
+    {
+        cur->nrm[0] = p[0];
+        cur->nrm[1] = p[1];
+        cur->nrm[2] = p[2];
+    }
+    void WriteBin(const float* p)
+    {
+        cur->bin[0] = p[0];
+        cur->bin[1] = p[1];
+        cur->bin[2] = p[2];
+    }
+    void WriteTan(const float* p)
+    {
+        cur->tan[0] = p[0];
+        cur->tan[1] = p[1];
+        cur->tan[2] = p[2];
+    }
+    void WriteCol(int c, uint32_t rgba)
+    {
+        cur->col[c] = rgba;
+    }
+    void WriteTex(int t, const float* uv)
+    {
+        cur->tex[t][0] = uv[0];
+        cur->tex[t][1] = uv[1];
+    }
+};
+
+struct PackedSink
+{
+    uint8_t* base = nullptr;
+    uint32_t stride = 0;
+    uint8_t* cur = nullptr;
+    uint16_t offPos = 0xFFFF, offNrm = 0xFFFF, offBin = 0xFFFF, offTan = 0xFFFF;
+    uint16_t offCol0 = 0xFFFF, offCol1 = 0xFFFF, offMtx = 0xFFFF;
+    uint16_t offTex[8] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
+
+    explicit PackedSink(const NativeVertex::Layout& native, void* outBytes)
+    {
+        base = static_cast<uint8_t*>(outBytes);
+        stride = native.stride;
+        for (uint32_t i = 0; i < native.attrCount; i++)
+        {
+            const auto& a = native.attrs[i];
+            switch (a.semantic)
+            {
+            case NativeVertex::Semantic::Position: offPos = a.offset; break;
+            case NativeVertex::Semantic::Normal: offNrm = a.offset; break;
+            case NativeVertex::Semantic::Binormal: offBin = a.offset; break;
+            case NativeVertex::Semantic::Tangent: offTan = a.offset; break;
+            case NativeVertex::Semantic::Color0: offCol0 = a.offset; break;
+            case NativeVertex::Semantic::Color1: offCol1 = a.offset; break;
+            case NativeVertex::Semantic::TexCoord0: offTex[0] = a.offset; break;
+            case NativeVertex::Semantic::TexCoord1: offTex[1] = a.offset; break;
+            case NativeVertex::Semantic::TexCoord2: offTex[2] = a.offset; break;
+            case NativeVertex::Semantic::TexCoord3: offTex[3] = a.offset; break;
+            case NativeVertex::Semantic::TexCoord4: offTex[4] = a.offset; break;
+            case NativeVertex::Semantic::TexCoord5: offTex[5] = a.offset; break;
+            case NativeVertex::Semantic::TexCoord6: offTex[6] = a.offset; break;
+            case NativeVertex::Semantic::TexCoord7: offTex[7] = a.offset; break;
+            case NativeVertex::Semantic::MatrixIndices: offMtx = a.offset; break;
+            }
+        }
+    }
+
+    void Begin(uint32_t v)
+    {
+        cur = base + (size_t)v * stride;
+        std::memset(cur, 0, stride);
+    }
+    void WriteMtx(uint32_t m0, uint32_t m1, uint32_t m2)
+    {
+        if (offMtx == 0xFFFF) return;
+        uint32_t* d = reinterpret_cast<uint32_t*>(cur + offMtx);
+        d[0] = m0;
+        d[1] = m1;
+        d[2] = m2;
+    }
+    void WritePos(const float* p)
+    {
+        if (offPos == 0xFFFF) return;
+        std::memcpy(cur + offPos, p, 12);
+    }
+    void WriteNrm(const float* p)
+    {
+        if (offNrm == 0xFFFF) return;
+        std::memcpy(cur + offNrm, p, 12);
+    }
+    void WriteBin(const float* p)
+    {
+        if (offBin == 0xFFFF) return;
+        std::memcpy(cur + offBin, p, 12);
+    }
+    void WriteTan(const float* p)
+    {
+        if (offTan == 0xFFFF) return;
+        std::memcpy(cur + offTan, p, 12);
+    }
+    void WriteCol(int c, uint32_t rgba)
+    {
+        const uint16_t off = c ? offCol1 : offCol0;
+        if (off == 0xFFFF) return;
+        std::memcpy(cur + off, &rgba, 4);
+    }
+    void WriteTex(int t, const float* uv)
+    {
+        if (t < 0 || t >= 8 || offTex[t] == 0xFFFF) return;
+        std::memcpy(cur + offTex[t], uv, 8);
+    }
+};
+
+template <typename Sink>
+static void DecodeInto(const VertexLayout& l, const uint8_t* src, uint32_t count, Sink& sink,
+                       std::vector<uint8_t>& skip)
 {
     uint32_t matA = g_gx.xfregs[XF_MATINDEX_A];
     uint32_t matB = g_gx.xfregs[XF_MATINDEX_B];
     uint8_t defMtx[9] = {
-        (uint8_t)(matA & 63), (uint8_t)((matA >> 6) & 63), (uint8_t)((matA >> 12) & 63), (uint8_t)((matA >> 18) & 63),
-        (uint8_t)((matA >> 24) & 63), (uint8_t)(matB & 63), (uint8_t)((matB >> 6) & 63), (uint8_t)((matB >> 12) & 63),
-        (uint8_t)((matB >> 18) & 63),
+        (uint8_t)(matA & 63),         (uint8_t)((matA >> 6) & 63),  (uint8_t)((matA >> 12) & 63),
+        (uint8_t)((matA >> 18) & 63), (uint8_t)((matA >> 24) & 63), (uint8_t)(matB & 63),
+        (uint8_t)((matB >> 6) & 63),  (uint8_t)((matB >> 12) & 63), (uint8_t)((matB >> 18) & 63),
     };
     Array arr[12];
     for (int i = 0; i < 12; i++)
@@ -151,7 +339,8 @@ void VertexLoader_Decode(const VertexLayout& l, const uint8_t* src, uint32_t cou
         texScale[t] = (l.texFmt[t] < 4) ? 1.0f / (float)(1u << l.texShift[t]) : 1.0f;
         texSize[t] = kCompSize[l.texFmt[t]] * texN[t];
     }
-    const bool anyTexMtx = l.texMtxIdx[0] | l.texMtxIdx[1] | l.texMtxIdx[2] | l.texMtxIdx[3] | l.texMtxIdx[4] | l.texMtxIdx[5] | l.texMtxIdx[6] | l.texMtxIdx[7];
+    const bool anyTexMtx = l.texMtxIdx[0] | l.texMtxIdx[1] | l.texMtxIdx[2] | l.texMtxIdx[3] |
+                           l.texMtxIdx[4] | l.texMtxIdx[5] | l.texMtxIdx[6] | l.texMtxIdx[7];
     const bool posIndexed = l.pos >= 2;
     if (posIndexed) skip.assign(count, 0);
     else skip.clear();
@@ -161,7 +350,7 @@ void VertexLoader_Decode(const VertexLayout& l, const uint8_t* src, uint32_t cou
     const uint8_t* s = src;
     for (uint32_t v = 0; v < count; v++)
     {
-        HostVertex& o = out[v];
+        sink.Begin(v);
         if (l.posMtxIdx || anyTexMtx)
         {
             uint8_t mtx[9];
@@ -169,37 +358,38 @@ void VertexLoader_Decode(const VertexLayout& l, const uint8_t* src, uint32_t cou
             if (l.posMtxIdx) mtx[0] = *s++ & 63;
             for (int i = 0; i < 8; i++)
                 if (l.texMtxIdx[i]) mtx[1 + i] = *s++ & 63;
-            o.mtx[0] = mtx[0] | (mtx[1] << 8) | (mtx[2] << 16) | (mtx[3] << 24);
-            o.mtx[1] = mtx[4] | (mtx[5] << 8) | (mtx[6] << 16) | (mtx[7] << 24);
-            o.mtx[2] = mtx[8];
+            sink.WriteMtx(mtx[0] | (mtx[1] << 8) | (mtx[2] << 16) | (mtx[3] << 24),
+                          mtx[4] | (mtx[5] << 8) | (mtx[6] << 16) | (mtx[7] << 24), mtx[8]);
         }
         else
-        {
-            o.mtx[0] = defMtx0;
-            o.mtx[1] = defMtx1;
-            o.mtx[2] = defMtx[8];
-        }
+            sink.WriteMtx(defMtx0, defMtx1, defMtx[8]);
 
         bool nullIdx = false;
         if (l.pos)
         {
             const uint8_t* p = Fetch(l.pos, s, arr[0], posSize, &nullIdx);
-            posRead(p, o.pos, posScale);
-            if (posN == 2) o.pos[2] = 0.0f;
+            float pos[3];
+            posRead(p, pos, posScale);
+            if (posN == 2) pos[2] = 0.0f;
+            sink.WritePos(pos);
             if (nullIdx && posIndexed) skip[v] = 1;
         }
 
         if (l.nrm)
         {
+            float nrm[3], bin[3], tan[3];
             if (l.nrm == 1)
             {
                 const uint8_t* p = s;
                 s += nrmCompSize * (l.nrmCnt ? 9 : 3);
-                nrmRead(p, o.nrm, nrmScale);
+                nrmRead(p, nrm, nrmScale);
+                sink.WriteNrm(nrm);
                 if (l.nrmCnt)
                 {
-                    nrmRead(p + 3 * nrmCompSize, o.bin, nrmScale);
-                    nrmRead(p + 6 * nrmCompSize, o.tan, nrmScale);
+                    nrmRead(p + 3 * nrmCompSize, bin, nrmScale);
+                    nrmRead(p + 6 * nrmCompSize, tan, nrmScale);
+                    sink.WriteBin(bin);
+                    sink.WriteTan(tan);
                 }
             }
             else
@@ -213,18 +403,24 @@ void VertexLoader_Decode(const VertexLayout& l, const uint8_t* src, uint32_t cou
                 if (l.nrmCnt && l.nrmIndex3)
                 {
                     uint32_t i0 = idx(), i1 = idx(), i2 = idx();
-                    nrmRead(arr[1].base + i0 * arr[1].stride, o.nrm, nrmScale);
-                    nrmRead(arr[1].base + i1 * arr[1].stride + 3 * nrmCompSize, o.bin, nrmScale);
-                    nrmRead(arr[1].base + i2 * arr[1].stride + 6 * nrmCompSize, o.tan, nrmScale);
+                    nrmRead(arr[1].base + i0 * arr[1].stride, nrm, nrmScale);
+                    nrmRead(arr[1].base + i1 * arr[1].stride + 3 * nrmCompSize, bin, nrmScale);
+                    nrmRead(arr[1].base + i2 * arr[1].stride + 6 * nrmCompSize, tan, nrmScale);
+                    sink.WriteNrm(nrm);
+                    sink.WriteBin(bin);
+                    sink.WriteTan(tan);
                 }
                 else
                 {
                     const uint8_t* p = arr[1].base + idx() * arr[1].stride;
-                    nrmRead(p, o.nrm, nrmScale);
+                    nrmRead(p, nrm, nrmScale);
+                    sink.WriteNrm(nrm);
                     if (l.nrmCnt)
                     {
-                        nrmRead(p + 3 * nrmCompSize, o.bin, nrmScale);
-                        nrmRead(p + 6 * nrmCompSize, o.tan, nrmScale);
+                        nrmRead(p + 3 * nrmCompSize, bin, nrmScale);
+                        nrmRead(p + 6 * nrmCompSize, tan, nrmScale);
+                        sink.WriteBin(bin);
+                        sink.WriteTan(tan);
                     }
                 }
             }
@@ -236,10 +432,10 @@ void VertexLoader_Decode(const VertexLayout& l, const uint8_t* src, uint32_t cou
             {
                 bool dummy;
                 const uint8_t* p = Fetch(l.col[c], s, arr[2 + c], kColorSize[l.colFmt[c]], &dummy);
-                o.col[c] = ReadColor(p, l.colFmt[c]);
+                sink.WriteCol(c, ReadColor(p, l.colFmt[c]));
             }
             else
-                o.col[c] = 0xFFFFFFFF;
+                sink.WriteCol(c, 0xFFFFFFFFu);
         }
 
         for (int k = 0; k < numTex; k++)
@@ -247,8 +443,34 @@ void VertexLoader_Decode(const VertexLayout& l, const uint8_t* src, uint32_t cou
             int t = texSlot[k];
             bool dummy;
             const uint8_t* p = Fetch(l.tex[t], s, arr[4 + t], texSize[t], &dummy);
-            texRead[t](p, o.tex[t], texScale[t]);
-            if (texN[t] == 1) o.tex[t][1] = 0.0f;
+            float uv[2];
+            texRead[t](p, uv, texScale[t]);
+            if (texN[t] == 1) uv[1] = 0.0f;
+            sink.WriteTex(t, uv);
         }
     }
+}
+
+void VertexLoader_Decode(const VertexLayout& l, const uint8_t* src, uint32_t count, HostVertex* out,
+                         std::vector<uint8_t>& skip)
+{
+    HostSink sink;
+    sink.out = out;
+    DecodeInto(l, src, count, sink, skip);
+}
+
+bool VertexLoader_DecodePacked(const VertexLayout& l, const uint8_t* src, uint32_t count,
+                               const NativeVertex::Layout& native, void* outBytes,
+                               std::vector<uint8_t>& skip)
+{
+    if (!outBytes || native.stride == 0 || native.attrCount == 0 || native.schemaVersion != 2)
+        return false;
+    if (count)
+    {
+        const uint64_t total = (uint64_t)native.stride * (uint64_t)count;
+        if (total / native.stride != count) return false;
+    }
+    PackedSink sink(native, outBytes);
+    DecodeInto(l, src, count, sink, skip);
+    return true;
 }

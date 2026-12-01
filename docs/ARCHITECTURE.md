@@ -87,7 +87,7 @@ A6e (Vulkan default renderer): `docs/A6E_VULKAN_DEFAULT_RENDERER.md`, `docs/A6E_
 
 A6f (Vulkan launcher settings): `docs/A6F_VULKAN_LAUNCHER_SETTINGS.md` — resolution/letterbox, anisotropy, ImGui overlay, vsync, and related launcher options wired into the Vulkan path.
 
-A7a–A7h (native rendering boundary): `docs/A7A_*`…`docs/A7H_*` — seal XF, geom, textures/samplers, material keys, native shader IR, packed native vertex streams, and clear/EFB/XFB ops into host-owned form before Vulkan; Sync submit and A5q/A5o/A5p caches unchanged; FIFO/TEV/VI orchestration remain compatibility front-end.
+A7a–A7i (native rendering boundary): `docs/A7A_*`…`docs/A7I_*` — seal XF, geom, textures/samplers, material keys, native shader IR, direct packed native vertex streams, and clear/EFB/XFB ops into host-owned form before Vulkan; Sync submit and A5q/A5o/A5p caches unchanged; FIFO/TEV/VI orchestration remain compatibility front-end.
 
 ## Known gaps (post-boot)
 

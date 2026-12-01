@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-01 — A7i: direct native vertex loading
+
+**Direct `main`.** Extends A7h: Vulkan path decodes GX attributes straight into packed `NativeVertex::Layout` bytes in the A7b pending geom slot (`VertexLoader_DecodePacked` + `NativeRender_GeomAppendPacked`); SealGeom adopts without a `HostVertex[]`. Shared GX fetch/convert with D3D `HostVertex` sink. Sync unchanged. `scr_a7i_direct_native_vertex_loader_test` + A7a–A7h regression. Docs `A7I_*`. RTX 3080 smoke; measure avoided HostVertex MiB — no FPS claim. A5q outdoor visuals still unsigned-off.
+
 ## 2026-12-01 — A7h: packed native vertex stream
 
 **Direct `main`.** Extends A7g: `NativeVertex::Layout` is a packed byte schema (`schemaVersion=2`); `PackFromHostVertices` writes only required attributes into the A7b arena; Vulkan binds `layout.stride` and declares GLSL inputs from `attribMask`. D3D11 keeps `HostVertex`. Sync unchanged. `scr_a7h_native_vertex_stream_test` + A7a–A7g regression. Docs `A7H_*`. RTX 3080 smoke; measure in/out MiB — no speedup claimed. A5q outdoor visuals still unsigned-off.

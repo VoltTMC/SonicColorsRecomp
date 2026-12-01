@@ -298,11 +298,14 @@ static_assert(Topo::Invalid != Topo::Line);
 static_assert(Topo::Invalid != Topo::Point);
 // default constructor leaves the vertex uninitialised so resize() does not zero it
 struct BatchVertex : HostVertex { BatchVertex() {} };
-static std::vector<BatchVertex> s_verts;
+static std::vector<BatchVertex> s_verts; // D3D11 HostVertex accumulation
 static std::vector<uint32_t> s_indices;
 static Topo s_topo = Topo::Tri;
 static VertexLayout s_batchLayout;
 static uint32_t s_batchComponents = 0;
+// A7i: Vulkan accumulates packed verts directly in the A7b pending slot (no HostVertex[]).
+static bool s_vkPackedAccum = false;
+static void ClearVertexAccum();
 static bool s_xfDirty = true;
 static uint32_t s_xfDirtyBegin = 0;  // inclusive float index into xfmem
 static uint32_t s_xfDirtyEnd = 0;    // exclusive; 0/0 ⇒ full 0x680 upload
@@ -2087,8 +2090,7 @@ uint64_t Render_MidGpuNsLast() { return s_midGpuNsLast; }
 void Render_ResetHostDrawState()
 {
     Flush();
-    s_verts.clear();
-    s_indices.clear();
+    ClearVertexAccum();
     s_skip.clear();
     s_xfDirty = true;
     s_xfDirtyBegin = 0;
@@ -2770,21 +2772,28 @@ void Render_Flush();
 
 // A4c: shared GX batch → Vulkan (no D3D11 objects cross the boundary).
 static std::vector<uint32_t> s_vkTexMip[8][16];
+static void ClearVertexAccum()
+{
+    s_verts.clear();
+    s_indices.clear();
+    if (s_vkPackedAccum || NativeRender_GeomPendingActive())
+        NativeRender_GeomAbandonPending();
+    s_vkPackedAccum = false;
+}
+
 static bool FlushVulkan()
 {
     if (!VkGx_IsActive()) return false;
     if (s_indices.empty())
     {
-        s_verts.clear();
-        s_indices.clear();
+        ClearVertexAccum();
         return true;
     }
     uint32_t cull = (BP(0x00) >> 14) & 3;
     if (cull == 3 && s_topo == Topo::Tri)
     {
         GfxNative_NoteFlushDetail(0, 0, 0, 0, 0, 0, true);
-        s_verts.clear();
-        s_indices.clear();
+        ClearVertexAccum();
         return true;
     }
 
@@ -2824,12 +2833,23 @@ static bool FlushVulkan()
     batch.cull = GfxCullFromGx(cullKey);
     batch.viewport = { vx * s_scale, vy * s_scale, vw * s_scale, vh * s_scale, 0.0f, 1.0f };
     batch.scissor = { scL, scT, std::max(0, scR - scL), std::max(0, scB - scT) };
-    batch.verts = s_verts.data();
-    batch.vertCount = (uint32_t)s_verts.size();
-    batch.vertStride = (uint32_t)sizeof(HostVertex); // pre-seal; SealGeom packs to layout stride
+    if (s_vkPackedAccum && NativeRender_GeomPendingActive())
+    {
+        // A7i: verts already live in the pending A7b write slot.
+        batch.verts = NativeRender_GeomPendingVerts();
+        batch.vertCount = NativeRender_GeomPendingVertCount();
+        batch.vertStride = NativeRender_GeomPendingLayout() ? NativeRender_GeomPendingLayout()->stride : 0;
+        batch.nativeVertexLayout = NativeRender_GeomPendingLayout();
+    }
+    else
+    {
+        batch.verts = s_verts.data();
+        batch.vertCount = (uint32_t)s_verts.size();
+        batch.vertStride = (uint32_t)sizeof(HostVertex); // A7h pack path
+    }
     batch.indices = s_indices.data();
     batch.indexCount = (uint32_t)s_indices.size();
-    // A7h: SealGeom packs HostVertex → NativeVertex::Layout stream.
+    // A7i: SealGeom adopts pending packed verts; A7h packs HostVertex if needed.
     batch.xfmem = reinterpret_cast<const float*>(g_gx.xfmem);
     // A4n: D3D uploads 0x680 floats; Vulkan previously copied 0x1000 (xfregs live elsewhere).
     // SCR_A4N_XF_FULL=1 restores the A4m 0x1000 payload for A/B byte comparisons.
@@ -2875,9 +2895,10 @@ static bool FlushVulkan()
             const char* e = std::getenv("SCR_A4I_FAR_DEPTH_ALWAYS");
             s_farZ = (e && e[0] && e[0] != '0') ? 1 : 0;
         }
-        if (s_farZ && !s_verts.empty())
+        if (s_farZ && batch.vertCount && batch.verts)
         {
-            const float* p = s_verts[0].pos;
+            // Position is always at offset 0 in HostVertex and packed layouts.
+            const float* p = (const float*)batch.verts;
             const float r2 = p[0] * p[0] + p[1] * p[1] + p[2] * p[2];
             if (r2 > 1.0e6f)
             {
@@ -3270,8 +3291,10 @@ static bool FlushVulkan()
     if (bodyNs > texDecodeNs + submitNs) prepNs = bodyNs - texDecodeNs - submitNs;
     (void)tPrepEnd;
     GfxNative_NoteFlushDetail(bodyNs, texDecodeNs, prepNs, submitNs, texDecodeSkip, texDecodeMaps, true);
+    // SealGeom committed the pending slot; do not Abandon — just reset accum flags.
     s_verts.clear();
     s_indices.clear();
+    s_vkPackedAccum = false;
     return true;
 }
 
@@ -3279,14 +3302,14 @@ static void Flush()
 {
     if (s_indices.empty() || !s_ready)
     {
-        GfxNative_NoteFlushBegin(s_flushFromIndexedXf, true, (uint32_t)s_verts.size(),
-                                 (uint32_t)s_indices.size());
-        s_verts.clear();
-        s_indices.clear();
+        const uint32_t vc = s_vkPackedAccum ? NativeRender_GeomPendingVertCount() : (uint32_t)s_verts.size();
+        GfxNative_NoteFlushBegin(s_flushFromIndexedXf, true, vc, (uint32_t)s_indices.size());
+        ClearVertexAccum();
         return;
     }
-    GfxNative_NoteFlushBegin(s_flushFromIndexedXf, false, (uint32_t)s_verts.size(),
-                             (uint32_t)s_indices.size());
+    const uint32_t vcBegin =
+        s_vkPackedAccum ? NativeRender_GeomPendingVertCount() : (uint32_t)s_verts.size();
+    GfxNative_NoteFlushBegin(s_flushFromIndexedXf, false, vcBegin, (uint32_t)s_indices.size());
     if (FlushVulkan())
         return;
     const bool a5kProf = GfxNative_ProfEnabled();
@@ -3798,6 +3821,7 @@ void Render_Draw(int prim, int vat, uint32_t count, const uint8_t* data, const V
     if (!s_ready) return;
     uint32_t comps = VertexLoader_Components(layout);
     Topo topo = prim == 5 || prim == 6 ? Topo::Line : prim == 7 ? Topo::Point : Topo::Tri;
+    const bool vkPacked = VkGx_IsActive();
     if (!s_indices.empty() && (topo != s_topo || comps != s_batchComponents))
         Flush();
     s_topo = topo;
@@ -3816,10 +3840,57 @@ void Render_Draw(int prim, int vat, uint32_t count, const uint8_t* data, const V
             return;
     }
 
-    uint32_t base = (uint32_t)s_verts.size();
-    s_verts.resize(base + count);
+    uint32_t base = 0;
+    const uint8_t* decodedVerts = nullptr;
+    uint32_t decodedStride = 0;
+    const NativeVertex::Layout* packedLayout = nullptr;
+
     const uint64_t tDec0 = MidProfOn() ? Platform_PerfCounter() : 0;
-    VertexLoader_Decode(layout, data, count, s_verts.data() + base, s_skip);
+    if (vkPacked)
+    {
+        NativeVertex::Layout lay{};
+        if (!NativeVertex::FromHostComponents(comps, lay))
+            return;
+        packedLayout = NativeVertex::Intern(lay);
+        if (s_vkPackedAccum && NativeRender_GeomPendingActive() &&
+            NativeRender_GeomPendingLayout() != packedLayout)
+            Flush();
+
+        base = NativeRender_GeomPendingVertCount();
+        uint8_t* dst = NativeRender_GeomAppendPacked(count, packedLayout->stride, packedLayout);
+        if (!dst)
+        {
+            NativeRender_GeomAbandonPending();
+            s_vkPackedAccum = false;
+            s_verts.clear();
+            s_indices.clear();
+            return;
+        }
+        s_vkPackedAccum = true;
+        if (!VertexLoader_DecodePacked(layout, data, count, *packedLayout, dst, s_skip))
+        {
+            NativeRender_GeomAbandonPending();
+            s_vkPackedAccum = false;
+            s_verts.clear();
+            s_indices.clear();
+            return;
+        }
+        decodedVerts = dst;
+        decodedStride = packedLayout->stride;
+    }
+    else
+    {
+        if (s_vkPackedAccum)
+        {
+            NativeRender_GeomAbandonPending();
+            s_vkPackedAccum = false;
+        }
+        base = (uint32_t)s_verts.size();
+        s_verts.resize(base + count);
+        VertexLoader_Decode(layout, data, count, s_verts.data() + base, s_skip);
+        decodedVerts = reinterpret_cast<const uint8_t*>(s_verts.data() + base);
+        decodedStride = (uint32_t)sizeof(HostVertex);
+    }
     if (MidProfOn() && tDec0)
     {
         const uint64_t freq = Platform_PerfFrequency();
@@ -3827,9 +3898,26 @@ void Render_Draw(int prim, int vat, uint32_t count, const uint8_t* data, const V
             s_midDrawDecodeNs += (Platform_PerfCounter() - tDec0) * 1000000000ull / freq;
         s_midDrawCount++;
     }
-    const uint8_t* mtxBase = count ? (const uint8_t*)&s_verts[base].mtx[0] : nullptr;
+
+    const uint8_t* mtxBase = nullptr;
+    if (count && decodedVerts)
+    {
+        if (vkPacked && packedLayout)
+        {
+            for (uint32_t ai = 0; ai < packedLayout->attrCount; ai++)
+            {
+                if (packedLayout->attrs[ai].semantic == NativeVertex::Semantic::MatrixIndices)
+                {
+                    mtxBase = decodedVerts + packedLayout->attrs[ai].offset;
+                    break;
+                }
+            }
+        }
+        else
+            mtxBase = decodedVerts + offsetof(HostVertex, mtx);
+    }
     if (!s_replayIsolation)
-        A3u_OnDrawClassify(direct, defRow, mtxBase, count, (uint32_t)sizeof(HostVertex));
+        A3u_OnDrawClassify(direct, defRow, mtxBase, count, decodedStride);
     const bool checkSkip = !s_skip.empty();
     // reserve the worst case and write indices through a pointer
     size_t start = s_indices.size();
@@ -3876,9 +3964,11 @@ void Render_Draw(int prim, int vat, uint32_t count, const uint8_t* data, const V
     }
     s_indices.resize(out - s_indices.data());
     // A3a: attribute after decode so PNMTXIDX reflects actual vertex selection.
-    if (A3a_DrawAttrEnabled() && count)
-        A3a_OnDraw(prim, vat, count, s_verts.data() + base, (uint32_t)sizeof(HostVertex), layout);
-    if (s_verts.size() > 60000)
+    if (A3a_DrawAttrEnabled() && count && decodedVerts)
+        A3a_OnDraw(prim, vat, count, decodedVerts, decodedStride, layout);
+    const uint32_t accumVerts =
+        vkPacked ? NativeRender_GeomPendingVertCount() : (uint32_t)s_verts.size();
+    if (accumVerts > 60000)
         Flush();
 }
 
@@ -4432,7 +4522,9 @@ static void DoEFBCopy()
                              "a7eClear={}/{} a7eEfb={}/{} a7eXfb={}/{} a7eFail={}/{}/{} "
                              "a7fIr={} a7fHit/miss={}/{} a7fUnique={} a7fFail={} "
                              "a7gLay={} a7gHit/miss={}/{} a7gUnique={} a7gFail={} a7gMatchFail={} "
-                             "a7hPack={} a7hInMiB={:.2f} a7hOutMiB={:.2f} a7hPackFail={}",
+                             "a7hPack={} a7hInMiB={:.2f} a7hOutMiB={:.2f} a7hPackFail={} "
+                             "a7iDirect={} a7iVerts={} a7iOutMiB={:.2f} a7iAvoidMiB={:.2f} "
+                             "a7iSeal={} a7iFail={} a7iAbandon={}",
                              g_framesPresented, st.draws, st.vertices, st.indices, st.pipelineHits,
                              st.pipelineMisses, st.shaderCacheHits, st.shaderCacheMisses, st.spvCompileOk,
                              st.spvCompileFail, st.texUploads, st.texCacheHits, st.texCacheHashMiss,
@@ -4457,7 +4549,11 @@ static void DoEFBCopy()
                              nr.vertLayoutInternMisses, nr.vertLayoutUnique, nr.vertLayoutFails,
                              nr.vertLayoutMatchFails, nr.vertPacks,
                              nr.vertPackBytesIn / (1024.0 * 1024.0),
-                             nr.vertPackBytesOut / (1024.0 * 1024.0), nr.vertPackFails);
+                             nr.vertPackBytesOut / (1024.0 * 1024.0), nr.vertPackFails,
+                             nr.vertDirectAppends, nr.vertDirectVerts,
+                             nr.vertDirectBytes / (1024.0 * 1024.0),
+                             nr.vertHostVertexBytesAvoided / (1024.0 * 1024.0), nr.vertDirectSeals,
+                             nr.vertDirectFails, nr.vertDirectAbandons);
                 }
             }
             if (clear) ClearEFB(sx, sy, sx + sw, sy + sh);

@@ -84,9 +84,10 @@ struct GfxDrawBatch
     GfxViewport viewport{};
     GfxScissor scissor{};
 
-    // After NativeRender_SealDrawBatch (A7b/A7h):
-    //   Pre-seal (Flush): HostVertex* from loader scratch; vertStride == sizeof(HostVertex).
-    //   Post-seal (Vulkan): packed bytes matching nativeVertexLayout; vertStride == layout->stride.
+    // After NativeRender_SealDrawBatch (A7b/A7h/A7i):
+    //   Vulkan A7i pre-seal: packed bytes already in pending A7b slot; vertStride == layout->stride.
+    //   Legacy/tests pre-seal: HostVertex*; SealGeom packs (A7h).
+    //   Post-seal: packed bytes in sealed geom slot; vertStride == layout->stride.
     const void* verts = nullptr;
     uint32_t vertCount = 0;
     uint32_t vertStride = 0; // bytes per vertex (0 ⇒ treat as sizeof(HostVertex) until seal)

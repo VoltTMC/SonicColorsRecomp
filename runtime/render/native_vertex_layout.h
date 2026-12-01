@@ -1,10 +1,10 @@
 #pragma once
-// A7g/A7h — Host-native vertex layout + packed stream (backend-independent).
+// A7g/A7h/A7i — Host-native vertex layout + packed stream (backend-independent).
 //
 // A7g: GX VCD/VAT → presence + host formats.
-// A7h: Layout describes the *packed* byte stream Vulkan uploads (compact stride),
-//      not a fixed HostVertex structure. PackFromHostVertices is the bridge from
-//      the compatibility loader's HostVertex decode into that stream.
+// A7h: Layout describes the *packed* byte stream Vulkan uploads (compact stride).
+// A7i: Vulkan decodes GX → packed bytes directly (VertexLoader_DecodePacked);
+//      PackFromHostVertices remains the A7h/D3D/oracle bridge.
 #include "native_shader_ir.h"
 
 #include <cstdint>

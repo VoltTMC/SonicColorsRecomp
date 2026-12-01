@@ -24,8 +24,8 @@ Vulkan records draws from a sealed batch and executes clear/EFB/XFB from sealed
 | `xfmem` | Host snapshot arena after seal | Independent of later `g_gx` / guest mutation |
 | `vsKey` / `psKey` | Shared host shader-identity cache (A7d) | Equality via `memcmp`; hash accelerator only |
 | `nativeShader` | Interned `NativeShader::Program` (A7f) | Typed IR; GLSL gen must not read GX keys |
-| `nativeVertexLayout` | Interned `NativeVertex::Layout` (A7g/A7h) | Packed stream schema; VK VI from layout |
-| `verts` (post-seal) | Packed bytes in A7b arena (A7h) | Matches layout stride; not fixed HostVertex |
+| `nativeVertexLayout` | Interned `NativeVertex::Layout` (A7g–A7i) | Packed stream schema; VK VI from layout |
+| `verts` (post-seal) | Packed bytes in A7b arena (A7h/A7i) | A7i writes packed at decode; seal adopts |
 | `vs` / `ps` + blend/depth/cull/vp | Per-draw material slot (A7d) | Independent when identities are shared |
 | Resource handles inside VK | Frame/fence lifetime | Host-owned (`VkGx` caches); retirement after fences (A5q) |
 

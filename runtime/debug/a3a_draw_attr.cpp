@@ -16,6 +16,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -379,10 +380,18 @@ void A3a_OnDraw(int prim, int vat, uint32_t count, const void* hostVerts, uint32
     const uint8_t defRow = (uint8_t)(g_gx.xfregs[XF_MATINDEX_A] & 63);
     const bool direct = layout.posMtxIdx != 0;
 
+    // HostVertex and packed NativeVertex layouts both store position at offset 0.
+    // Matrix indices: HostVertex uses offsetof; packed streams place U32x3 at stride-12.
+    const uint32_t mtxOff = (hostVertStride == (uint32_t)sizeof(HostVertex))
+                                ? (uint32_t)offsetof(HostVertex, mtx)
+                                : (hostVertStride >= 12u ? hostVertStride - 12u : 0u);
+
     for (uint32_t v = 0; v < sampleN; v++)
     {
-        const HostVertex* hv = (const HostVertex*)(base + (size_t)v * hostVertStride);
-        uint8_t row = direct ? (uint8_t)(hv->mtx[0] & 0xFF) : defRow;
+        const uint8_t* vert = base + (size_t)v * hostVertStride;
+        uint8_t row = defRow;
+        if (direct && mtxOff + 4 <= hostVertStride)
+            row = (uint8_t)(*(const uint32_t*)(vert + mtxOff) & 0xFF);
         addRow(row);
         if (usedN >= kA3aMaxMtxPerDraw) break;
     }
@@ -391,10 +400,10 @@ void A3a_OnDraw(int prim, int vat, uint32_t count, const void* hostVerts, uint32
     uint32_t geomN = 0;
     for (uint32_t v = 0; v < sampleN && geomN < 48; v++)
     {
-        const HostVertex* hv = (const HostVertex*)(base + (size_t)v * hostVertStride);
-        geomBuf[geomN++] = hv->pos[0];
-        geomBuf[geomN++] = hv->pos[1];
-        geomBuf[geomN++] = hv->pos[2];
+        const float* pos = (const float*)(base + (size_t)v * hostVertStride);
+        geomBuf[geomN++] = pos[0];
+        geomBuf[geomN++] = pos[1];
+        geomBuf[geomN++] = pos[2];
     }
 
     A3aDrawRec rec{};

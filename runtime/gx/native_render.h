@@ -79,11 +79,20 @@ struct NativeRenderStats
     uint64_t vertLayoutFails = 0;
     uint64_t vertLayoutMatchFails = 0;
 
-    // A7h packed vertex stream
+    // A7h packed vertex stream (HostVertex → pack); A7i direct path uses vertDirect*
     uint64_t vertPacks = 0;
     uint64_t vertPackFails = 0;
     uint64_t vertPackBytesIn = 0;
     uint64_t vertPackBytesOut = 0;
+
+    // A7i: GX → packed decode directly into the pending A7b write slot
+    uint64_t vertDirectAppends = 0;
+    uint64_t vertDirectVerts = 0;
+    uint64_t vertDirectBytes = 0;
+    uint64_t vertDirectSeals = 0;
+    uint64_t vertDirectAbandons = 0;
+    uint64_t vertDirectFails = 0;
+    uint64_t vertHostVertexBytesAvoided = 0; // vertCount * sizeof(HostVertex) on direct seals
 
     // A7e clear / EFB / XFB facades
     uint64_t clearSeals = 0;
@@ -102,6 +111,18 @@ const NativeRenderStats& NativeRender_Stats();
 void NativeRender_ResetStats();
 
 bool NativeRender_SealDrawBatch(GfxDrawBatch& batch);
+
+// A7i — reserve packed vertex bytes in the pending A7b write slot (before Seal).
+// Decode into the returned pointer; SealGeom adopts the reservation (no HostVertex pack).
+// Returns nullptr on overflow / mismatch / alloc failure (pending slot left unchanged on fail
+// after the first successful append of a batch — caller must Abandon on decode failure).
+uint8_t* NativeRender_GeomAppendPacked(uint32_t vertCount, uint32_t stride,
+                                       const NativeVertex::Layout* layout);
+void NativeRender_GeomAbandonPending();
+bool NativeRender_GeomPendingActive();
+uint32_t NativeRender_GeomPendingVertCount();
+const NativeVertex::Layout* NativeRender_GeomPendingLayout();
+const uint8_t* NativeRender_GeomPendingVerts();
 
 bool NativeRender_XfIsSealed(const GfxDrawBatch& batch);
 bool NativeRender_GeomIsSealed(const GfxDrawBatch& batch);

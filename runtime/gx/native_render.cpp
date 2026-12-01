@@ -31,6 +31,17 @@ GeomSlot s_geom[2]{};
 unsigned s_geomWrite = 0;
 constexpr uint64_t kMaxGeomBytes = 64ull * 1024ull * 1024ull;
 
+// A7i: pending packed decode into the next write slot (before SealGeom commits).
+struct GeomPending
+{
+    bool active = false;
+    unsigned slot = 0;
+    uint32_t stride = 0;
+    uint32_t vertCount = 0;
+    const NativeVertex::Layout* layout = nullptr;
+};
+GeomPending s_geomPending{};
+
 // A7c: shared immutable host RGBA keyed by texture identity + content hash.
 struct HostTexPixels
 {
@@ -121,6 +132,92 @@ void ClearGeomPointers(GfxDrawBatch& batch)
     batch.nativeVertexLayout = nullptr;
 }
 
+} // namespace (pause for A7i exports — resumed below)
+
+void NativeRender_GeomAbandonPending()
+{
+    if (!s_geomPending.active) return;
+    s_geom[s_geomPending.slot].vertBytes.clear();
+    s_geomPending = {};
+    s_stats.vertDirectAbandons++;
+}
+
+bool NativeRender_GeomPendingActive() { return s_geomPending.active; }
+
+uint32_t NativeRender_GeomPendingVertCount() { return s_geomPending.vertCount; }
+
+const NativeVertex::Layout* NativeRender_GeomPendingLayout() { return s_geomPending.layout; }
+
+const uint8_t* NativeRender_GeomPendingVerts()
+{
+    if (!s_geomPending.active) return nullptr;
+    return s_geom[s_geomPending.slot].vertBytes.data();
+}
+
+uint8_t* NativeRender_GeomAppendPacked(uint32_t vertCount, uint32_t stride,
+                                       const NativeVertex::Layout* layout)
+{
+    if (!layout || stride == 0 || stride != layout->stride || layout->schemaVersion != 2 ||
+        vertCount == 0)
+    {
+        s_stats.vertDirectFails++;
+        return nullptr;
+    }
+    const uint64_t addBytes = (uint64_t)vertCount * (uint64_t)stride;
+    if (addBytes / stride != vertCount || addBytes > kMaxGeomBytes)
+    {
+        s_stats.vertDirectFails++;
+        return nullptr;
+    }
+
+    if (!s_geomPending.active)
+    {
+        s_geomPending.active = true;
+        s_geomPending.slot = s_geomWrite % 2u;
+        s_geomPending.stride = stride;
+        s_geomPending.vertCount = 0;
+        s_geomPending.layout = layout;
+        s_geom[s_geomPending.slot].vertBytes.clear();
+        s_geom[s_geomPending.slot].indices.clear();
+    }
+    else if (s_geomPending.stride != stride || s_geomPending.layout != layout ||
+             s_geomPending.slot != (s_geomWrite % 2u))
+    {
+        s_stats.vertDirectFails++;
+        return nullptr;
+    }
+
+    const uint64_t newCount = (uint64_t)s_geomPending.vertCount + vertCount;
+    const uint64_t newBytes = newCount * stride;
+    if (newCount > 0xFFFFFFFFu || newBytes / stride != newCount || newBytes > kMaxGeomBytes)
+    {
+        s_stats.vertDirectFails++;
+        return nullptr;
+    }
+
+    GeomSlot& dst = s_geom[s_geomPending.slot];
+    const size_t oldBytes = dst.vertBytes.size();
+    try
+    {
+        dst.vertBytes.resize((size_t)newBytes);
+    }
+    catch (const std::bad_alloc&)
+    {
+        s_stats.vertDirectFails++;
+        dst.vertBytes.resize(oldBytes);
+        return nullptr;
+    }
+
+    uint8_t* out = dst.vertBytes.data() + oldBytes;
+    s_geomPending.vertCount = (uint32_t)newCount;
+    s_stats.vertDirectAppends++;
+    s_stats.vertDirectVerts += vertCount;
+    s_stats.vertDirectBytes += addBytes;
+    return out;
+}
+
+namespace
+{
 bool SealXf(GfxDrawBatch& batch)
 {
     if (!batch.xfmem || batch.xfFloatCount == 0)
@@ -142,6 +239,10 @@ bool SealGeom(GfxDrawBatch& batch)
 {
     if (batch.indexCount == 0)
     {
+        if (s_geomPending.active)
+        {
+            NativeRender_GeomAbandonPending();
+        }
         ClearGeomPointers(batch);
         s_stats.geomEmpty++;
         return true;
@@ -158,7 +259,13 @@ bool SealGeom(GfxDrawBatch& batch)
         return true;
     }
 
-    // A7h: build packed layout, then pack HostVertex scratch → arena bytes.
+    // A7i: verts already decoded into the pending write slot — seal indices only.
+    const bool directPending =
+        s_geomPending.active && batch.vertCount == s_geomPending.vertCount &&
+        batch.vertStride == s_geomPending.stride && batch.nativeVertexLayout == s_geomPending.layout &&
+        batch.verts == s_geom[s_geomPending.slot].vertBytes.data() &&
+        s_geomPending.slot == (s_geomWrite % 2u);
+
     NativeVertex::Layout lay{};
     std::string err;
     uint32_t mask = 0;
@@ -169,6 +276,7 @@ bool SealGeom(GfxDrawBatch& batch)
     if (!NativeVertex::FromHostComponents(mask, lay, &err))
     {
         s_stats.vertLayoutFails++;
+        if (directPending) NativeRender_GeomAbandonPending();
         ClearGeomPointers(batch);
         return false;
     }
@@ -182,21 +290,66 @@ bool SealGeom(GfxDrawBatch& batch)
         s_stats.vertLayoutInternMisses++;
     s_stats.vertLayoutUnique = NativeVertex::Stats().uniqueLayouts;
 
+    if (directPending && interned != s_geomPending.layout)
+    {
+        // Layout identity must match the reservation.
+        s_stats.vertDirectFails++;
+        s_stats.geomSealFails++;
+        NativeRender_GeomAbandonPending();
+        ClearGeomPointers(batch);
+        return false;
+    }
+
     const uint32_t stride = interned->stride;
     const uint64_t vbytes = (uint64_t)batch.vertCount * (uint64_t)stride;
     const uint64_t ibytes = (uint64_t)batch.indexCount * sizeof(uint32_t);
-    const uint64_t srcBytes = (uint64_t)batch.vertCount * sizeof(HostVertex);
     if ((batch.vertCount > 0 && (stride == 0 || vbytes / stride != batch.vertCount)) ||
         ibytes / sizeof(uint32_t) != batch.indexCount || vbytes > kMaxGeomBytes ||
         ibytes > kMaxGeomBytes || vbytes + ibytes > kMaxGeomBytes)
     {
         s_stats.geomSealFails++;
+        if (directPending) NativeRender_GeomAbandonPending();
         ClearGeomPointers(batch);
         return false;
     }
 
     const unsigned slot = s_geomWrite % 2u;
     GeomSlot& dst = s_geom[slot];
+
+    if (directPending)
+    {
+        try
+        {
+            dst.indices.resize(batch.indexCount);
+        }
+        catch (const std::bad_alloc&)
+        {
+            s_stats.geomSealFails++;
+            s_stats.vertDirectFails++;
+            NativeRender_GeomAbandonPending();
+            ClearGeomPointers(batch);
+            return false;
+        }
+        std::memcpy(dst.indices.data(), batch.indices, (size_t)ibytes);
+        batch.nativeVertexLayout = interned;
+        batch.verts = batch.vertCount ? dst.vertBytes.data() : nullptr;
+        batch.vertStride = stride;
+        batch.indices = dst.indices.data();
+        s_geomPending = {};
+        s_geomWrite++;
+        s_stats.geomSeals++;
+        s_stats.vertDirectSeals++;
+        s_stats.vertSealBytes += vbytes;
+        s_stats.indexSealBytes += ibytes;
+        s_stats.vertPackBytesOut += vbytes;
+        s_stats.vertHostVertexBytesAvoided += (uint64_t)batch.vertCount * sizeof(HostVertex);
+        return true;
+    }
+
+    // A7h fallback: pack HostVertex scratch → arena (tests / non-direct callers).
+    if (s_geomPending.active)
+        NativeRender_GeomAbandonPending();
+
     try
     {
         dst.vertBytes.resize((size_t)vbytes);
@@ -213,20 +366,34 @@ bool SealGeom(GfxDrawBatch& batch)
 
     if (batch.vertCount)
     {
-        // Source is HostVertex from Flush scratch (vertStride 0 or sizeof(HostVertex)).
-        const auto* src = static_cast<const HostVertex*>(batch.verts);
-        if (!NativeVertex::PackFromHostVertices(*interned, src, batch.vertCount, dst.vertBytes.data(), &err))
+        const bool srcPacked =
+            batch.vertStride == stride && batch.vertStride != 0 &&
+            batch.vertStride != (uint32_t)sizeof(HostVertex);
+        if (srcPacked)
         {
-            s_stats.vertPackFails++;
-            s_stats.geomSealFails++;
-            ClearGeomPointers(batch);
-            dst.vertBytes.clear();
-            dst.indices.clear();
-            return false;
+            std::memcpy(dst.vertBytes.data(), batch.verts, (size_t)vbytes);
+            s_stats.vertPacks++;
+            s_stats.vertPackBytesIn += vbytes;
+            s_stats.vertPackBytesOut += vbytes;
+            s_stats.vertHostVertexBytesAvoided += (uint64_t)batch.vertCount * sizeof(HostVertex);
         }
-        s_stats.vertPacks++;
-        s_stats.vertPackBytesIn += srcBytes;
-        s_stats.vertPackBytesOut += vbytes;
+        else
+        {
+            const auto* src = static_cast<const HostVertex*>(batch.verts);
+            if (!NativeVertex::PackFromHostVertices(*interned, src, batch.vertCount, dst.vertBytes.data(),
+                                                    &err))
+            {
+                s_stats.vertPackFails++;
+                s_stats.geomSealFails++;
+                ClearGeomPointers(batch);
+                dst.vertBytes.clear();
+                dst.indices.clear();
+                return false;
+            }
+            s_stats.vertPacks++;
+            s_stats.vertPackBytesIn += (uint64_t)batch.vertCount * sizeof(HostVertex);
+            s_stats.vertPackBytesOut += vbytes;
+        }
     }
     std::memcpy(dst.indices.data(), batch.indices, (size_t)ibytes);
     batch.nativeVertexLayout = interned;
