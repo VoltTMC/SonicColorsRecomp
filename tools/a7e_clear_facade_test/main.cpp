@@ -1,5 +1,6 @@
 // A7e: clear facade seal + mutation isolation (no GPU).
 #include "../../runtime/gx/native_render.h"
+#include "../../runtime/render/native_frame.h"
 
 #include <cstdio>
 #include <cstring>
@@ -39,6 +40,34 @@ bool VkGx_ClearEfb(int x0, int y0, int x1, int y1, float r, float g, float b, fl
 }
 bool VkGx_PresentXfb(int, int, int, int, std::string&) { return true; }
 bool VkGx_CopyEfbToTexture(const GfxEfbCopyRequest&, std::string&) { return true; }
+
+bool VkGx_ExecuteFrameCommand(const NativeRender::FrameCommand& cmd, std::string& error)
+{
+    if (cmd.kind == NativeRender::CmdKind::Draw && cmd.draw)
+        return VkGx_DrawPacket(*cmd.draw, error);
+    if (cmd.kind == NativeRender::CmdKind::Clear)
+    {
+        if (!cmd.clear.clearColor && !cmd.clear.clearDepth) return true;
+        return VkGx_ClearEfb(cmd.clear.x0, cmd.clear.y0, cmd.clear.x1, cmd.clear.y1,
+                             cmd.clear.color[0], cmd.clear.color[1], cmd.clear.color[2],
+                             cmd.clear.color[3], cmd.clear.depth, cmd.clear.clearColor,
+                             cmd.clear.clearDepth, error);
+    }
+    if (cmd.kind == NativeRender::CmdKind::EfbCopy)
+    {
+        GfxEfbCopyRequest gx{};
+        gx.sx = cmd.efb.sx; gx.sy = cmd.efb.sy; gx.sw = cmd.efb.sw; gx.sh = cmd.efb.sh;
+        gx.destAddr = cmd.efb.destKey; gx.fmt = cmd.efb.fmt; gx.intensity = cmd.efb.intensity;
+        gx.depthSrc = cmd.efb.depthSrc; gx.half = cmd.efb.half; gx.gxFrame = cmd.efb.gxFrame;
+        gx.ramHash = cmd.efb.ramHash; gx.ramSize = cmd.efb.ramSize;
+        gx.hasRamFingerprint = cmd.efb.hasRamFingerprint;
+        return VkGx_CopyEfbToTexture(gx, error);
+    }
+    if (cmd.kind == NativeRender::CmdKind::XfbPresent)
+        return VkGx_PresentXfb(cmd.xfb.sx, cmd.xfb.sy, cmd.xfb.sw, cmd.xfb.sh, error);
+    return true;
+}
+bool VkGx_ExecuteFrame(const NativeRender::Frame&, std::string&) { return true; }
 
 int main()
 {

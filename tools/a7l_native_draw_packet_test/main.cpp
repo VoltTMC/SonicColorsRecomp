@@ -1,6 +1,7 @@
 // A7l: sealed NativeDrawPacket completeness, immutability, atomic assemble (no GPU).
 #include "../../runtime/gx/gfx_draw.h"
 #include "../../runtime/gx/native_render.h"
+#include "../../runtime/render/native_frame.h"
 #include "../../runtime/gx/vertex_loader.h"
 #include "../../runtime/render/native_draw.h"
 #include "../../runtime/render/native_pipeline.h"
@@ -32,6 +33,14 @@ bool VkGx_DrawPacket(const NativeDrawPacket& p, std::string&)
     Expect(!std::is_same_v<NativeDrawPacket, GfxDrawBatch>, "packet != batch type");
     return true;
 }
+bool VkGx_ExecuteFrameCommand(const NativeRender::FrameCommand& cmd, std::string& error)
+{
+    if (cmd.kind == NativeRender::CmdKind::Draw && cmd.draw)
+        return VkGx_DrawPacket(*cmd.draw, error);
+    return true;
+}
+bool VkGx_ExecuteFrame(const NativeRender::Frame&, std::string&) { return true; }
+
 bool VkGx_Draw(const GfxDrawBatch&, std::string&) { return true; }
 bool VkGx_ClearEfb(int, int, int, int, float, float, float, float, float, bool, bool, std::string&)
 {

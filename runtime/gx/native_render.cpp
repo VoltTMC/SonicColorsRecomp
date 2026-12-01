@@ -1,5 +1,6 @@
 #include "native_render.h"
 #include "../render/native_draw.h"
+#include "../render/native_frame.h"
 #include "../render/native_pipeline.h"
 #include "../render/native_resource_layout.h"
 #include "../render/native_shader_ir.h"
@@ -1428,9 +1429,19 @@ bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
     s_stats.packetSealNs += MonoNsPacket() - t0;
     s_stats.drawsSubmitted++;
     s_stats.packetSubmits++;
-    if (!VkGx_DrawPacket(packet, error))
+    // A7r: record into ordered frame stream, then execute immediately (Sync).
+    NativeRender::FrameCommand cmd{};
+    if (!NativeRender::RecordDraw(packet, cmd, &error))
     {
         s_stats.drawFails++;
+        s_stats.frameRecordFails++;
+        return false;
+    }
+    s_stats.frameCmds++;
+    if (!VkGx_ExecuteFrameCommand(cmd, error))
+    {
+        s_stats.drawFails++;
+        s_stats.frameExecFails++;
         return false;
     }
     return true;
@@ -1573,21 +1584,23 @@ bool NativeRender_Clear(const NativeClearRequest& req, std::string& error)
         if (error.empty()) error = "NativeRender: clear seal failed";
         return false;
     }
+    NativeRender::FrameCommand cmd{};
+    if (!NativeRender::RecordClear(sealed, cmd, &error))
+    {
+        s_stats.clearFails++;
+        s_stats.frameRecordFails++;
+        return false;
+    }
+    s_stats.frameCmds++;
     if (!VkGx_IsActive())
     {
         s_stats.clearExecs++;
         return true;
     }
-    if (!sealed.clearColor && !sealed.clearDepth)
-    {
-        s_stats.clearExecs++;
-        return true;
-    }
-    if (!VkGx_ClearEfb(sealed.x0, sealed.y0, sealed.x1, sealed.y1, sealed.color[0], sealed.color[1],
-                       sealed.color[2], sealed.color[3], sealed.depth, sealed.clearColor,
-                       sealed.clearDepth, error))
+    if (!VkGx_ExecuteFrameCommand(cmd, error))
     {
         s_stats.clearFails++;
+        s_stats.frameExecFails++;
         return false;
     }
     s_stats.clearExecs++;
@@ -1602,28 +1615,23 @@ bool NativeRender_CopyEfb(const NativeEfbCopyRequest& req, std::string& error)
         if (error.empty()) error = "NativeRender: efb seal failed";
         return false;
     }
+    NativeRender::FrameCommand cmd{};
+    if (!NativeRender::RecordEfbCopy(sealed, cmd, &error))
+    {
+        s_stats.efbFails++;
+        s_stats.frameRecordFails++;
+        return false;
+    }
+    s_stats.frameCmds++;
     if (!VkGx_IsActive())
     {
         s_stats.efbExecs++;
         return true;
     }
-    GfxEfbCopyRequest gx{};
-    gx.sx = sealed.sx;
-    gx.sy = sealed.sy;
-    gx.sw = sealed.sw;
-    gx.sh = sealed.sh;
-    gx.destAddr = sealed.destKey;
-    gx.fmt = sealed.fmt;
-    gx.intensity = sealed.intensity;
-    gx.depthSrc = sealed.depthSrc;
-    gx.half = sealed.half;
-    gx.gxFrame = sealed.gxFrame;
-    gx.ramHash = sealed.ramHash;
-    gx.ramSize = sealed.ramSize;
-    gx.hasRamFingerprint = sealed.hasRamFingerprint;
-    if (!VkGx_CopyEfbToTexture(gx, error))
+    if (!VkGx_ExecuteFrameCommand(cmd, error))
     {
         s_stats.efbFails++;
+        s_stats.frameExecFails++;
         return false;
     }
     s_stats.efbExecs++;
@@ -1638,16 +1646,30 @@ bool NativeRender_PresentXfb(const NativeXfbPresentRequest& req, std::string& er
         if (error.empty()) error = "NativeRender: xfb seal failed";
         return false;
     }
+    NativeRender::FrameCommand cmd{};
+    if (!NativeRender::RecordXfbPresent(sealed, cmd, &error))
+    {
+        s_stats.xfbFails++;
+        s_stats.frameRecordFails++;
+        return false;
+    }
+    s_stats.frameCmds++;
     if (!VkGx_IsActive())
     {
         s_stats.xfbExecs++;
+        NativeRender::EndFrame(nullptr);
+        s_stats.frameEnds++;
         return true;
     }
-    if (!VkGx_PresentXfb(sealed.sx, sealed.sy, sealed.sw, sealed.sh, error))
+    if (!VkGx_ExecuteFrameCommand(cmd, error))
     {
         s_stats.xfbFails++;
+        s_stats.frameExecFails++;
         return false;
     }
     s_stats.xfbExecs++;
+    // XFB present closes the native frame boundary (ordering checkpoint).
+    NativeRender::EndFrame(nullptr);
+    s_stats.frameEnds++;
     return true;
 }

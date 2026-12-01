@@ -27,6 +27,7 @@ enum class Kind : uint8_t
     ShaderParams = 10,
     ResourceLayout = 11,
     ResourceBindings = 12,
+    FrameOp = 13, // A7r: clear / XFB / frame-scoped op identity
 };
 
 // Stable host identity + generation. Generation mismatch ⇒ stale (no silent reuse).

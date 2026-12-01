@@ -1,6 +1,7 @@
 // A7a: host XF seal ownership + SubmitDraw contract (no GPU required).
 #include "../../runtime/gx/gfx_draw.h"
 #include "../../runtime/gx/native_render.h"
+#include "../../runtime/render/native_frame.h"
 
 #include <cstdio>
 #include <cstring>
@@ -20,6 +21,13 @@ static void Expect(bool ok, const char* msg)
 // Stubs — native_render.cpp links VkGx_*; unit test never needs a device.
 bool VkGx_IsActive() { return false; }
 bool VkGx_DrawPacket(const NativeDrawPacket&, std::string&) { return true; }
+bool VkGx_ExecuteFrameCommand(const NativeRender::FrameCommand& cmd, std::string& error)
+{
+    if (cmd.kind == NativeRender::CmdKind::Draw && cmd.draw)
+        return VkGx_DrawPacket(*cmd.draw, error);
+    return true;
+}
+bool VkGx_ExecuteFrame(const NativeRender::Frame&, std::string&) { return true; }
 bool VkGx_Draw(const GfxDrawBatch&, std::string&) { return true; }
 bool VkGx_ClearEfb(int, int, int, int, float, float, float, float, float, bool, bool, std::string&)
 {

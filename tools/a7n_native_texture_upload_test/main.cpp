@@ -1,6 +1,7 @@
 // A7n: native texture upload identity, GX decode oracle, decode-into-host-cache.
 #include "../../runtime/gx/gfx_draw.h"
 #include "../../runtime/gx/native_render.h"
+#include "../../runtime/render/native_frame.h"
 #include "../../runtime/gx/texture_decode.h"
 #include "../../runtime/render/native_texture.h"
 
@@ -21,6 +22,13 @@ static void Expect(bool ok, const char* msg)
 
 bool VkGx_IsActive() { return false; }
 bool VkGx_DrawPacket(const NativeDrawPacket&, std::string&) { return true; }
+bool VkGx_ExecuteFrameCommand(const NativeRender::FrameCommand& cmd, std::string& error)
+{
+    if (cmd.kind == NativeRender::CmdKind::Draw && cmd.draw)
+        return VkGx_DrawPacket(*cmd.draw, error);
+    return true;
+}
+bool VkGx_ExecuteFrame(const NativeRender::Frame&, std::string&) { return true; }
 bool VkGx_Draw(const GfxDrawBatch&, std::string&) { return true; }
 bool VkGx_ClearEfb(int, int, int, int, float, float, float, float, float, bool, bool, std::string&)
 {

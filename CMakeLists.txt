@@ -386,6 +386,7 @@ if(WIN32 OR LINUX)
                    tools/a7a_native_render_test/main.cpp runtime/gx/native_render.cpp
                           runtime/render/native_resource_layout.cpp
                           runtime/render/native_resource_lifetime.cpp
+                          runtime/render/native_frame.cpp
                           runtime/render/native_shader_parameters.cpp
                           runtime/gx/texture_decode.cpp
                           runtime/render/native_texture.cpp
@@ -413,6 +414,7 @@ if(WIN32 OR LINUX)
                    tools/a7b_geom_ownership_test/main.cpp runtime/gx/native_render.cpp
                           runtime/render/native_resource_layout.cpp
                           runtime/render/native_resource_lifetime.cpp
+                          runtime/render/native_frame.cpp
                           runtime/render/native_shader_parameters.cpp
                           runtime/gx/texture_decode.cpp
                           runtime/render/native_texture.cpp
@@ -440,6 +442,7 @@ if(WIN32 OR LINUX)
                    tools/a7c_texture_ownership_test/main.cpp runtime/gx/native_render.cpp
                           runtime/render/native_resource_layout.cpp
                           runtime/render/native_resource_lifetime.cpp
+                          runtime/render/native_frame.cpp
                           runtime/render/native_shader_parameters.cpp
                           runtime/gx/texture_decode.cpp
                           runtime/render/native_texture.cpp
@@ -467,6 +470,7 @@ if(WIN32 OR LINUX)
                    tools/a7d_material_ownership_test/main.cpp runtime/gx/native_render.cpp
                           runtime/render/native_resource_layout.cpp
                           runtime/render/native_resource_lifetime.cpp
+                          runtime/render/native_frame.cpp
                           runtime/render/native_shader_parameters.cpp
                           runtime/gx/texture_decode.cpp
                           runtime/render/native_texture.cpp
@@ -495,6 +499,7 @@ if(WIN32 OR LINUX)
                    runtime/gx/native_render.cpp
                           runtime/render/native_resource_layout.cpp
                           runtime/render/native_resource_lifetime.cpp
+                          runtime/render/native_frame.cpp
                           runtime/render/native_shader_parameters.cpp
                           runtime/gx/texture_decode.cpp
                           runtime/render/native_texture.cpp
@@ -526,6 +531,7 @@ if(WIN32 OR LINUX)
                    runtime/gx/native_render.cpp
                           runtime/render/native_resource_layout.cpp
                           runtime/render/native_resource_lifetime.cpp
+                          runtime/render/native_frame.cpp
                           runtime/render/native_shader_parameters.cpp
                           runtime/gx/texture_decode.cpp
                           runtime/render/native_texture.cpp
@@ -557,6 +563,7 @@ if(WIN32 OR LINUX)
                    runtime/gx/native_render.cpp
                           runtime/render/native_resource_layout.cpp
                           runtime/render/native_resource_lifetime.cpp
+                          runtime/render/native_frame.cpp
                           runtime/render/native_shader_parameters.cpp
                           runtime/gx/texture_decode.cpp
                           runtime/render/native_texture.cpp
@@ -587,6 +594,7 @@ if(WIN32 OR LINUX)
                    runtime/gx/native_render.cpp
                           runtime/render/native_resource_layout.cpp
                           runtime/render/native_resource_lifetime.cpp
+                          runtime/render/native_frame.cpp
                           runtime/render/native_shader_parameters.cpp
                           runtime/gx/texture_decode.cpp
                           runtime/render/native_texture.cpp
@@ -618,6 +626,7 @@ if(WIN32 OR LINUX)
                    runtime/gx/native_render.cpp
                           runtime/render/native_resource_layout.cpp
                           runtime/render/native_resource_lifetime.cpp
+                          runtime/render/native_frame.cpp
                           runtime/render/native_shader_parameters.cpp
                           runtime/gx/texture_decode.cpp
                           runtime/render/native_texture.cpp
@@ -648,6 +657,7 @@ if(WIN32 OR LINUX)
                    runtime/gx/native_render.cpp
                           runtime/render/native_resource_layout.cpp
                           runtime/render/native_resource_lifetime.cpp
+                          runtime/render/native_frame.cpp
                           runtime/render/native_shader_parameters.cpp
                           runtime/gx/texture_decode.cpp
                           runtime/render/native_texture.cpp
@@ -678,6 +688,7 @@ if(WIN32 OR LINUX)
                    runtime/gx/native_render.cpp
                           runtime/render/native_resource_layout.cpp
                           runtime/render/native_resource_lifetime.cpp
+                          runtime/render/native_frame.cpp
                           runtime/render/native_shader_parameters.cpp
                           runtime/gx/texture_decode.cpp
                           runtime/render/native_texture.cpp
@@ -708,6 +719,7 @@ if(WIN32 OR LINUX)
                    runtime/gx/native_render.cpp
                           runtime/render/native_resource_layout.cpp
                           runtime/render/native_resource_lifetime.cpp
+                          runtime/render/native_frame.cpp
                           runtime/render/native_shader_parameters.cpp
                           runtime/gx/texture_decode.cpp
                           runtime/render/native_texture.cpp
@@ -738,6 +750,7 @@ if(WIN32 OR LINUX)
                    runtime/gx/native_render.cpp
                           runtime/render/native_resource_layout.cpp
                           runtime/render/native_resource_lifetime.cpp
+                          runtime/render/native_frame.cpp
                           runtime/render/native_shader_parameters.cpp
                    runtime/gx/texture_decode.cpp
                    runtime/render/native_texture.cpp
@@ -768,6 +781,7 @@ if(WIN32 OR LINUX)
                    runtime/gx/native_render.cpp
                           runtime/render/native_resource_layout.cpp
                           runtime/render/native_resource_lifetime.cpp
+                          runtime/render/native_frame.cpp
                    runtime/render/native_shader_parameters.cpp
                    runtime/gx/texture_decode.cpp
                    runtime/render/native_texture.cpp
@@ -798,6 +812,7 @@ if(WIN32 OR LINUX)
                    runtime/gx/native_render.cpp
                    runtime/render/native_resource_layout.cpp
                runtime/render/native_resource_lifetime.cpp
+               runtime/render/native_frame.cpp
                    runtime/render/native_shader_parameters.cpp
                    runtime/gx/texture_decode.cpp
                    runtime/render/native_texture.cpp
@@ -828,6 +843,7 @@ if(WIN32 OR LINUX)
                    runtime/gx/native_render.cpp
                    runtime/render/native_resource_layout.cpp
                    runtime/render/native_resource_lifetime.cpp
+               runtime/render/native_frame.cpp
                    runtime/render/native_shader_parameters.cpp
                    runtime/gx/texture_decode.cpp
                    runtime/render/native_texture.cpp
@@ -852,6 +868,37 @@ if(WIN32 OR LINUX)
                                                                          RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
                                                                          RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
 
+    # A7r: ordered native frame command stream (no GPU).
+    add_executable(scr_a7r_native_frame_stream_test EXCLUDE_FROM_ALL
+                   tools/a7r_native_frame_stream_test/main.cpp
+                   runtime/gx/native_render.cpp
+                   runtime/render/native_resource_layout.cpp
+                   runtime/render/native_resource_lifetime.cpp
+                   runtime/render/native_frame.cpp
+                   runtime/render/native_shader_parameters.cpp
+                   runtime/gx/texture_decode.cpp
+                   runtime/render/native_texture.cpp
+                   runtime/render/native_shader_ir.cpp
+                   runtime/render/native_vertex_layout.cpp
+                   runtime/render/native_draw.cpp
+                   runtime/render/native_pipeline.cpp
+                   runtime/gx/shadergen_glsl.cpp)
+    target_include_directories(scr_a7r_native_frame_stream_test PRIVATE runtime)
+    if(LINUX)
+        target_compile_options(scr_a7r_native_frame_stream_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(scr_a7r_native_frame_stream_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    if(MINGW)
+        target_compile_options(scr_a7r_native_frame_stream_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(scr_a7r_native_frame_stream_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    if(MSVC_FRONTEND)
+        target_compile_options(scr_a7r_native_frame_stream_test PRIVATE /EHsc /utf-8)
+    endif()
+    set_target_properties(scr_a7r_native_frame_stream_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                                         RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                                         RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+
     # A7e: clear / EFB / XFB NativeRender facades (VkGx stubbed; no GPU).
     foreach(a7e_t scr_a7e_clear_facade_test scr_a7e_efb_facade_test scr_a7e_xfb_facade_test)
         if(a7e_t STREQUAL "scr_a7e_clear_facade_test")
@@ -864,6 +911,7 @@ if(WIN32 OR LINUX)
         add_executable(${a7e_t} EXCLUDE_FROM_ALL ${a7e_src} runtime/gx/native_render.cpp
                runtime/render/native_resource_layout.cpp
                runtime/render/native_resource_lifetime.cpp
+               runtime/render/native_frame.cpp
                runtime/render/native_shader_parameters.cpp
                        runtime/gx/texture_decode.cpp
                        runtime/render/native_texture.cpp

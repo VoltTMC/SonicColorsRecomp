@@ -92,6 +92,12 @@ struct NativeRenderStats
     uint64_t resRetains = 0;
     uint64_t resRetainFails = 0;
 
+    // A7r: ordered frame command stream
+    uint64_t frameCmds = 0;
+    uint64_t frameEnds = 0;
+    uint64_t frameRecordFails = 0;
+    uint64_t frameExecFails = 0;
+
     // A7f native shader IR
     uint64_t shaderIrTranslations = 0;
     uint64_t shaderIrInternHits = 0;

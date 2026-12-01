@@ -24,6 +24,7 @@ Recompiled DOL / GX SDK (CPU fiber)
   → Params: NativeShader::Parameters → Gpu*Ubo         [A7o; no VSConstants in VK]
   → Res: NativeResource::Layout + Bindings             [A7p; sealed CIS/UBO reqs]
   → Life: NativeLifetime::RetainTable + A5q retire       [A7q; CPU retains / GPU fences]
+  → Frame: NativeRender::FrameCommand stream           [A7r; ordered Record→Execute]
   → NativeRender_Clear / CopyEfb / PresentXfb          [native_render.*]  ← A7e
   → VkGx_ClearEfb / CopyEfbToTexture / PresentXfb      [vk/vk_gx.cpp]
 ```
@@ -40,6 +41,7 @@ D3D11 still uses `Flush()` → direct D3D binds (not the A7a seal path). Vulkan 
 | `batch.shaderParams` | **A7o:** `NativeShader::Parameters` (Vulkan UBO source) | Host-owned |
 | `packet.resourceLayout` / `resourceBindings` | **A7p:** shader resource requirements + sealed image/sampler identities | Host-owned |
 | `packet.resourceRetains` | **A7q:** explicit retain identities + generations for sealed refs | Host-owned |
+| `NativeRender::Frame` / `FrameCommand` | **A7r:** ordered Draw/Clear/EFB/XFB stream (Sync execute) | Host-owned |
 | `batch.nativeShader` | **A7f:** typed `NativeShader::Program` for Vulkan GLSL | Host-owned |
 | `batch.nativeVertexLayout` | **A7g:** typed `NativeVertex::Layout` for Vulkan VI | Host-owned |
 | `batch.nativeDraw` | **A7j:** sealed list topology + index range | Host-owned |

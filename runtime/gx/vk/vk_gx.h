@@ -21,6 +21,11 @@ void VkGx_ResetSamplers();
 // A7l: record one sealed NativeDrawPacket (no per-draw submit). Authoritative draw API.
 struct NativeDrawPacket;
 bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error);
+
+// A7r: execute one sealed NativeRender::FrameCommand (Sync; no GX state).
+namespace NativeRender { struct FrameCommand; struct Frame; }
+bool VkGx_ExecuteFrameCommand(const NativeRender::FrameCommand& cmd, std::string& error);
+bool VkGx_ExecuteFrame(const NativeRender::Frame& frame, std::string& error);
 // Compatibility: assemble packet from an already-sealed GfxDrawBatch, then DrawPacket.
 bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error);
 

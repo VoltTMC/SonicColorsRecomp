@@ -18,6 +18,7 @@
 #include "../shadergen_glsl.h"
 #include "../../render/native_draw.h"
 #include "../../render/native_pipeline.h"
+#include "../../render/native_frame.h"
 #include "../../render/native_resource_layout.h"
 #include "../../render/native_shader_ir.h"
 #include "../../render/native_shader_parameters.h"
@@ -2928,6 +2929,81 @@ bool VkGx_ShaderLookupOptEnabled() { return ShaderLookupOptEnabled(); }
 bool VkGx_PipelineCacheOptEnabled() { return PipelineCacheOptEnabled(); }
 
 enum class FlushReason : uint8_t { Geom = 0, Xf = 1, Desc = 2 };
+
+bool VkGx_ExecuteFrameCommand(const NativeRender::FrameCommand& cmd, std::string& error)
+{
+    if (cmd.schemaVersion != 1 || !cmd.sealed)
+    {
+        error = "VkGx_ExecuteFrameCommand: unsealed command";
+        return false;
+    }
+    if (!NativeRender::ValidateCommand(cmd, &error)) return false;
+
+    switch (cmd.kind)
+    {
+    case NativeRender::CmdKind::Draw:
+    {
+        if (!cmd.draw)
+        {
+            error = "VkGx_ExecuteFrameCommand: draw payload missing";
+            return false;
+        }
+        // Re-enter DrawPacket (takes s_mu). Drop any outer lock by calling unlocked path…
+        return VkGx_DrawPacket(*cmd.draw, error);
+    }
+    case NativeRender::CmdKind::Clear:
+    {
+        if (!cmd.clear.clearColor && !cmd.clear.clearDepth) return true;
+        return VkGx_ClearEfb(cmd.clear.x0, cmd.clear.y0, cmd.clear.x1, cmd.clear.y1,
+                             cmd.clear.color[0], cmd.clear.color[1], cmd.clear.color[2],
+                             cmd.clear.color[3], cmd.clear.depth, cmd.clear.clearColor,
+                             cmd.clear.clearDepth, error);
+    }
+    case NativeRender::CmdKind::EfbCopy:
+    {
+        GfxEfbCopyRequest gx{};
+        gx.sx = cmd.efb.sx;
+        gx.sy = cmd.efb.sy;
+        gx.sw = cmd.efb.sw;
+        gx.sh = cmd.efb.sh;
+        gx.destAddr = cmd.efb.destKey;
+        gx.fmt = cmd.efb.fmt;
+        gx.intensity = cmd.efb.intensity;
+        gx.depthSrc = cmd.efb.depthSrc;
+        gx.half = cmd.efb.half;
+        gx.gxFrame = cmd.efb.gxFrame;
+        gx.ramHash = cmd.efb.ramHash;
+        gx.ramSize = cmd.efb.ramSize;
+        gx.hasRamFingerprint = cmd.efb.hasRamFingerprint;
+        return VkGx_CopyEfbToTexture(gx, error);
+    }
+    case NativeRender::CmdKind::XfbPresent:
+        return VkGx_PresentXfb(cmd.xfb.sx, cmd.xfb.sy, cmd.xfb.sw, cmd.xfb.sh, error);
+    default:
+        error = "VkGx_ExecuteFrameCommand: unknown kind";
+        return false;
+    }
+}
+
+bool VkGx_ExecuteFrame(const NativeRender::Frame& frame, std::string& error)
+{
+    if (frame.schemaVersion != 1 || !frame.sealed)
+    {
+        error = "VkGx_ExecuteFrame: frame not sealed";
+        return false;
+    }
+    for (const NativeRender::FrameCommand& cmd : frame.cmds)
+    {
+        if (cmd.kind == NativeRender::CmdKind::Draw && !cmd.draw)
+        {
+            // Draw payloads are live only during Sync Record→Execute; sealed history
+            // retains identities only. Skip replay of draw markers.
+            continue;
+        }
+        if (!VkGx_ExecuteFrameCommand(cmd, error)) return false;
+    }
+    return true;
+}
 
 bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
 {

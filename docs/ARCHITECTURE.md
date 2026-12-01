@@ -87,7 +87,7 @@ A6e (Vulkan default renderer): `docs/A6E_VULKAN_DEFAULT_RENDERER.md`, `docs/A6E_
 
 A6f (Vulkan launcher settings): `docs/A6F_VULKAN_LAUNCHER_SETTINGS.md` — resolution/letterbox, anisotropy, ImGui overlay, vsync, and related launcher options wired into the Vulkan path.
 
-A7a–A7q (native rendering boundary): `docs/A7A_*`…`docs/A7Q_*` — seal XF, geom, textures/samplers, material keys, native shader IR + **native shader parameters** (`NativeShader::Parameters` → explicit Gpu UBO layouts), **native resource layout/bindings** (`NativeResource::Layout` / `Bindings` → Vulkan DSL + sealed descriptor sticky), **explicit packet retain tables + fence-aware retirement** (`NativeLifetime::RetainTable` / A5q retire queues), direct packed verts, native draw/index commands, native graphics pipeline identity, a complete `NativeDrawPacket` for Vulkan (`VkGx_DrawPacket`), EFB-copy freshness via boundary fingerprints (`NativeEfbCopyLookup`), `NativeTexture::Upload` with GX decode at the compatibility boundary (Vulkan uploads host RGBA8 only), plus clear/EFB/XFB ops; Sync submit and A5q/A5o/A5p caches unchanged; FIFO/TEV/VI orchestration remain compatibility front-end.
+A7a–A7r (native rendering boundary): `docs/A7A_*`…`docs/A7R_*` — seal XF, geom, textures/samplers, material keys, native shader IR + parameters, resource layout/bindings, packet retains + fence-aware retirement, and an **ordered native frame command stream** (`NativeRender::FrameCommand` → `VkGx_ExecuteFrameCommand`, Sync Record→Execute); complete `NativeDrawPacket`; EFB freshness; native texture upload; clear/EFB/XFB; Sync submit and A5q/A5o/A5p caches unchanged; FIFO/TEV/VI orchestration remain compatibility front-end.
 
 ## Known gaps (post-boot)
 

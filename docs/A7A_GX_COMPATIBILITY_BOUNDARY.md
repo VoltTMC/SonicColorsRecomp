@@ -33,6 +33,7 @@ Vulkan records draws from a sealed batch and executes clear/EFB/XFB from sealed
 | `NativeShader::Parameters` | FillVS/PS → FromLegacyConstants (A7o) | VK dynUbo via GpuVertex/FragmentUbo serialize |
 | `NativeResource::Layout` / `Bindings` | FromProgram + sealed tex (A7p) | VK DSL + sticky/usedMaps; no live GX tex units |
 | `NativeLifetime::RetainTable` | Assemble retain ids+gens (A7q) | CPU retain contract; A5q fences govern Vk destroy |
+| `NativeRender::FrameCommand` | Record sealed ops in order (A7r) | VK ExecuteFrameCommand; Sync immediate execute |
 | `verts` (post-seal) | Packed bytes in A7b arena (A7h/A7i) | A7i writes packed at decode; seal adopts |
 | `indices` (post-seal) | Host U32 in A7b arena (A7b/A7j) | Expanded from GX prims; validated vs verts |
 | `vs` / `ps` + blend/depth/cull/vp | Per-draw material slot (A7d); pipe fields also in A7k | Independent when identities are shared; vp/scissor stay dynamic |
