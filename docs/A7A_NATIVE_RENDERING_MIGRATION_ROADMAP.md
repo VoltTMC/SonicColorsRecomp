@@ -16,7 +16,7 @@
 | Complete draw submit | **Replace with native** | **A7l:** `NativeDrawPacket` + `VkGx_DrawPacket` (no GfxDrawBatch as VK authority) |
 | EFB-copy cache freshness | **Translate once** | **A7m:** boundary fingerprint + `NativeEfbCopyLookup`; VK never hashes guest RAM |
 | XF matrices for draws | **Translate once** | **A7a done:** seal into host snapshot before VK |
-| Texture decode + cache | **Translate once** | Decode stays compat; **A7c:** seal host pixels + sampler values; VkGx keeps VkImage/A5q |
+| Texture decode + cache | **Translate once** | **A7n:** `NativeTexture::Upload` + decode into A7c host cache at boundary; **A7c** samplers; VkGx uploads RGBA8 only (A5q) |
 | TEV → shader keys | **Translate once** | **A7d** keys + **A7f** typed `NativeShader::Program` for Vulkan GLSL |
 | `GfxDrawBatch` draw submit | **Replace with native implementation** (in progress) | Contract established; seal path live |
 | Pipeline/shader modules | **Replace with native** (already host) | A5o/A5p + A7k native pipe key; SPIR-V cache; promote opts after A5q |
@@ -27,16 +27,16 @@
 ## Priority order
 
 1. **Geometry + XF ownership** — **A7a** / **A7b** done; **A7g**–**A7j** layout/pack/direct verts + native draw/index.  
-2. **Textures / samplers** — **A7c** done.  
+2. **Textures / samplers** — **A7c** ownership + **A7n** native upload / boundary decode.  
 3. **Materials / shaders / pipelines / packet** — **A7d** keys + **A7f** IR + **A7k** pipe + **A7l** `NativeDrawPacket`.  
-4. **Render-pass / clear / EFB / XFB** — **A7e** done.  
+4. **Render-pass / clear / EFB / XFB** — **A7e** done; **A7m** EFB freshness.  
 5. **Presentation depth** — further host swapchain ownership vs guest XFB (study; high risk; VI pacing stays guest).
 
-## Next concrete milestone (post-A7m)
+## Next concrete milestone (post-A7n)
 
 IR-keyed module cache / D3D HLSL migration; deeper host present — after A5q outdoor visual sign-off. Keep Sync submit; no render-graph rewrite.
 
-**Tests:** `scr_a7a`–`scr_a7m_*`; `scr_a5q_*`; TR1 Vulkan smoke; no visual claim without A5q outdoor harness.
+**Tests:** `scr_a7a`–`scr_a7n_*`; `scr_a5q_*`; TR1 Vulkan smoke; no visual claim without A5q outdoor harness.
 
 ## Dependencies that block removal
 

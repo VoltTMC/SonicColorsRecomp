@@ -58,9 +58,15 @@ struct GfxScissor
     int32_t x = 0, y = 0, w = 0, h = 0;
 };
 
-// CPU-side texture bind. After NativeRender_SealDrawBatch (A7c): rgba/mips point at
+namespace NativeTexture
+{
+struct Upload;
+}
+
+// CPU-side texture bind. After NativeRender_SealDrawBatch (A7c/A7n): rgba/mips point at
 // shared host pixel cache (or null for EFB / VkGx cache-hit identity); sampler fields
-// are value snapshots (immutable for the sealed draw). Vulkan owns VkImage/VkSampler.
+// are value snapshots (immutable for the sealed draw). nativeUpload is the A7n sealed
+// host-native upload description when pixels were decoded/owned. Vulkan owns VkImage/VkSampler.
 struct GfxTexBind
 {
     const uint32_t* rgba = nullptr; // nullptr → unbound / white / identity-only / EFB
@@ -77,6 +83,9 @@ struct GfxTexBind
     uint32_t efbCopyAddr = 0; // non-zero → UploadTex uses VkGx EFB-copy cache (rgba optional)
     uint8_t mipFilter = 0;    // 0=nearest-mip, 1=linear-mip when levels>1
     float minLod = 0, maxLod = 0;
+    // A7n: sealed upload description (host RGBA8 levels). Null for EFB / identity-only /
+    // unbound. Vulkan prefers this over reconstructing from GX state.
+    const NativeTexture::Upload* nativeUpload = nullptr;
 };
 
 struct GfxDrawBatch

@@ -2771,7 +2771,7 @@ static uint32_t s_drawCalls = 0;
 void Render_Flush();
 
 // A4c: shared GX batch → Vulkan (no D3D11 objects cross the boundary).
-static std::vector<uint32_t> s_vkTexMip[8][16];
+// A7n: GX decode writes into the A7c host pixel cache (no per-flush scratch mips).
 static void ClearVertexAccum()
 {
     s_verts.clear();
@@ -3059,29 +3059,72 @@ static bool FlushVulkan()
         texW[m] = w;
         texH[m] = h;
 
-        // A5k+A5q: skip GXTex_Decode only when cache already holds this content hash.
+        // A5k+A5q: skip decode only when Vulkan tex-cache already holds this content hash.
         if (GfxNative_IndexedXfFlushOptEnabled() && VkGx_TexCacheValid(key, contentHash))
         {
             texDecodeSkip++;
             continue;
         }
 
+        // A7n: decode GX texels directly into the A7c shared host pixel cache (no s_vkTexMip
+        // scratch copy). Vulkan receives sealed NativeTexture::Upload after Seal.
+        NativeTexDecodeTarget dest{};
+        if (!NativeRender_PrepareTexDecode(key, contentHash, w, h, levels, isCI, dest))
+            continue;
+
         const uint64_t tDec = freq ? Platform_PerfCounter() : 0;
-        uint32_t lw = w, lh = h, off = 0;
-        for (uint32_t lv = 0; lv < levels; lv++)
+        if (dest.hit)
         {
-            s_vkTexMip[m][lv].resize((size_t)lw * lh);
-            GXTex_Decode(s_vkTexMip[m][lv].data(), src + off, lw, lh, fmt, pal, tlutFmt);
-            batch.tex[m].mipRgba[lv] = s_vkTexMip[m][lv].data();
-            batch.tex[m].mipW[lv] = lw;
-            batch.tex[m].mipH[lv] = lh;
-            off += GXTex_Size(fmt, lw, lh);
-            lw = std::max(1u, lw / 2);
-            lh = std::max(1u, lh / 2);
+            for (uint32_t lv = 0; lv < dest.levels; lv++)
+            {
+                batch.tex[m].mipRgba[lv] = dest.mip[lv];
+                batch.tex[m].mipW[lv] = dest.mipW[lv];
+                batch.tex[m].mipH[lv] = dest.mipH[lv];
+            }
+            batch.tex[m].rgba = dest.mip[0];
+            batch.tex[m].nativeUpload = dest.upload;
+            texDecodeSkip++; // host-pixel hit; guest bytes not re-decoded
         }
-        batch.tex[m].rgba = s_vkTexMip[m][0].data();
+        else
+        {
+            uint32_t off = 0;
+            bool ok = true;
+            for (uint32_t lv = 0; lv < dest.levels; lv++)
+            {
+                if (!NativeTexture::DecodeLevelRgba8(dest.mip[lv], src + off, dest.mipW[lv],
+                                                     dest.mipH[lv], fmt, pal, tlutFmt))
+                {
+                    ok = false;
+                    break;
+                }
+                batch.tex[m].mipRgba[lv] = dest.mip[lv];
+                batch.tex[m].mipW[lv] = dest.mipW[lv];
+                batch.tex[m].mipH[lv] = dest.mipH[lv];
+                off += GXTex_Size(fmt, dest.mipW[lv], dest.mipH[lv]);
+            }
+            if (!ok)
+            {
+                NativeRender_AbandonTexDecode(key, contentHash);
+                batch.tex[m].rgba = nullptr;
+                batch.tex[m].use = false;
+                texDecodeNs += nsSince(tDec);
+                continue;
+            }
+            NativeTexture::Upload sealed{};
+            if (!NativeRender_FinishTexDecode(key, contentHash, sealed))
+            {
+                NativeRender_AbandonTexDecode(key, contentHash);
+                batch.tex[m].rgba = nullptr;
+                batch.tex[m].use = false;
+                texDecodeNs += nsSince(tDec);
+                continue;
+            }
+            batch.tex[m].rgba = dest.mip[0];
+            // Upload pointer retargeted at Seal (stable HostTexPixels::upload).
+            batch.tex[m].nativeUpload = nullptr;
+            texDecodeMaps++;
+        }
         texDecodeNs += nsSince(tDec);
-        texDecodeMaps++;
     }
     const uint64_t tPrepEnd = freq ? Platform_PerfCounter() : 0;
     FillPSConstants(batch.ps, texW, texH);
@@ -4520,7 +4563,9 @@ static void DoEFBCopy()
                              "a7jTopo={}/{}/{} "
                              "a7kPipe={} a7kUnique={} a7kHit/miss={}/{} "
                              "a7lPkt={} a7lFail={} a7lEmpty={} a7lSubmit={} a7lSealMs={:.1f} "
-                             "a7mEfbLook={}/{}/{} a7mFresh=same{}/fp{}/mis{}/nofp{}",
+                             "a7mEfbLook={}/{}/{} a7mFresh=same{}/fp{}/mis{}/nofp{} "
+                             "a7nDecPrep={} a7nDecHit/miss={}/{} a7nDecFin={} a7nDecFail={} "
+                             "a7nUpNative={} a7nDirectMiB={:.2f}",
                              g_framesPresented, st.draws, st.vertices, st.indices, st.pipelineHits,
                              st.pipelineMisses, st.shaderCacheHits, st.shaderCacheMisses, st.spvCompileOk,
                              st.spvCompileFail, st.texUploads, st.texCacheHits, st.texCacheHashMiss,
@@ -4556,7 +4601,10 @@ static void DoEFBCopy()
                              nr.packetSeals, nr.packetFails, nr.packetEmpty, nr.packetSubmits,
                              nr.packetSealNs / 1e6, st.efbLookupAttempts, st.efbLookupHits,
                              st.efbLookupMisses, st.efbFreshSameFrame, st.efbFreshFpMatch,
-                             st.efbFreshFpMismatch, st.efbFreshNoFp);
+                             st.efbFreshFpMismatch, st.efbFreshNoFp, nr.texDecodePrepare,
+                             nr.texDecodeHit, nr.texDecodeMiss, nr.texDecodeFinish,
+                             nr.texDecodeFail, nr.texUploadNative,
+                             nr.texDirectDecodeBytes / (1024.0 * 1024.0));
                 }
             }
             if (clear) ClearEFB(sx, sy, sx + sw, sy + sh);

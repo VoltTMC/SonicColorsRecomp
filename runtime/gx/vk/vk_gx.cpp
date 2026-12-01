@@ -1840,12 +1840,28 @@ static bool UploadTex(const GfxTexBind& t, VkImageView& outView, std::string& er
             it->second.hash != t.contentHash)
             s_stats.texCacheHashMiss++;
     }
-    if (!t.rgba || t.w == 0 || t.h == 0)
+    // A7n: prefer sealed NativeTexture::Upload (host RGBA8). Fall back to sealed rgba
+    // pointers for older test paths. Never decode GX formats or touch guest RAM here.
+    const NativeTexture::Upload* up = t.nativeUpload;
+    if (up && !NativeTexture::Validate(*up))
+    {
+        error = "native texture upload invalid";
+        return false;
+    }
+    if ((!up || up->levels == 0) && (!t.rgba || t.w == 0 || t.h == 0))
     {
         outView = s_whiteTex.view;
         return true;
     }
-    const uint32_t levels = std::max(1u, std::min(t.levels, 16u));
+    const uint32_t levels = up ? std::max(1u, std::min(up->levels, 16u))
+                               : std::max(1u, std::min(t.levels, 16u));
+    const uint32_t baseW = up ? up->id.width : t.w;
+    const uint32_t baseH = up ? up->id.height : t.h;
+    if (!baseW || !baseH)
+    {
+        outView = s_whiteTex.view;
+        return true;
+    }
     FrameSlot& fr = s_frames[s_frameIdx];
     if (!EnsureFrameRecording(fr, error)) return false;
     EndEfbPass(fr);
@@ -1854,18 +1870,29 @@ static bool UploadTex(const GfxTexBind& t, VkImageView& outView, std::string& er
     VkDeviceSize stagingOff = align4(s_stagingPos);
     std::vector<VkBufferImageCopy> copies;
     copies.reserve(levels);
-    uint32_t lw = t.w, lh = t.h;
+    uint32_t lw = baseW, lh = baseH;
     VkDeviceSize uploaded = 0;
     for (uint32_t lv = 0; lv < levels; lv++)
     {
-        const uint32_t* px = lv == 0 ? t.rgba : (t.mipRgba[lv] ? t.mipRgba[lv] : nullptr);
+        const uint32_t* px = nullptr;
+        uint32_t mw = 0, mh = 0;
+        if (up)
+        {
+            px = up->level[lv].pixels;
+            mw = up->level[lv].width;
+            mh = up->level[lv].height;
+        }
+        else
+        {
+            px = lv == 0 ? t.rgba : (t.mipRgba[lv] ? t.mipRgba[lv] : nullptr);
+            mw = lv == 0 ? t.w : (t.mipW[lv] ? t.mipW[lv] : std::max(1u, lw / 2));
+            mh = lv == 0 ? t.h : (t.mipH[lv] ? t.mipH[lv] : std::max(1u, lh / 2));
+        }
         if (!px)
         {
             error = "mip level missing rgba";
             return false;
         }
-        const uint32_t mw = lv == 0 ? t.w : (t.mipW[lv] ? t.mipW[lv] : std::max(1u, lw / 2));
-        const uint32_t mh = lv == 0 ? t.h : (t.mipH[lv] ? t.mipH[lv] : std::max(1u, lh / 2));
         const VkDeviceSize bytes = (VkDeviceSize)mw * mh * 4;
         if (bytes > s_staging.size)
         {
@@ -1898,9 +1925,9 @@ static bool UploadTex(const GfxTexBind& t, VkImageView& outView, std::string& er
     TexCacheEntry e{};
     e.key = t.key;
     e.hash = t.contentHash;
-    e.w = t.w;
-    e.h = t.h;
-    if (!CreateImg2D(e.img, t.w, t.h, VK_FORMAT_R8G8B8A8_UNORM,
+    e.w = baseW;
+    e.h = baseH;
+    if (!CreateImg2D(e.img, baseW, baseH, VK_FORMAT_R8G8B8A8_UNORM,
                      VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT, levels))
     {
         error = "CreateImg2D tex failed";

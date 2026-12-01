@@ -20,6 +20,7 @@ Recompiled DOL / GX SDK (CPU fiber)
   → NativeDrawPacket                                   [native_render.*] ← A7l
   → VkGx_DrawPacket → IR GLSL / packed VI / sealed pipe [vk/vk_gx.cpp]
   → EFB lookup: NativeEfbCopyLookup (boundary fp)      [A7m; no PhysPtr in VK]
+  → Tex: NativeTexture::Upload (boundary decode→host)  [A7n; no GX decode in VK]
   → NativeRender_Clear / CopyEfb / PresentXfb          [native_render.*]  ← A7e
   → VkGx_ClearEfb / CopyEfbToTexture / PresentXfb      [vk/vk_gx.cpp]
 ```
@@ -31,7 +32,7 @@ D3D11 still uses `Flush()` → direct D3D binds (not the A7a seal path). Vulkan 
 | Input | Ownership at `VkGx_Draw` | Class |
 |---|---|---|
 | `batch.verts` / `indices` | **A7b:** NativeRender ping-pong snapshots; VK copies into rings during Sync submit | Host-owned |
-| `batch.tex[]` | **A7c:** shared host pixel cache + sealed sampler values; EFB/identity-only without rgba | Host-owned |
+| `batch.tex[]` | **A7c/A7n:** host pixels + `nativeUpload` (`NativeTexture::Upload`); sealed samplers; EFB/identity-only without rgba | Host-owned |
 | `batch.vsKey` / `psKey` / `vs` / `ps` / blend·depth | **A7d:** shared shader identity + per-draw param slots | Host-owned |
 | `batch.nativeShader` | **A7f:** typed `NativeShader::Program` for Vulkan GLSL | Host-owned |
 | `batch.nativeVertexLayout` | **A7g:** typed `NativeVertex::Layout` for Vulkan VI | Host-owned |
@@ -60,10 +61,10 @@ TEV keys remain GX IR (“translate once” later). **A7e:** clears / EFB copies
 
 1. **FIFO + DL decode** — display lists encode GX wire format in guest RAM; keep at compatibility boundary.  
 2. **TEV → shader keys** — dense GX semantics; host material IDs are a later migrate.  
-3. **Texture decode from guest formats** — must translate before GPU; cache already host-side (A5q).  
+3. **Texture decode from guest formats** — **A7n:** decode at boundary into A7c host cache + `NativeTexture::Upload`; Vulkan uploads RGBA8 only (A5q cache).  
 4. **XF live pointer into `g_gx`** — sealed in **A7a**.  
 5. **Geom pointers into Flush `s_verts`/`s_indices`** — sealed in **A7b**.  
-6. **Texel pointers into Flush `s_vkTexMip` / guest RAM** — sealed in **A7c** (shared host pixel cache).  
+6. **Texel pointers into Flush scratch / guest RAM** — sealed in **A7c**; scratch `s_vkTexMip` removed in **A7n**.  
 7. **EFB/XFB** — guest-visible PE behaviour; retain compatibility orchestration.
 
 ## 5. Vertical slices

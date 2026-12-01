@@ -2,6 +2,7 @@
 #include "../render/native_draw.h"
 #include "../render/native_pipeline.h"
 #include "../render/native_shader_ir.h"
+#include "../render/native_texture.h"
 #include "../render/native_vertex_layout.h"
 
 #include <algorithm>
@@ -45,7 +46,7 @@ struct GeomPending
 };
 GeomPending s_geomPending{};
 
-// A7c: shared immutable host RGBA keyed by texture identity + content hash.
+// A7c/A7n: shared immutable host RGBA keyed by texture identity + content hash.
 struct HostTexPixels
 {
     uint64_t key = 0;
@@ -55,7 +56,28 @@ struct HostTexPixels
     uint32_t mipH[16]{};
     std::vector<uint32_t> mip[16];
     uint64_t lastGen = 0;
+    uint8_t isIndexed = 0;
+    uint8_t ready = 0; // 1 after FinishTexDecode or SealTex copy-in
+    NativeTexture::Upload upload{};
 };
+
+void RebuildUpload(HostTexPixels& e)
+{
+    NativeTexture::Upload u{};
+    u.schemaVersion = 1;
+    u.format = NativeTexture::HostPixelFormat::Rgba8Unorm;
+    u.levels = e.levels;
+    u.id.imageKey = e.key;
+    u.id.contentHash = e.contentHash;
+    u.id.width = e.mipW[0];
+    u.id.height = e.mipH[0];
+    u.id.levels = e.levels;
+    u.id.isIndexed = e.isIndexed;
+    for (uint32_t lv = 0; lv < e.levels && lv < 16u; lv++)
+        u.level[lv] = NativeTexture::MakeRgba8Level(e.mipW[lv], e.mipH[lv], e.mip[lv].data());
+    e.upload = u;
+    e.ready = 1;
+}
 
 std::unordered_map<uint64_t, std::unique_ptr<HostTexPixels>> s_texPixels;
 uint64_t s_texSealGen = 0;
@@ -95,10 +117,11 @@ bool MapIsSealed(const GfxTexBind& t)
 {
     if (!t.use) return true;
     if (t.efbCopyAddr)
-        return t.rgba == nullptr; // EFB identity path — no guest pixels
+        return t.rgba == nullptr && t.nativeUpload == nullptr; // EFB identity path
     if (!t.rgba)
-        return true; // Vulkan tex-cache hit / identity-only
-    return PtrInHostTex(t.rgba);
+        return t.nativeUpload == nullptr; // Vulkan tex-cache hit / identity-only
+    // A7n: host pixels from PrepareTexDecode are not sealed until Upload is attached.
+    return PtrInHostTex(t.rgba) && t.nativeUpload != nullptr;
 }
 
 bool GeomPointsAtSlot(const GfxDrawBatch& batch, unsigned i)
@@ -458,6 +481,36 @@ void PruneTexCache()
     s_stats.texCacheEntries = s_texPixels.size();
 }
 
+void BindHostTex(GfxTexBind& t, HostTexPixels& px)
+{
+    const uint32_t levels = px.levels;
+    t.levels = levels;
+    t.w = px.mipW[0];
+    t.h = px.mipH[0];
+    t.rgba = px.mip[0].data();
+    t.mipW[0] = px.mipW[0];
+    t.mipH[0] = px.mipH[0];
+    t.mipRgba[0] = px.mip[0].data();
+    for (uint32_t lv = 1; lv < 16; lv++)
+    {
+        if (lv < levels)
+        {
+            t.mipRgba[lv] = px.mip[lv].data();
+            t.mipW[lv] = px.mipW[lv];
+            t.mipH[lv] = px.mipH[lv];
+        }
+        else
+        {
+            t.mipRgba[lv] = nullptr;
+            t.mipW[lv] = 0;
+            t.mipH[lv] = 0;
+        }
+    }
+    if (!px.ready) RebuildUpload(px);
+    t.nativeUpload = &px.upload;
+    s_stats.texUploadNative++;
+}
+
 bool SealTex(GfxDrawBatch& batch)
 {
     if (NativeRender_TexIsSealed(batch))
@@ -485,6 +538,7 @@ bool SealTex(GfxDrawBatch& batch)
         if (t.efbCopyAddr)
         {
             t.rgba = nullptr;
+            t.nativeUpload = nullptr;
             for (auto& p : t.mipRgba)
                 p = nullptr;
             dst.binds[m] = t;
@@ -495,6 +549,7 @@ bool SealTex(GfxDrawBatch& batch)
         if (!t.rgba)
         {
             // Identity-only (VkGx tex-cache hit / no upload payload this flush).
+            t.nativeUpload = nullptr;
             for (auto& p : t.mipRgba)
                 p = nullptr;
             dst.binds[m] = t;
@@ -529,7 +584,21 @@ bool SealTex(GfxDrawBatch& batch)
 
         if (PtrInHostTex(t.rgba))
         {
-            // Already host pixels (re-seal of sealed batch).
+            // Already host pixels (A7n direct decode or re-seal). Attach Upload if missing.
+            const uint64_t hk = MixTexId(t.key, t.contentHash);
+            auto it = s_texPixels.find(hk);
+            if (it != s_texPixels.end() && it->second && it->second->key == t.key &&
+                it->second->contentHash == t.contentHash)
+            {
+                HostTexPixels* px = it->second.get();
+                px->lastGen = s_texSealGen;
+                if (!px->ready) RebuildUpload(*px);
+                BindHostTex(t, *px);
+                s_stats.texSealShared++;
+                dst.binds[m] = t;
+                continue;
+            }
+            // Pointer in cache under a different mix — keep pointers, no Upload.
             dst.binds[m] = t;
             s_stats.texSealShared++;
             continue;
@@ -539,7 +608,8 @@ bool SealTex(GfxDrawBatch& batch)
         HostTexPixels* px = nullptr;
         auto it = s_texPixels.find(hk);
         if (it != s_texPixels.end() && it->second && it->second->key == t.key &&
-            it->second->contentHash == t.contentHash && it->second->levels == levels)
+            it->second->contentHash == t.contentHash && it->second->levels == levels &&
+            it->second->ready)
         {
             px = it->second.get();
             s_stats.texSealShared++;
@@ -567,6 +637,7 @@ bool SealTex(GfxDrawBatch& batch)
                     owned->mip[lv].resize((size_t)mw * mh);
                     std::memcpy(owned->mip[lv].data(), srcPx, (size_t)mw * mh * sizeof(uint32_t));
                 }
+                RebuildUpload(*owned);
                 px = owned.get();
                 s_texPixels[hk] = std::move(owned);
                 s_stats.texPixelSeals++;
@@ -580,26 +651,7 @@ bool SealTex(GfxDrawBatch& batch)
         }
 
         px->lastGen = s_texSealGen;
-        t.levels = levels;
-        t.rgba = px->mip[0].data();
-        t.mipW[0] = px->mipW[0];
-        t.mipH[0] = px->mipH[0];
-        t.mipRgba[0] = px->mip[0].data();
-        for (uint32_t lv = 1; lv < 16; lv++)
-        {
-            if (lv < levels)
-            {
-                t.mipRgba[lv] = px->mip[lv].data();
-                t.mipW[lv] = px->mipW[lv];
-                t.mipH[lv] = px->mipH[lv];
-            }
-            else
-            {
-                t.mipRgba[lv] = nullptr;
-                t.mipW[lv] = 0;
-                t.mipH[lv] = 0;
-            }
-        }
+        BindHostTex(t, *px);
         dst.binds[m] = t;
     }
 
@@ -611,6 +663,136 @@ bool SealTex(GfxDrawBatch& batch)
     return true;
 }
 
+} // namespace (pause for A7n Prepare/Finish/Abandon — resumed below)
+
+bool NativeRender_PrepareTexDecode(uint64_t key, uint64_t contentHash, uint32_t w, uint32_t h,
+                                   uint32_t levels, bool isIndexed, NativeTexDecodeTarget& out)
+{
+    out = {};
+    s_stats.texDecodePrepare++;
+    levels = std::max(1u, std::min(levels, 16u));
+    if (!w || !h || w > 1024 || h > 1024)
+    {
+        s_stats.texDecodeFail++;
+        return false;
+    }
+
+    uint32_t mipW[16]{}, mipH[16]{};
+    uint64_t needBytes = 0;
+    uint32_t lw = w, lh = h;
+    for (uint32_t lv = 0; lv < levels; lv++)
+    {
+        mipW[lv] = lw;
+        mipH[lv] = lh;
+        const uint64_t nb = (uint64_t)lw * lh * sizeof(uint32_t);
+        if (lw == 0 || lh == 0 || nb / sizeof(uint32_t) / lw != lh)
+        {
+            s_stats.texDecodeFail++;
+            return false;
+        }
+        needBytes += nb;
+        lw = std::max(1u, lw / 2);
+        lh = std::max(1u, lh / 2);
+    }
+    if (needBytes == 0 || needBytes > kMaxTexEntryBytes)
+    {
+        s_stats.texDecodeFail++;
+        return false;
+    }
+
+    const uint64_t hk = MixTexId(key, contentHash);
+    auto it = s_texPixels.find(hk);
+    if (it != s_texPixels.end() && it->second && it->second->key == key &&
+        it->second->contentHash == contentHash && it->second->levels == levels &&
+        it->second->ready && it->second->mipW[0] == w && it->second->mipH[0] == h)
+    {
+        HostTexPixels* px = it->second.get();
+        out.hit = true;
+        out.levels = levels;
+        out.upload = &px->upload;
+        for (uint32_t lv = 0; lv < levels; lv++)
+        {
+            out.mip[lv] = px->mip[lv].data();
+            out.mipW[lv] = px->mipW[lv];
+            out.mipH[lv] = px->mipH[lv];
+        }
+        s_stats.texDecodeHit++;
+        return true;
+    }
+
+    try
+    {
+        auto owned = std::make_unique<HostTexPixels>();
+        owned->key = key;
+        owned->contentHash = contentHash;
+        owned->levels = levels;
+        owned->isIndexed = isIndexed ? 1 : 0;
+        owned->ready = 0;
+        for (uint32_t lv = 0; lv < levels; lv++)
+        {
+            owned->mipW[lv] = mipW[lv];
+            owned->mipH[lv] = mipH[lv];
+            owned->mip[lv].resize((size_t)mipW[lv] * mipH[lv]);
+        }
+        HostTexPixels* px = owned.get();
+        s_texPixels[hk] = std::move(owned);
+        out.hit = false;
+        out.levels = levels;
+        for (uint32_t lv = 0; lv < levels; lv++)
+        {
+            out.mip[lv] = px->mip[lv].data();
+            out.mipW[lv] = px->mipW[lv];
+            out.mipH[lv] = px->mipH[lv];
+        }
+        s_stats.texDecodeMiss++;
+        s_stats.texDirectDecodeBytes += needBytes;
+        s_stats.texCacheEntries = s_texPixels.size();
+        return true;
+    }
+    catch (const std::bad_alloc&)
+    {
+        s_stats.texDecodeFail++;
+        return false;
+    }
+}
+
+bool NativeRender_FinishTexDecode(uint64_t key, uint64_t contentHash, NativeTexture::Upload& outUpload)
+{
+    const uint64_t hk = MixTexId(key, contentHash);
+    auto it = s_texPixels.find(hk);
+    if (it == s_texPixels.end() || !it->second || it->second->key != key ||
+        it->second->contentHash != contentHash || it->second->levels == 0)
+    {
+        s_stats.texDecodeFail++;
+        return false;
+    }
+    HostTexPixels& e = *it->second;
+    RebuildUpload(e);
+    if (!NativeTexture::Validate(e.upload))
+    {
+        e.ready = 0;
+        s_stats.texDecodeFail++;
+        return false;
+    }
+    outUpload = e.upload;
+    s_stats.texDecodeFinish++;
+    return true;
+}
+
+void NativeRender_AbandonTexDecode(uint64_t key, uint64_t contentHash)
+{
+    const uint64_t hk = MixTexId(key, contentHash);
+    auto it = s_texPixels.find(hk);
+    if (it == s_texPixels.end() || !it->second) return;
+    if (it->second->key != key || it->second->contentHash != contentHash) return;
+    if (it->second->ready) return; // never drop a published entry
+    if (TexPtrLiveInSlots(it->second->mip[0].data())) return;
+    s_texPixels.erase(it);
+    s_stats.texCacheEntries = s_texPixels.size();
+}
+
+namespace
+{
 // A7d: canonical shader identity (shared) + per-draw material parameters (ping-pong).
 struct HostShaderIdentity
 {

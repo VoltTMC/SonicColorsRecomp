@@ -20,7 +20,7 @@ Vulkan records draws from a sealed batch and executes clear/EFB/XFB from sealed
 | Field | Lifetime | Rule |
 |---|---|---|
 | `verts` / `indices` | NativeRender geom slot until reuse (A7b); VK copies during Sync submit | Host snapshot; immutable for lease |
-| `tex[]` pixels / sampler | Host pixel cache + value sampler fields (A7c) | Shared by `(key,contentHash)`; no guest texels |
+| `tex[]` pixels / sampler / `nativeUpload` | Host pixel cache + `NativeTexture::Upload` (A7c/A7n) | Shared by `(key,contentHash)`; GX decode at boundary only |
 | `xfmem` | Host snapshot arena after seal | Independent of later `g_gx` / guest mutation |
 | `vsKey` / `psKey` | Shared host shader-identity cache (A7d) | Equality via `memcmp`; hash accelerator only |
 | `nativeShader` | Interned `NativeShader::Program` (A7f) | Typed IR; GLSL gen must not read GX keys |
@@ -29,6 +29,7 @@ Vulkan records draws from a sealed batch and executes clear/EFB/XFB from sealed
 | `nativePipeline` | Interned `NativePipeline::Description` (A7k) | Immutable pipe identity; VK creates from this |
 | `NativeDrawPacket` | Assembled after A7a–A7k seals (A7l) | Authoritative Vulkan draw input (`VkGx_DrawPacket`) |
 | `NativeEfbCopyLookup` | Boundary dest-RAM fingerprint (A7m) | VK EFB cache freshness; no PhysPtr in backend |
+| `NativeTexture::Upload` | Boundary decode → host RGBA8 (A7n) | VK staging/upload; no GX format decode in backend |
 | `verts` (post-seal) | Packed bytes in A7b arena (A7h/A7i) | A7i writes packed at decode; seal adopts |
 | `indices` (post-seal) | Host U32 in A7b arena (A7b/A7j) | Expanded from GX prims; validated vs verts |
 | `vs` / `ps` + blend/depth/cull/vp | Per-draw material slot (A7d); pipe fields also in A7k | Independent when identities are shared; vp/scissor stay dynamic |

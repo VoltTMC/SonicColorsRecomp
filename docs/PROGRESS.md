@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-01 — A7n: native texture decode and upload
+
+**Direct `main`.** Extends A7c/A7m: `NativeTexture::Upload` / `ContentIdentity`; GX formats decode at the Flush boundary straight into the A7c host pixel cache (`PrepareTexDecode` / `FinishTexDecode`); `VkGx` `UploadTex` consumes sealed host RGBA8 (`nativeUpload`) — no GX decode or guest tex RAM in Vulkan. Sync / A5q retirement unchanged. `scr_a7n_native_texture_upload_test` + A7a–A7m regression. Docs `A7N_*`. RTX 3080: `--vk-smoke` OK; ~901 XFB `a7nDecPrep=6552` hit/miss=`6388/164` `a7nDecFail=0` `a7cTexPix=0` (direct decode, no seal memcpy) `unsup=0` — no FPS claim. A5q outdoor visuals still unsigned-off.
+
 ## 2026-12-01 — A7m: EFB-copy freshness without Vulkan guest RAM
 
 **Direct `main`.** Extends A7l: `VkGx_LookupEfbCopy` consumes sealed `NativeEfbCopyLookup` (boundary-captured dest-RAM fingerprint); Vulkan no longer `PhysPtr`-hashes guest memory. Cross-frame freshness preserved. `scr_a7m_efb_freshness_test` + A7a–A7l regression. Docs `A7M_*`. RTX 3080 smoke; no FPS claim. A5q outdoor visuals still unsigned-off.

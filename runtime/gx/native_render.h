@@ -27,6 +27,7 @@
 //
 // Sync submission / fences / queue behaviour are unchanged by A7a–A7e.
 #include "gfx_draw.h"
+#include "render/native_texture.h"
 
 #include <cstdint>
 #include <string>
@@ -56,6 +57,15 @@ struct NativeRenderStats
     uint64_t texSealFails = 0;
     uint64_t sampSealed = 0;
     uint64_t texCacheEntries = 0;
+
+    // A7n: decode-into-host-cache + native upload descriptions
+    uint64_t texDecodePrepare = 0;
+    uint64_t texDecodeHit = 0;      // host pixel cache hit (skip re-decode)
+    uint64_t texDecodeMiss = 0;     // allocated writable host mips for boundary decode
+    uint64_t texDecodeFinish = 0;
+    uint64_t texDecodeFail = 0;
+    uint64_t texUploadNative = 0;   // seals that published NativeTexture::Upload
+    uint64_t texDirectDecodeBytes = 0; // host bytes allocated for direct decode (no scratch copy)
 
     // A7d material / shader-key seal
     uint64_t matSeals = 0;          // successful material seals
@@ -157,6 +167,27 @@ const uint8_t* NativeRender_GeomPendingVerts();
 bool NativeRender_XfIsSealed(const GfxDrawBatch& batch);
 bool NativeRender_GeomIsSealed(const GfxDrawBatch& batch);
 bool NativeRender_TexIsSealed(const GfxDrawBatch& batch);
+
+// A7n — prepare host-owned mip storage for GX→RGBA8 decode at the compatibility boundary.
+// On hit: mip[] point at immutable cached pixels; do not write; upload may be non-null.
+// On miss: mip[] are writable uninitialized host buffers sized to mipW/mipH; caller must
+// DecodeLevelRgba8 into them then NativeRender_FinishTexDecode.
+struct NativeTexDecodeTarget
+{
+    bool hit = false;
+    uint32_t levels = 0;
+    uint32_t* mip[16]{};
+    uint32_t mipW[16]{};
+    uint32_t mipH[16]{};
+    const NativeTexture::Upload* upload = nullptr;
+};
+
+bool NativeRender_PrepareTexDecode(uint64_t key, uint64_t contentHash, uint32_t w, uint32_t h,
+                                   uint32_t levels, bool isIndexed, NativeTexDecodeTarget& out);
+bool NativeRender_FinishTexDecode(uint64_t key, uint64_t contentHash,
+                                  NativeTexture::Upload& outUpload);
+void NativeRender_AbandonTexDecode(uint64_t key, uint64_t contentHash);
+
 bool NativeRender_MaterialIsSealed(const GfxDrawBatch& batch);
 bool NativeRender_DrawCommandIsSealed(const GfxDrawBatch& batch);
 bool NativeRender_PipelineIsSealed(const GfxDrawBatch& batch);
