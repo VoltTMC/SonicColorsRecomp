@@ -192,7 +192,42 @@ static double ScriptElapsedSec()
         // behind presented XFBs on some paths, freezing menu navigation mid-load.
         extern uint32_t g_framesPresented;
         const uint64_t xfb = g_framesPresented ? (uint64_t)g_framesPresented : Perf_XfbFrameIndex();
-        return (double)xfb / 60.0;
+        // If unique XFB stalls (pause/UI softlock), pure XFB pacing freezes the script
+        // forever. Advance by wall-clock only while stalled so later inputs can dismiss UI.
+        // When XFB resumes, freeze the wall credit so D3D/VK parity stays XFB-based.
+        static uint64_t s_lastXfb = 0;
+        static uint64_t s_lastXfbWallMs = 0;
+        static double s_stallCreditSec = 0.0;
+        static int s_stallLog = 0;
+        const uint64_t nowMs = Platform_TickMs();
+        if (xfb != s_lastXfb)
+        {
+            s_lastXfb = xfb;
+            s_lastXfbWallMs = nowMs;
+        }
+        else if (s_lastXfbWallMs != 0)
+        {
+            const uint64_t stalledMs = nowMs - s_lastXfbWallMs;
+            if (stalledMs > 2000)
+            {
+                const double add = (double)(stalledMs - 2000) / 1000.0 - s_stallCreditSec;
+                if (add > 0.0)
+                {
+                    s_stallCreditSec += add;
+                    if (!s_stallLog)
+                    {
+                        s_stallLog = 1;
+                        LOG_WARN("A5q: XFB pace stall >2s at xfb={} — applying wall-clock script credit (softlock unstick)",
+                                 (unsigned long long)xfb);
+                    }
+                }
+            }
+        }
+        else
+        {
+            s_lastXfbWallMs = nowMs;
+        }
+        return (double)xfb / 60.0 + s_stallCreditSec;
     }
     return (Platform_TickMs() - s_scriptStart) / 1000.0;
 }

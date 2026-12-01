@@ -77,6 +77,30 @@ unopt_env=(
   SCR_A1B_POSE_CAPTURE=0
 )
 
+# Abort early if a non-TR1 stage appears (world-map nondeterminism → stg510 etc.).
+watch_tr1_stage() {
+  local log="$1"
+  local pid="$2"
+  local deadline=$((SECONDS + 240))
+  while kill -0 "$pid" 2>/dev/null && (( SECONDS < deadline )); do
+    if rg -q "stage context 'stg110'" "$log" 2>/dev/null; then
+      echo "A5q: stg110 confirmed"
+      return 0
+    fi
+    if rg -q "stage context 'stg[0-9]+'" "$log" 2>/dev/null; then
+      local st
+      st=$(rg -o "stage context 'stg[0-9]+'" "$log" | tail -1 || true)
+      if [[ "$st" != *"stg110"* ]]; then
+        echo "A5q: abort wrong stage ($st) — need stg110" >&2
+        kill "$pid" 2>/dev/null || true
+        return 4
+      fi
+    fi
+    sleep 2
+  done
+  return 0
+}
+
 run_vk() {
   local tag="${OUT_TAG:-$1}"; shift
   mkdir -p "out/a5q_${tag}"
@@ -84,7 +108,14 @@ run_vk() {
   set +e
   timeout "$TIMEOUT_S" tools/run_nvidia_clean.sh env SCR_VK_DEVICE=3080 \
     SCR_VK_SHOT_PREFIX=out/a5q_vk_shot "$@" \
-    "${common[@]}" --renderer vulkan | tee "out/a5q_${tag}/run.log"
+    "${common[@]}" --renderer vulkan | tee "out/a5q_${tag}/run.log" &
+  local tee_pid=$!
+  # timeout is parent of game; find timeout pid from process group
+  sleep 1
+  local game_timeout_pid
+  game_timeout_pid=$(pgrep -f "timeout ${TIMEOUT_S} tools/run_nvidia_clean" | head -1 || true)
+  watch_tr1_stage "out/a5q_${tag}/run.log" "${game_timeout_pid:-$tee_pid}" || true
+  wait "$tee_pid"
   local rc=$?
   set -e
   cp -f out/a5q_vk_shot_*.bmp "out/a5q_${tag}/" 2>/dev/null || true
@@ -160,7 +191,12 @@ EOF
     set +e
     timeout "$TIMEOUT_S" tools/run_nvidia_clean.sh env SCR_VK_DEVICE=3080 \
       SCR_SHOTS_FULL=1 SCR_A5Q_SCRIPT_BY_XFB=1 SCR_A1B_POSE_CAPTURE=0 \
-      "${common[@]}" --renderer d3d11 | tee "out/a5q_${tag}/run.log"
+      "${common[@]}" --renderer d3d11 | tee "out/a5q_${tag}/run.log" &
+    tee_pid=$!
+    sleep 1
+    game_timeout_pid=$(pgrep -f "timeout ${TIMEOUT_S} tools/run_nvidia_clean" | head -1 || true)
+    watch_tr1_stage "out/a5q_${tag}/run.log" "${game_timeout_pid:-$tee_pid}" || true
+    wait "$tee_pid"
     rc=$?
     set -e
     python3 - <<'PY' "$mark" "out/a5q_${tag}"
