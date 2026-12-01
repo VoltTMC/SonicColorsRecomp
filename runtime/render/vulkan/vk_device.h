@@ -58,11 +58,17 @@ uint32_t Vk_SwapchainImageCount();
 bool Vk_SwapchainSupportsTransferDst();
 bool Vk_ValidationEnabled();
 uint64_t Vk_PresentSerial();
+// A7y: increments on every successful swapchain (re)creation — opaque-alpha / overlay
+// image views must rebuild when this changes even if extent/format are unchanged.
+uint64_t Vk_SwapchainGeneration();
+VkCompositeAlphaFlagBitsKHR Vk_SwapchainCompositeAlpha();
+VkColorSpaceKHR Vk_SwapchainColorSpace();
+bool Vk_SwapchainSupportsTransferSrc();
 
 // Recreate swapchain after resize (or out-of-date). Safe no-op if not ready.
 bool Vk_RecreateSwapchain(std::string& error);
-// A7w: if the host drawable changed (Window_TakeResized / size mismatch), recreate.
-// Call before acquire/present so letterbox + blit target the live window.
+// A7y: recreate when WSI/client desired extent ≠ live swapchain (not only on resize flag).
+// NVIDIA+KWin often returns SUCCESS with a stale extent after fullscreen settle.
 bool Vk_SyncSwapchainToWindow(std::string& error);
 // Called after a successful swapchain recreate (overlay framebuffers, etc.).
 void Vk_SetSwapchainRecreateHook(void (*fn)());

@@ -144,12 +144,22 @@ static void CreateOnMain(void* userdata)
     if (p->fullscreen)
         SDL_SetWindowFullscreen(s_window, true);
     SDL_HideCursor();   // the game draws its own Wii Remote pointer
-    // A7w: Wayland applies fullscreen asynchronously. Pump until the drawable size
-    // settles so the first Vulkan swapchain is not created at the pre-fullscreen size
-    // (which shows as a small top-left buffer on a black fullscreen shell).
+    // A7w/A7y: Wayland applies fullscreen asynchronously. Pump until the drawable
+    // reaches the output size so the first Vulkan swapchain is not stuck at the
+    // pre-fullscreen (often ~640×480 / windowed) size on a black fullscreen shell.
     UpdateSize();
-    const int wantW = s_pixelW, wantH = s_pixelH;
-    for (int i = 0; i < 120; i++)
+    const int preFsW = s_pixelW, preFsH = s_pixelH;
+    int targetW = preFsW, targetH = preFsH;
+    if (p->fullscreen)
+    {
+        SDL_DisplayID disp = SDL_GetDisplayForWindow(s_window);
+        if (const SDL_DisplayMode* desk = SDL_GetDesktopDisplayMode(disp))
+        {
+            targetW = desk->w;
+            targetH = desk->h;
+        }
+    }
+    for (int i = 0; i < 180; i++)
     {
         SDL_Event e;
         while (SDL_PollEvent(&e))
@@ -161,10 +171,13 @@ static void CreateOnMain(void* userdata)
         if (p->fullscreen)
         {
             const Uint32 flags = SDL_GetWindowFlags(s_window);
-            if ((flags & SDL_WINDOW_FULLSCREEN) && (s_pixelW != wantW || s_pixelH != wantH) &&
-                s_pixelW >= 320 && s_pixelH >= 240)
+            const bool fs = (flags & SDL_WINDOW_FULLSCREEN) != 0;
+            // Prefer matching the desktop mode; also accept any growth off the pre-FS size.
+            if (fs && s_pixelW >= 320 && s_pixelH >= 240 &&
+                ((s_pixelW == targetW && s_pixelH == targetH) ||
+                 ((s_pixelW != preFsW || s_pixelH != preFsH) && i >= 4)))
                 break;
-            if ((flags & SDL_WINDOW_FULLSCREEN) && i >= 8 && s_pixelW >= 320 && s_pixelH >= 240)
+            if (fs && i >= 24 && s_pixelW >= 320 && s_pixelH >= 240)
                 break;
         }
         else if (s_pixelW >= 320 && s_pixelH >= 240)
@@ -172,11 +185,16 @@ static void CreateOnMain(void* userdata)
         SDL_Delay(8);
     }
     UpdateSize();
-    if (p->fullscreen || s_pixelW != wantW || s_pixelH != wantH)
+    if (p->fullscreen || s_pixelW != preFsW || s_pixelH != preFsH)
         s_resized = true; // first present re-syncs swapchain if Vk_Init raced the settle
-    LOG_INFO("window: created id={} title='{}' logical={}x{} pixel={}x{} flags=0x{:x} fullscreen={}",
+    // A7y: keep the game surface fully opaque at the SDL/Wayland layer (alpha=0 pixels
+    // must not punch through even if a compositor ignores VkCompositeAlphaOpaque).
+    SDL_SetWindowOpacity(s_window, 1.0f);
+    LOG_INFO("window: created id={} title='{}' logical={}x{} pixel={}x{} flags=0x{:x} fullscreen={} "
+             "driver={}",
              (unsigned)SDL_GetWindowID(s_window), title, s_windowW, s_windowH, (int)s_pixelW, (int)s_pixelH,
-             (unsigned)SDL_GetWindowFlags(s_window), p->fullscreen ? 1 : 0);
+             (unsigned)SDL_GetWindowFlags(s_window), p->fullscreen ? 1 : 0,
+             SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "?");
     s_lastWindowedW = p->width;
     s_lastWindowedH = p->height;
     s_focused = (SDL_GetWindowFlags(s_window) & SDL_WINDOW_INPUT_FOCUS) != 0;

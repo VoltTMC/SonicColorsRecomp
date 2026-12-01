@@ -27,6 +27,7 @@
 #include "../native_vertex_layout.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstring>
@@ -272,6 +273,7 @@ std::vector<VkImageView> s_opaqueViews;
 std::vector<VkFramebuffer> s_opaqueFbs;
 uint32_t s_opaqueFbW = 0, s_opaqueFbH = 0;
 VkFormat s_opaqueFbFmt = VK_FORMAT_UNDEFINED;
+uint64_t s_opaqueSwapchainGen = 0;
 std::unordered_map<uint64_t, VkShaderModule> s_vsModuleCache;
 std::unordered_map<uint64_t, VkShaderModule> s_fsModuleCache;
 std::unordered_map<uint32_t, VkSampler> s_samplerCache;
@@ -2953,6 +2955,7 @@ static void DestroyOpaqueAlphaPass()
     s_opaqueViews.clear();
     s_opaqueFbW = s_opaqueFbH = 0;
     s_opaqueFbFmt = VK_FORMAT_UNDEFINED;
+    s_opaqueSwapchainGen = 0;
     if (s_opaquePipe) pfn_vkDestroyPipeline(dev, s_opaquePipe, nullptr);
     s_opaquePipe = VK_NULL_HANDLE;
     if (s_opaqueLayout) pfn_vkDestroyPipelineLayout(dev, s_opaqueLayout, nullptr);
@@ -2970,8 +2973,12 @@ static bool EnsureOpaqueAlphaPass(std::string& error)
     if (!dev) return false;
     const VkExtent2D ext = Vk_GetSwapchainExtent();
     const VkFormat fmt = Vk_GetSwapchainFormat();
+    const uint64_t gen = Vk_SwapchainGeneration();
+    // A7y: rebuild when swapchain images are replaced even if extent/format match
+    // (SUBOPTIMAL/fullscreen recreate left stale image views → alpha stay 0 → black FS).
     if (s_opaquePipe && s_opaquePass && s_opaqueFbs.size() == Vk_GetSwapchainImageCount() &&
-        s_opaqueFbW == ext.width && s_opaqueFbH == ext.height && s_opaqueFbFmt == fmt)
+        s_opaqueFbW == ext.width && s_opaqueFbH == ext.height && s_opaqueFbFmt == fmt &&
+        s_opaqueSwapchainGen == gen)
         return true;
 
     DestroyOpaqueAlphaPass();
@@ -3116,8 +3123,9 @@ void main() { outColor = vec4(0.0, 0.0, 0.0, 1.0); }
     s_opaqueFbW = ext.width;
     s_opaqueFbH = ext.height;
     s_opaqueFbFmt = fmt;
-    LOG_INFO("vulkan: A7x opaque-alpha present pass ready ({}x{}, format={})", ext.width, ext.height,
-             (int)fmt);
+    s_opaqueSwapchainGen = gen;
+    LOG_INFO("vulkan: A7y opaque-alpha present pass ready ({}x{}, format={}, gen={}, compositeAlpha=0x{:x})",
+             ext.width, ext.height, (int)fmt, gen, (unsigned)Vk_SwapchainCompositeAlpha());
     return true;
 }
 
@@ -4015,6 +4023,181 @@ bool VkGx_ClearEfb(int x0, int y0, int x1, int y1, float r, float g, float b, fl
     return true;
 }
 
+// A7y: read back the final swapchain image (RGBA) after present fence — correlate with
+// compositor captures. SCR_A7Y_SWAP_DUMP=<dir> writes swap_XXXX.png + swap_XXXX.txt.
+static void A7yDumpFinalSwapchain(uint32_t imageIndex, uint32_t w, uint32_t h, int sx, int sy, int sw, int sh,
+                                  const PresentLetterbox& lb)
+{
+    static int s_dumpEvery = -2; // -2 uninit, -1 off, >0 period
+    static int s_dumpLeft = 0;
+    static std::string s_dumpDir;
+    if (s_dumpEvery == -2)
+    {
+        const char* d = std::getenv("SCR_A7Y_SWAP_DUMP");
+        if (!d || !d[0])
+        {
+            s_dumpEvery = -1;
+        }
+        else
+        {
+            s_dumpDir = d;
+            const char* n = std::getenv("SCR_A7Y_SWAP_DUMP_COUNT");
+            s_dumpLeft = (n && n[0]) ? std::max(1, atoi(n)) : 8;
+            const char* e = std::getenv("SCR_A7Y_SWAP_DUMP_EVERY");
+            s_dumpEvery = (e && e[0]) ? std::max(1, atoi(e)) : 30;
+            std::error_code ec;
+            std::filesystem::create_directories(s_dumpDir, ec);
+            LOG_INFO("A7y: swapchain RGBA dump → {} every {} frames, count={}", s_dumpDir, s_dumpEvery, s_dumpLeft);
+        }
+    }
+    if (s_dumpEvery < 0 || s_dumpLeft <= 0 || !Vk_SwapchainSupportsTransferSrc()) return;
+    if ((s_stats.presentCount % (uint64_t)s_dumpEvery) != 0) return;
+
+    VkDevice dev = Vk_GetDevice();
+    VkImage img = Vk_GetSwapchainImage(imageIndex);
+    if (!dev || !img || w < 1 || h < 1) return;
+
+    const VkDeviceSize rowPitch = (VkDeviceSize)w * 4u;
+    const VkDeviceSize size = rowPitch * h;
+    Buf staging{};
+    if (!CreateBuf(staging, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
+        return;
+
+    VkCommandBuffer cmd = s_presentCmd;
+    pfn_vkResetCommandBuffer(cmd, 0);
+    VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (pfn_vkBeginCommandBuffer(cmd, &bi) != VK_SUCCESS)
+    {
+        DestroyBuf(staging);
+        return;
+    }
+    Barrier(cmd, img, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+            VK_ACCESS_TRANSFER_READ_BIT);
+    VkBufferImageCopy region{};
+    region.bufferRowLength = w;
+    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    region.imageSubresource.layerCount = 1;
+    region.imageExtent = { w, h, 1 };
+    pfn_vkCmdCopyImageToBuffer(cmd, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, staging.buf, 1, &region);
+    Barrier(cmd, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+            VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+            VK_ACCESS_TRANSFER_READ_BIT, 0);
+    pfn_vkEndCommandBuffer(cmd);
+
+    VkFence fence = s_frames[s_frameIdx].fence;
+    pfn_vkResetFences(dev, 1, &fence);
+    VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &cmd;
+    if (LoadDev<PFN_vkQueueSubmit>("vkQueueSubmit")(Vk_GetGraphicsQueue(), 1, &si, fence) != VK_SUCCESS)
+    {
+        DestroyBuf(staging);
+        return;
+    }
+    pfn_vkWaitForFences(dev, 1, &fence, VK_TRUE, UINT64_MAX);
+
+    const auto* px = (const uint8_t*)staging.mapped;
+    auto sample = [&](uint32_t x, uint32_t y) {
+        x = std::min(x, w - 1);
+        y = std::min(y, h - 1);
+        const uint8_t* p = px + ((size_t)y * w + x) * 4u;
+        // B8G8R8A8_UNORM in memory: B,G,R,A
+        return std::array<int, 4>{ p[2], p[1], p[0], p[3] };
+    };
+    double sumRgb = 0, sumA = 0, sumTl = 0, sumRest = 0;
+    uint64_t zeroA = 0, n = (uint64_t)w * h, nTl = 0, nRest = 0;
+    for (uint32_t y = 0; y < h; y++)
+    {
+        for (uint32_t x = 0; x < w; x++)
+        {
+            const uint8_t* p = px + ((size_t)y * w + x) * 4u;
+            const double lum = (p[0] + p[1] + p[2]) / 3.0;
+            sumRgb += lum;
+            sumA += p[3];
+            if (p[3] == 0) zeroA++;
+            if (x < 640 && y < 480)
+            {
+                sumTl += lum;
+                nTl++;
+            }
+            else
+            {
+                sumRest += lum;
+                nRest++;
+            }
+        }
+    }
+    const uint64_t serial = Vk_PresentSerial();
+    const std::string base = s_dumpDir + "/swap_" + std::to_string(serial);
+    {
+        // 24-bit BMP (BGR top-down).
+        const int rowBytes = ((int)w * 3 + 3) & ~3;
+        std::vector<uint8_t> bmp(54 + (size_t)rowBytes * h);
+        bmp[0] = 'B';
+        bmp[1] = 'M';
+        const uint32_t fileSize = (uint32_t)bmp.size();
+        memcpy(bmp.data() + 2, &fileSize, 4);
+        const uint32_t offBits = 54, dib = 40;
+        memcpy(bmp.data() + 10, &offBits, 4);
+        memcpy(bmp.data() + 14, &dib, 4);
+        memcpy(bmp.data() + 18, &w, 4);
+        const int32_t hm = -(int32_t)h;
+        memcpy(bmp.data() + 22, &hm, 4);
+        const uint16_t planes = 1, bpp = 24;
+        memcpy(bmp.data() + 26, &planes, 2);
+        memcpy(bmp.data() + 28, &bpp, 2);
+        for (uint32_t y = 0; y < h; y++)
+        {
+            const uint8_t* src = px + (size_t)y * w * 4u;
+            uint8_t* dst = bmp.data() + 54 + (size_t)y * rowBytes;
+            for (uint32_t x = 0; x < w; x++)
+            {
+                dst[x * 3 + 0] = src[x * 4 + 0];
+                dst[x * 3 + 1] = src[x * 4 + 1];
+                dst[x * 3 + 2] = src[x * 4 + 2];
+            }
+        }
+        if (FILE* f = fopen((base + ".bmp").c_str(), "wb"))
+        {
+            fwrite(bmp.data(), 1, bmp.size(), f);
+            fclose(f);
+        }
+    }
+    const auto c0 = sample(0, 0);
+    const auto cC = sample(w / 2, h / 2);
+    const auto cTl = sample(320, 240);
+    const auto cBr = sample(w - 1, h - 1);
+    if (FILE* f = fopen((base + ".txt").c_str(), "w"))
+    {
+        fprintf(f,
+                "serial=%llu image=%u extent=%ux%u format=%d colorSpace=%d compositeAlpha=0x%x gen=%llu\n"
+                "xfb=%dx%d@%d,%d letterbox=(%.0f,%.0f)%.0fx%.0f\n"
+                "meanRGB=%.2f meanA=%.2f zeroA=%llu/%llu tl640x480=%.2f rest=%.2f\n"
+                "px(0,0)=R%d G%d B%d A%d\n"
+                "px(center)=R%d G%d B%d A%d\n"
+                "px(320,240)=R%d G%d B%d A%d\n"
+                "px(br)=R%d G%d B%d A%d\n",
+                (unsigned long long)serial, imageIndex, w, h, (int)Vk_GetSwapchainFormat(),
+                (int)Vk_SwapchainColorSpace(), (unsigned)Vk_SwapchainCompositeAlpha(),
+                (unsigned long long)Vk_SwapchainGeneration(), sw, sh, sx, sy, lb.x, lb.y, lb.w, lb.h,
+                sumRgb / (double)n, sumA / (double)n, (unsigned long long)zeroA, (unsigned long long)n,
+                nTl ? sumTl / (double)nTl : 0.0, nRest ? sumRest / (double)nRest : 0.0, c0[0], c0[1], c0[2],
+                c0[3], cC[0], cC[1], cC[2], cC[3], cTl[0], cTl[1], cTl[2], cTl[3], cBr[0], cBr[1], cBr[2],
+                cBr[3]);
+        fclose(f);
+    }
+    LOG_INFO("A7y swap-dump serial={} {}x{} meanRGB={:.1f} meanA={:.1f} zeroA={}/{} tl={:.1f} rest={:.1f} "
+             "center=R{}G{}B{}A{} composite=0x{:x} → {}",
+             serial, w, h, sumRgb / (double)n, sumA / (double)n, zeroA, n, nTl ? sumTl / (double)nTl : 0.0,
+             nRest ? sumRest / (double)nRest : 0.0, cC[0], cC[1], cC[2], cC[3],
+             (unsigned)Vk_SwapchainCompositeAlpha(), base);
+    DestroyBuf(staging);
+    s_dumpLeft--;
+}
+
 bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
 {
     // Hold s_mu for the entire present. The GX draw path runs on a separate thread
@@ -4314,6 +4497,8 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
 
     setStage("wait_last_submit");
     Vk_WaitLastSubmit();
+    // A7y: final swapchain RGBA readback (after GPU present work completes).
+    A7yDumpFinalSwapchain(imageIndex, ext.width, ext.height, sx, sy, sw, sh, lb);
     ResolveGpuTimestamps();
     s_stats.presentWaitNs += Vk_LastPresentWaitNs();
     s_stats.presentCount++;

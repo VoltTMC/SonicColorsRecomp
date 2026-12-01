@@ -57,12 +57,15 @@ std::vector<VkSemaphore> s_renderFinished;
 VkFence s_inFlight[kSyncFrames]{};
 uint32_t s_syncFrame = 0;
 uint64_t s_presentSerial = 0;
+uint64_t s_swapchainGeneration = 0;
+VkCompositeAlphaFlagBitsKHR s_compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
 VkDeviceInfo s_selected{};
 uint32_t s_imageCount = 0;
 uint32_t s_preferredImageCount = 3;
 bool s_vsync = false;
 bool s_allowTearing = true;
 bool s_swapTransferDst = false;
+bool s_swapTransferSrc = false;
 bool s_samplerAnisotropy = false;
 float s_maxSamplerAnisotropy = 1.0f;
 void (*s_swapchainRecreateHook)() = nullptr;
@@ -534,11 +537,15 @@ static bool CreateSwapchainObjects(std::string& error)
     // vkCmdBlitImage is illegal and RADV frequently returns VK_ERROR_DEVICE_LOST (-4).
     // NVIDIA was more permissive, which hid the bug in A4c.
     s_swapTransferDst = (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) != 0;
+    s_swapTransferSrc = (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
     VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     if (s_swapTransferDst)
         usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     else
         LOG_WARN("vulkan: surface lacks TRANSFER_DST — XFB blit present unavailable");
+    // A7y: TRANSFER_SRC enables final-swapchain RGBA readback (prove what we present).
+    if (s_swapTransferSrc)
+        usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 
     VkSwapchainCreateInfoKHR sci{};
     sci.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
@@ -551,7 +558,7 @@ static bool CreateSwapchainObjects(std::string& error)
     sci.imageUsage = usage;
     sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     sci.preTransform = caps.currentTransform;
-    // A7x: pick an actually-supported composite alpha. Prefer OPAQUE so Wayland
+    // A7x/A7y: pick an actually-supported composite alpha. Prefer OPAQUE so Wayland
     // compositors do not blend EFB alpha (often 0) as transparency → black screen
     // with only the ImGui overlay remaining visible (looks like a 640×480 inset).
     {
@@ -570,9 +577,12 @@ static bool CreateSwapchainObjects(std::string& error)
                 break;
             }
         }
-        LOG_INFO("vulkan: swapchain format={} colorSpace={} compositeAlpha=0x{:x} (supported=0x{:x})",
+        s_compositeAlpha = sci.compositeAlpha;
+        LOG_INFO("vulkan: swapchain format={} colorSpace={} compositeAlpha=0x{:x} (supported=0x{:x}) "
+                 "transfer_src={} gen={}",
                  (int)s_swapFormat, (int)s_swapColorSpace, (unsigned)sci.compositeAlpha,
-                 (unsigned)caps.supportedCompositeAlpha);
+                 (unsigned)caps.supportedCompositeAlpha, s_swapTransferSrc ? 1 : 0,
+                 s_swapchainGeneration + 1);
     }
     sci.presentMode = presentMode;
     sci.clipped = VK_TRUE;
@@ -583,6 +593,7 @@ static bool CreateSwapchainObjects(std::string& error)
         error = "vkCreateSwapchainKHR failed";
         return false;
     }
+    s_swapchainGeneration++;
 
     uint32_t imgN = 0;
     pfn_vkGetSwapchainImagesKHR(s_device, s_swapchain, &imgN, nullptr);
@@ -966,8 +977,12 @@ uint32_t Vk_SelectedVendorId() { return s_selected.vendorId; }
 uint32_t Vk_SelectedDeviceId() { return s_selected.deviceId; }
 uint32_t Vk_SwapchainImageCount() { return s_imageCount; }
 bool Vk_SwapchainSupportsTransferDst() { return s_swapTransferDst; }
+bool Vk_SwapchainSupportsTransferSrc() { return s_swapTransferSrc; }
 bool Vk_ValidationEnabled() { return s_validationEnabled; }
 uint64_t Vk_PresentSerial() { return s_presentSerial; }
+uint64_t Vk_SwapchainGeneration() { return s_swapchainGeneration; }
+VkCompositeAlphaFlagBitsKHR Vk_SwapchainCompositeAlpha() { return s_compositeAlpha; }
+VkColorSpaceKHR Vk_SwapchainColorSpace() { return s_swapColorSpace; }
 
 
 bool Vk_RecreateSwapchain(std::string& error)
@@ -983,15 +998,31 @@ bool Vk_RecreateSwapchain(std::string& error)
 bool Vk_SyncSwapchainToWindow(std::string& error)
 {
     if (!s_device || !s_swapchain) return true;
-    // Match pre-A7v D3D11 Video_Present: only recreate when the window reports a resize.
-    // Continuous client-vs-extent compares can thrash when WSI currentExtent lags SDL.
-    if (!Window_TakeResized()) return true;
+    // A7y: consume resize flag but decide from WSI/client desired extent every present.
+    // NVIDIA+KWin often returns SUCCESS with a stale extent after fullscreen settle.
+    const bool resizedFlag = Window_TakeResized();
     int cw = 0, ch = 0;
     Window_ClientSize(cw, ch);
     if (cw < 1 || ch < 1) return true; // minimized
-    if ((uint32_t)cw == s_extent.width && (uint32_t)ch == s_extent.height) return true;
-    LOG_INFO("vulkan: sync swapchain to window (was {}x{}, client={}x{})", s_extent.width, s_extent.height, cw,
-             ch);
+    VkSurfaceCapabilitiesKHR caps{};
+    if (!pfn_vkGetPhysicalDeviceSurfaceCapabilitiesKHR ||
+        pfn_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(s_phys, s_surface, &caps) != VK_SUCCESS)
+    {
+        if (!Scr_SwapchainNeedsResize(s_extent.width, s_extent.height, cw, ch, resizedFlag))
+            return true;
+        if ((uint32_t)cw == s_extent.width && (uint32_t)ch == s_extent.height) return true;
+        LOG_INFO("vulkan: sync swapchain to window (was {}x{}, client={}x{}, flag={})", s_extent.width,
+                 s_extent.height, cw, ch, resizedFlag ? 1 : 0);
+        return Vk_RecreateSwapchain(error);
+    }
+    const ScrSwapchainExtent want =
+        Scr_ChooseSwapchainExtent(caps.currentExtent.width, caps.currentExtent.height, caps.minImageExtent.width,
+                                  caps.minImageExtent.height, caps.maxImageExtent.width, caps.maxImageExtent.height,
+                                  cw, ch);
+    if (want.width == s_extent.width && want.height == s_extent.height) return true;
+    LOG_INFO("vulkan: sync swapchain to WSI/client (was {}x{}, want {}x{}, client={}x{}, caps={}x{}, flag={})",
+             s_extent.width, s_extent.height, want.width, want.height, cw, ch, caps.currentExtent.width,
+             caps.currentExtent.height, resizedFlag ? 1 : 0);
     return Vk_RecreateSwapchain(error);
 }
 

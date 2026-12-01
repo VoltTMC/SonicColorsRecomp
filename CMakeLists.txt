@@ -1038,6 +1038,24 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A7y: Wayland FS present / swapchain readback contracts / overlay separation.
+    foreach(a7y_t scr_a7y_wayland_swapchain_composite_alpha_test scr_a7y_final_swapchain_alpha_test
+                  scr_a7y_final_swapchain_colour_test scr_a7y_fullscreen_guest_to_drawable_scaling_test
+                  scr_a7y_fullscreen_viewport_scissor_test scr_a7y_overlay_game_surface_separation_test
+                  scr_a7y_presentation_sync_test scr_a7y_swapchain_recreation_state_test)
+        string(REPLACE "scr_" "" a7y_dir "${a7y_t}")
+        add_executable(${a7y_t} EXCLUDE_FROM_ALL tools/${a7y_dir}/main.cpp)
+        target_include_directories(${a7y_t} PRIVATE runtime)
+        if(LINUX)
+            target_compile_options(${a7y_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a7y_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a7y_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A7w: window handoff + swapchain / present correctness (mostly no GPU; SDL where noted).
     foreach(a7w_t scr_a7w_swapchain_extent_test scr_a7w_fullscreen_resize_test
                   scr_a7w_single_game_window_test scr_a7w_launcher_game_handoff_test
