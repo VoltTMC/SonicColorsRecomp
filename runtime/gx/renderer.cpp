@@ -4405,7 +4405,8 @@ static void DoEFBCopy()
                              "a7cTexMap={} a7cTexPix={} a7cTexShare={} a7cTexMiB={:.2f} "
                              "a7cTexIdOnly={} a7cTexEfb={} a7cSamp={} a7cTexFail={} a7cTexEnt={} "
                              "a7dMatSeal={} a7dMatShare={} a7dMatFail={} a7dShaderIds={} "
-                             "a7eClear={}/{} a7eEfb={}/{} a7eXfb={}/{} a7eFail={}/{}/{}",
+                             "a7eClear={}/{} a7eEfb={}/{} a7eXfb={}/{} a7eFail={}/{}/{} "
+                             "a7fIr={} a7fHit/miss={}/{} a7fUnique={} a7fFail={}",
                              g_framesPresented, st.draws, st.vertices, st.indices, st.pipelineHits,
                              st.pipelineMisses, st.shaderCacheHits, st.shaderCacheMisses, st.spvCompileOk,
                              st.spvCompileFail, st.texUploads, st.texCacheHits, st.texCacheHashMiss,
@@ -4423,7 +4424,9 @@ static void DoEFBCopy()
                              nr.texEfbSealed, nr.sampSealed, nr.texSealFails, nr.texCacheEntries,
                              nr.matSeals, nr.matSealShared, nr.matSealFails, nr.shaderIdentities,
                              nr.clearSeals, nr.clearExecs, nr.efbSeals, nr.efbExecs, nr.xfbSeals,
-                             nr.xfbExecs, nr.clearFails, nr.efbFails, nr.xfbFails);
+                             nr.xfbExecs, nr.clearFails, nr.efbFails, nr.xfbFails,
+                             nr.shaderIrTranslations, nr.shaderIrInternHits, nr.shaderIrInternMisses,
+                             nr.shaderIrUnique, nr.shaderIrFails);
                 }
             }
             if (clear) ClearEFB(sx, sy, sx + sw, sy + sh);

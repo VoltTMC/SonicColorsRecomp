@@ -1,4 +1,5 @@
 #include "native_render.h"
+#include "../render/native_shader_ir.h"
 
 #include <algorithm>
 #include <cstring>
@@ -420,6 +421,7 @@ struct MaterialSlot
     uint8_t pixelFormat = 0;
     bool hasShaderKeys = false;
     HostShaderIdentity* id = nullptr;
+    const NativeShader::Program* nativeShader = nullptr;
 };
 MaterialSlot s_matSlots[2]{};
 unsigned s_matWrite = 0;
@@ -467,6 +469,7 @@ void ApplyMaterialSlot(GfxDrawBatch& batch, const MaterialSlot& s)
     batch.vs = s.vs;
     batch.ps = s.ps;
     batch.hasShaderKeys = s.hasShaderKeys;
+    batch.nativeShader = s.nativeShader;
     batch.topo = s.topo;
     batch.cull = s.cull;
     batch.viewport = s.viewport;
@@ -519,6 +522,15 @@ bool SealMaterial(GfxDrawBatch& batch)
     if (NativeRender_MaterialIsSealed(batch))
     {
         s_stats.matAlreadySealed++;
+        // Refresh nativeShader from the matching slot (pointer may be unset on caller).
+        for (unsigned s = 0; s < 2; s++)
+        {
+            if (ParamsMatchSlot(batch, s_matSlots[s]) && s_matSlots[s].nativeShader)
+            {
+                batch.nativeShader = s_matSlots[s].nativeShader;
+                break;
+            }
+        }
         return true;
     }
 
@@ -605,6 +617,28 @@ bool SealMaterial(GfxDrawBatch& batch)
     dst.pixelFormat = batch.pixelFormat;
     dst.hasShaderKeys = true;
 
+    // A7f: translate sealed GX keys → host-native shader IR (immutable, shareable).
+    {
+        NativeShader::Program prog{};
+        std::string err;
+        if (!NativeShader::FromGxKeys(dst.vsKey, dst.psKey, prog, &err))
+        {
+            s_stats.shaderIrFails++;
+            dst.nativeShader = nullptr;
+        }
+        else
+        {
+            const uint64_t beforeHits = NativeShader::Stats().cacheHits;
+            const uint64_t beforeMiss = NativeShader::Stats().cacheMisses;
+            dst.nativeShader = NativeShader::Intern(prog);
+            s_stats.shaderIrTranslations++;
+            if (NativeShader::Stats().cacheHits > beforeHits)
+                s_stats.shaderIrInternHits++;
+            if (NativeShader::Stats().cacheMisses > beforeMiss)
+                s_stats.shaderIrInternMisses++;
+            s_stats.shaderIrUnique = NativeShader::Stats().uniquePrograms;
+        }
+    }
     ApplyMaterialSlot(batch, dst);
     s_matWrite++;
     s_stats.matSeals++;

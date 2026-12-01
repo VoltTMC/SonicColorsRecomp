@@ -1,12 +1,24 @@
-// Vulkan GLSL 450 generation for the GX transform/lighting unit and TEV pixel pipeline.
+// Vulkan GLSL 450 generation from host-native shader IR (A7f).
+// GX keys enter only via NativeShader_FromGxKeys at the compatibility boundary.
 #include "shadergen_glsl.h"
 #include "vertex_loader.h"
+#include "../render/native_shader_ir.h"
 
 #include <format>
 
+using NativeShader::AttrCol0;
+using NativeShader::AttrCol1;
+using NativeShader::AttrNbt;
+using NativeShader::AttrNrm;
+using NativeShader::AttrTex0;
+using NativeShader::LightChannel;
+using NativeShader::PixelProgram;
+using NativeShader::Program;
+using NativeShader::TexGenType;
+using NativeShader::VertexProgram;
+
 static void W(std::string& s, const std::string& t) { s += t; }
 
-// ---------------------------------------------------------------------- vertex shader
 static const char* kVSCommonGLSL = R"(
 #version 450
 layout(location=0) in vec3 inPos;
@@ -42,12 +54,11 @@ bool isNaN(float x) { return (floatBitsToUint(x) & 0x7FFFFFFFu) > 0x7F800000u; }
 ivec4 lightColor(uint i) { uint c = xfu(0x600u + i * 16u + 3u); return ivec4(int(c >> 24), int((c >> 16) & 0xFFu), int((c >> 8) & 0xFFu), int(c & 0xFFu)); }
 )";
 
-static void GenLightGLSL(std::string& s, uint32_t chanReg, int light, bool alpha)
+static void GenLightGLSL(std::string& s, const LightChannel& ch, int light, bool alpha)
 {
-    uint32_t diffuse = (chanReg >> 7) & 3;
-    uint32_t attn = (chanReg >> 9) & 3;
+    uint32_t diffuse = ch.diffuseMode;
+    uint32_t attn = ch.attnMode;
     std::string swz = alpha ? "a" : "rgb";
-    // GLSL: int/float (alpha) vs ivec3/vec3 (colour). HLSL uses int/float vs int3/float3.
     const char* ity = alpha ? "int" : "ivec3";
     const char* fty = alpha ? "float" : "vec3";
     std::string b = std::format("0x{:X}", 0x600 + light * 16);
@@ -79,36 +90,44 @@ static void GenLightGLSL(std::string& s, uint32_t chanReg, int light, bool alpha
                          diffuse == 2 ? "max(0.0, " : "("));
 }
 
-static void GenLightingChannelGLSL(std::string& s, const VSKey& k, int j)
+static void GenLightingChannelGLSL(std::string& s, const VertexProgram& k, int j)
 {
-    uint32_t c = k.chan[j];
-    uint32_t a = k.chan[j + 2];
+    const LightChannel& c = k.color[j];
+    const LightChannel& a = k.alpha[j];
     W(s, std::format("vec4 lighting{}(vec4 base, vec3 pos, vec3 n)\n{{\n", j));
     W(s, "\tivec4 lacc; vec3 ldir, cosAttn, distAttn; float dist, dist2, attn;\n");
-    bool cMatVtx = c & 1, aMatVtx = a & 1;
-    W(s, cMatVtx ? "\tivec4 mat = ivec4(round(base * 255.0));\n" : std::format("\tivec4 mat = ubo.materials[{}];\n", j + 2));
-    if (c & 2)
-        W(s, (c & 0x40) ? "\tlacc = ivec4(round(base * 255.0));\n" : std::format("\tlacc = ubo.materials[{}];\n", j));
+    W(s, c.matFromVertex ? "\tivec4 mat = ivec4(round(base * 255.0));\n" : std::format("\tivec4 mat = ubo.materials[{}];\n", j + 2));
+    if (c.lightingEnable)
+        W(s, c.ambFromVertex ? "\tlacc = ivec4(round(base * 255.0));\n" : std::format("\tlacc = ubo.materials[{}];\n", j));
     else
         W(s, "\tlacc = ivec4(255, 255, 255, 255);\n");
-    if (aMatVtx != cMatVtx)
-        W(s, aMatVtx ? "\tmat.w = int(round(base.w * 255.0));\n" : std::format("\tmat.w = ubo.materials[{}].w;\n", j + 2));
-    if (a & 2)
-        W(s, (a & 0x40) ? "\tlacc.w = int(round(base.w * 255.0));\n" : std::format("\tlacc.w = ubo.materials[{}].w;\n", j));
+    if (a.matFromVertex != c.matFromVertex)
+        W(s, a.matFromVertex ? "\tmat.w = int(round(base.w * 255.0));\n" : std::format("\tmat.w = ubo.materials[{}].w;\n", j + 2));
+    if (a.lightingEnable)
+        W(s, a.ambFromVertex ? "\tlacc.w = int(round(base.w * 255.0));\n" : std::format("\tlacc.w = ubo.materials[{}].w;\n", j));
     else
         W(s, "\tlacc.w = 255;\n");
-    auto mask = [](uint32_t r) { return ((r >> 2) & 0xF) | (((r >> 11) & 0xF) << 4); };
-    if (c & 2)
+    if (c.lightingEnable)
         for (int i = 0; i < 8; i++)
-            if (mask(c) & (1 << i)) { W(s, "\t{\n"); GenLightGLSL(s, c, i, false); W(s, "\t}\n"); }
-    if (a & 2)
+            if (c.lightMask & (1 << i))
+            {
+                W(s, "\t{\n");
+                GenLightGLSL(s, c, i, false);
+                W(s, "\t}\n");
+            }
+    if (a.lightingEnable)
         for (int i = 0; i < 8; i++)
-            if (mask(a) & (1 << i)) { W(s, "\t{\n"); GenLightGLSL(s, a, i, true); W(s, "\t}\n"); }
+            if (a.lightMask & (1 << i))
+            {
+                W(s, "\t{\n");
+                GenLightGLSL(s, a, i, true);
+                W(s, "\t}\n");
+            }
     W(s, "\tlacc = clamp(lacc, 0, 255);\n");
     W(s, "\treturn vec4((mat * (lacc + (lacc >> 7))) >> 8) / 255.0;\n}\n");
 }
 
-std::string GenerateVertexShaderGLSL(const VSKey& k)
+std::string NativeShader::GenerateVertexGlsl(const VertexProgram& k)
 {
     std::string s = kVSCommonGLSL;
     W(s, "layout(location=0) out vec4 outCol0;\n");
@@ -128,7 +147,7 @@ std::string GenerateVertexShaderGLSL(const VSKey& k)
     W(s, "\tuint pidx = mtx[0];\n");
     W(s, "\tvec4 pos = vec4(dot(xrow(pidx), rawpos), dot(xrow(pidx + 1u), rawpos), dot(xrow(pidx + 2u), rawpos), 1.0);\n");
     W(s, "\tuint nb = 0x400u + (pidx & 31u) * 3u;\n");
-    bool hasN = k.components & VC_NRM;
+    bool hasN = (k.attribMask & AttrNrm) != 0;
     if (hasN)
     {
         W(s, "\tvec3 n = normalize(vec3(dot(nrow(nb), inNrm), dot(nrow(nb + 3u), inNrm), dot(nrow(nb + 6u), inNrm)));\n");
@@ -138,7 +157,7 @@ std::string GenerateVertexShaderGLSL(const VSKey& k)
     else
         W(s, "\tvec3 n = vec3(0, 0, 1);\n\tvec3 _t = vec3(0, 0, 0);\n\tvec3 _b = vec3(0, 0, 0);\n");
 
-    bool c0 = k.components & VC_COL0, c1 = k.components & VC_COL1;
+    bool c0 = (k.attribMask & AttrCol0) != 0, c1 = (k.attribMask & AttrCol1) != 0;
     W(s, std::format("\tvec4 vc0 = {};\n", c0 ? "inCol0" : (c1 ? "inCol1" : "vec4(1,1,1,1)")));
     W(s, std::format("\tvec4 vc1 = {};\n", (c0 && c1) ? "inCol1" : "vec4(1,1,1,1)"));
     W(s, "\toutCol0 = lighting0(vc0, pos.xyz, n);\n");
@@ -148,25 +167,19 @@ std::string GenerateVertexShaderGLSL(const VSKey& k)
 
     for (uint32_t i = 0; i < k.numTexGens; i++)
     {
-        uint32_t info = k.texMtxInfo[i];
-        uint32_t projection = (info >> 1) & 1;
-        uint32_t inputForm = (info >> 2) & 1;
-        uint32_t type = (info >> 4) & 7;
-        uint32_t srcRow = (info >> 7) & 31;
-        uint32_t embossSrc = (info >> 12) & 7;
-        uint32_t embossLight = (info >> 15) & 7;
+        const auto& tg = k.texGens[i];
         W(s, "\t{\n\t\tvec4 coord = vec4(0.0, 0.0, 1.0, 1.0);\n");
-        switch (srcRow)
+        switch (tg.srcRow)
         {
         case 0: W(s, "\t\tcoord.xyz = rawpos.xyz;\n"); break;
         case 1: if (hasN) W(s, "\t\tcoord.xyz = inNrm;\n"); break;
         case 2: break;
-        case 3: if (k.components & VC_NBT) W(s, "\t\tcoord.xyz = inTan;\n"); break;
-        case 4: if (k.components & VC_NBT) W(s, "\t\tcoord.xyz = inBin;\n"); break;
+        case 3: if (k.attribMask & AttrNbt) W(s, "\t\tcoord.xyz = inTan;\n"); break;
+        case 4: if (k.attribMask & AttrNbt) W(s, "\t\tcoord.xyz = inBin;\n"); break;
         default:
         {
-            uint32_t t = srcRow - 5;
-            if (t < 8 && (k.components & (VC_TEX0 << t)))
+            uint32_t t = tg.srcRow - 5;
+            if (t < 8 && (k.attribMask & (AttrTex0 << t)))
             {
                 static const char* inTex[] = { "inTex0", "inTex1", "inTex2", "inTex3", "inTex4", "inTex5", "inTex6", "inTex7" };
                 W(s, std::format("\t\tcoord = vec4({0}.x, {0}.y, 1.0, 1.0);\n", inTex[t]));
@@ -174,38 +187,39 @@ std::string GenerateVertexShaderGLSL(const VSKey& k)
             break;
         }
         }
-        if (inputForm == 0) W(s, "\t\tcoord.z = 1.0;\n");
+        if (!tg.inputFormAbc1) W(s, "\t\tcoord.z = 1.0;\n");
         W(s, "\t\tif (isNaN(coord.x)) coord.x = 1.0; if (isNaN(coord.y)) coord.y = 1.0; if (isNaN(coord.z)) coord.z = 1.0;\n");
         W(s, "\t\tvec3 r;\n");
-        if (type == 0)
+        if (tg.type == TexGenType::Matrix)
         {
             W(s, std::format("\t\tuint t = mtx[{}];\n", 1 + i));
-            if (projection)
+            if (tg.projectionStq)
                 W(s, "\t\tr = vec3(dot(xrow(t), coord), dot(xrow(t + 1u), coord), dot(xrow(t + 2u), coord));\n");
             else
                 W(s, "\t\tr = vec3(dot(xrow(t), coord), dot(xrow(t + 1u), coord), 1.0);\n");
         }
-        else if (type == 1)
+        else if (tg.type == TexGenType::Emboss)
         {
-            W(s, std::format("\t\tvec3 ldir = normalize(xf3(0x{:X} + 10) - pos.xyz);\n", 0x600 + embossLight * 16));
-            W(s, std::format("\t\tr = outTex{} + vec3(dot(ldir, _t), dot(ldir, _b), 0.0);\n", embossSrc < i ? embossSrc : 0));
+            W(s, std::format("\t\tvec3 ldir = normalize(xf3(0x{:X} + 10) - pos.xyz);\n", 0x600 + tg.embossLight * 16));
+            W(s, std::format("\t\tr = outTex{} + vec3(dot(ldir, _t), dot(ldir, _b), 0.0);\n", tg.embossSrc < i ? tg.embossSrc : 0));
         }
-        else if (type == 2)
+        else if (tg.type == TexGenType::Color0)
             W(s, "\t\tr = vec3(outCol0.x, outCol0.y, 1.0);\n");
         else
             W(s, "\t\tr = vec3(outCol1.x, outCol1.y, 1.0);\n");
 
-        if (k.dualTex && type == 0)
+        if (tg.dualTex)
         {
-            uint32_t post = k.postMtxInfo[i];
-            uint32_t base = (post & 0x3F) * 4;
-            if ((post >> 8) & 1) W(s, "\t\tr = normalize(r);\n");
+            const uint32_t base = tg.postMtxBase;
+            if (tg.postNormalize) W(s, "\t\tr = normalize(r);\n");
             W(s, std::format("\t\tvec4 rp = vec4(r, 1.0);\n"
                              "\t\tr = vec3(dot(vec4(xf[0x500+{0}],xf[0x501+{0}],xf[0x502+{0}],xf[0x503+{0}]), rp), "
                              "dot(vec4(xf[0x504+{0}],xf[0x505+{0}],xf[0x506+{0}],xf[0x507+{0}]), rp), "
-                             "dot(vec4(xf[0x508+{0}],xf[0x509+{0}],xf[0x50A+{0}],xf[0x50B+{0}]), rp));\n", base));
+                             "dot(vec4(xf[0x508+{0}],xf[0x509+{0}],xf[0x50A+{0}],xf[0x50B+{0}]), rp));\n",
+                             base));
         }
-        if (type == 0) W(s, "\t\tif (r.z == 0.0) r.xy = clamp(r.xy / 2.0, vec2(-1.0, -1.0), vec2(1.0, 1.0));\n");
+        if (tg.type == TexGenType::Matrix)
+            W(s, "\t\tif (r.z == 0.0) r.xy = clamp(r.xy / 2.0, vec2(-1.0, -1.0), vec2(1.0, 1.0));\n");
         W(s, std::format("\t\toutTex{} = r;\n\t}}\n", i));
     }
 
@@ -215,7 +229,6 @@ std::string GenerateVertexShaderGLSL(const VSKey& k)
     W(s, "\tclip.z = clip.w * ubo.depthp.x + clip.z * ubo.depthp.y;\n");
     W(s, "\tclip.xy *= ubo.depthp.zw;\n");
     W(s, "\tclip.xy += ubo.pixelOffset.xy * clip.w;\n");
-    // Vulkan NDC Y is opposite D3D11; negate so GX/HLSL projection matches the EFB.
     W(s, "\tclip.y = -clip.y;\n");
     W(s, "\tgl_Position = clip;\n");
     W(s, "\toutClipFinal = clip;\n");
@@ -223,7 +236,6 @@ std::string GenerateVertexShaderGLSL(const VSKey& k)
     return s;
 }
 
-// ---------------------------------------------------------------------- pixel shader
 static const char* kColorIn[16] = {
     "prev.rgb", "prev.aaa", "c0.rgb", "c0.aaa", "c1.rgb", "c1.aaa", "c2.rgb", "c2.aaa",
     "textemp.rgb", "textemp.aaa", "rastemp.rgb", "rastemp.aaa", "ivec3(255,255,255)", "ivec3(128,128,128)", "konsttemp.rgb", "ivec3(0,0,0)",
@@ -263,7 +275,14 @@ static std::string TevRegularGLSL(const char* comp, uint32_t bias, uint32_t op, 
                        comp, biasT[bias], scaleL[scale], op ? '-' : '+', scale != 3 ? lerpBias[op] : "", scaleR[scale]);
 }
 
-std::string GeneratePixelShaderGLSL(const PSKey& k)
+static std::string SwapStr(const PixelProgram& k, uint32_t table)
+{
+    char str[5] = { kSwz[k.swap[table][0] & 3], kSwz[k.swap[table][1] & 3], kSwz[k.swap[table][2] & 3],
+                    kSwz[k.swap[table][3] & 3], 0 };
+    return std::string(str);
+}
+
+std::string NativeShader::GeneratePixelGlsl(const PixelProgram& k)
 {
     std::string s;
     W(s, R"(#version 450
@@ -322,12 +341,9 @@ ivec4 sampleTex(uint m, ivec2 uv)
     {
         int map = -1;
         for (uint32_t st = 0; st < k.numTevStages && map < 0; st++)
-        {
-            uint32_t ord = (k.tevOrder[st / 2] >> ((st & 1) * 12)) & 0xFFF;
-            if (((ord >> 3) & 7) == t) map = ord & 7;
-        }
+            if (k.stages[st].texcoord == t) map = k.stages[st].texmap;
         for (uint32_t is = 0; is < k.numIndStages && map < 0; is++)
-            if (((k.indOrder >> (6 * is + 3)) & 7) == t) map = (k.indOrder >> (6 * is)) & 7;
+            if (k.ind[is].texcoord == t) map = k.ind[is].texmap;
         if (map < 0) map = 0;
         W(s, std::format("\tvec2 uvf{0} = (inTex{0}.z == 0.0) ? inTex{0}.xy : inTex{0}.xy / inTex{0}.z;\n", t));
         W(s, std::format("\tivec2 fixpoint_uv{0} = ivec2(uvf{0} * vec2(ps.texDim[{1}].xy) * 128.0);\n", t, map));
@@ -335,8 +351,8 @@ ivec4 sampleTex(uint m, ivec2 uv)
 
     for (uint32_t is = 0; is < k.numIndStages; is++)
     {
-        uint32_t map = (k.indOrder >> (6 * is)) & 7;
-        uint32_t coord = (k.indOrder >> (6 * is + 3)) & 7;
+        const uint32_t map = k.ind[is].texmap;
+        const uint32_t coord = k.ind[is].texcoord;
         if (coord < k.numTexGens)
         {
             W(s, std::format("\tivec2 indcoord{0} = fixpoint_uv{1} >> ps.indScale[{0}].xy;\n", is, coord));
@@ -348,31 +364,28 @@ ivec4 sampleTex(uint m, ivec2 uv)
 
     for (uint32_t n = 0; n < k.numTevStages; n++)
     {
-        uint32_t ord = (k.tevOrder[n / 2] >> ((n & 1) * 12)) & 0xFFF;
-        uint32_t texmap = ord & 7, texcoord = (ord >> 3) & 7, texEnable = (ord >> 6) & 1, chan = (ord >> 7) & 7;
+        const auto& st = k.stages[n];
+        uint32_t texmap = st.texmap, texcoord = st.texcoord, chan = st.rasChannel;
         bool hasCoord = texcoord < k.numTexGens;
         if (!hasCoord) texcoord = 0;
-        uint32_t ind = k.tevInd[n];
-        uint32_t bt = ind & 3, fmt = (ind >> 2) & 3, bias = (ind >> 4) & 7, bs = (ind >> 7) & 3, mid = (ind >> 9) & 15;
-        uint32_t sw = (ind >> 13) & 7, tw = (ind >> 16) & 7, fb = (ind >> 20) & 1;
         W(s, std::format("\t// stage {}\n", n));
-        bool hasInd = bt < k.numIndStages;
-        if (hasInd && bs != 0)
+        bool hasInd = st.indBt < k.numIndStages;
+        if (hasInd && st.indBs != 0)
         {
             static const char* sel[4] = { "", "x", "y", "z" };
             static const char shift[4] = { '0', '5', '4', '3' };
-            W(s, std::format("\talphabump = (iindtex{}.{} << {}) & 248;\n", bt, sel[bs], shift[fmt]));
+            W(s, std::format("\talphabump = (iindtex{}.{} << {}) & 248;\n", st.indBt, sel[st.indBs], shift[st.indFmt]));
         }
-        if (hasInd && (mid & 3) != 0 && k.numTexGens > 0)
+        if (hasInd && (st.indMid & 3) != 0 && k.numTexGens > 0)
         {
             static const char fshift[4] = { '0', '3', '4', '5' };
-            W(s, std::format("\tivec3 iindtevcrd{0} = iindtex{1} >> {2};\n", n, bt, fshift[fmt]));
+            W(s, std::format("\tivec3 iindtevcrd{0} = iindtex{1} >> {2};\n", n, st.indBt, fshift[st.indFmt]));
             static const char* bfield[8] = { "", "x", "y", "xy", "z", "xz", "yz", "xyz" };
-            const char* badd = fmt == 0 ? "-128" : "1";
-            if (bias)
-                W(s, std::format("\tiindtevcrd{}.{} += {};\n", n, bfield[bias], badd));
-            uint32_t mtxIdx = 2 * ((mid & 3) - 1);
-            uint32_t mtxId = mid >> 2;
+            const char* badd = st.indFmt == 0 ? "-128" : "1";
+            if (st.indBias)
+                W(s, std::format("\tiindtevcrd{}.{} += {};\n", n, bfield[st.indBias], badd));
+            uint32_t mtxIdx = 2 * ((st.indMid & 3) - 1);
+            uint32_t mtxId = st.indMid >> 2;
             if (mtxId == 0)
                 W(s, std::format("\tivec2 indtevtrans{0} = ivec2(idot(ps.indMtx[{1}].xyz, iindtevcrd{0}), idot(ps.indMtx[{2}].xyz, iindtevcrd{0})) >> 3;\n", n, mtxIdx, mtxIdx + 1));
             else if (mtxId == 1)
@@ -392,49 +405,35 @@ ivec4 sampleTex(uint m, ivec2 uv)
                 else if (w >= 6) W(s, std::format("\twrappedcoord.{} = 0;\n", c));
                 else W(s, std::format("\twrappedcoord.{0} = fixpoint_uv{1}.{0} & ({2} - 1);\n", c, texcoord, wrapStart[w - 1]));
             };
-            wrap(sw, "x");
-            wrap(tw, "y");
-            W(s, std::format("\ttevcoord.xy {}= wrappedcoord + indtevtrans{};\n", fb ? "+" : "", n));
+            wrap(st.indSw, "x");
+            wrap(st.indTw, "y");
+            W(s, std::format("\ttevcoord.xy {}= wrappedcoord + indtevtrans{};\n", st.indAddPrev ? "+" : "", n));
             W(s, "\ttevcoord.xy = (tevcoord.xy << 8) >> 8;\n");
         }
 
-        uint32_t cc = k.colorComb[n], ac = k.alphaComb[n];
-        uint32_t ca = (cc >> 12) & 15, cb = (cc >> 8) & 15, ccc = (cc >> 4) & 15, cd = cc & 15;
-        uint32_t aa = (ac >> 13) & 7, ab = (ac >> 10) & 7, acc = (ac >> 7) & 7, ad = (ac >> 4) & 7;
-        uint32_t rswap = ac & 3, tswap = (ac >> 2) & 3;
-        auto swapStr = [&](uint32_t table) {
-            uint32_t rg = k.ksel[table * 2], ba = k.ksel[table * 2 + 1];
-            char str[5] = { kSwz[rg & 3], kSwz[(rg >> 2) & 3], kSwz[ba & 3], kSwz[(ba >> 2) & 3], 0 };
-            return std::string(str);
-        };
+        uint32_t ca = st.colorA, cb = st.colorB, ccc = st.colorC, cd = st.colorD;
+        uint32_t aa = st.alphaA, ab = st.alphaB, acc = st.alphaC, ad = st.alphaD;
         bool usesRas = ca == 10 || ca == 11 || cb == 10 || cb == 11 || ccc == 10 || ccc == 11 || cd == 10 || cd == 11 ||
                        aa == 5 || ab == 5 || acc == 5 || ad == 5;
         if (usesRas)
-            W(s, std::format("\trastemp = {}.{};\n", kRas[chan], swapStr(rswap)));
-        if (texEnable && k.numTexGens > 0)
-            W(s, std::format("\ttextemp = sampleTex({}, tevcoord.xy).{};\n", texmap, swapStr(tswap)));
+            W(s, std::format("\trastemp = {}.{};\n", kRas[chan], SwapStr(k, st.rasSwap)));
+        if (st.texEnable && k.numTexGens > 0)
+            W(s, std::format("\ttextemp = sampleTex({}, tevcoord.xy).{};\n", texmap, SwapStr(k, st.texSwap)));
         else if (k.numTexGens == 0)
             W(s, "\ttextemp = ivec4(0,0,0,0);\n");
         else
             W(s, "\ttextemp = ivec4(255,255,255,255);\n");
         bool usesK = ca == 14 || cb == 14 || ccc == 14 || cd == 14 || aa == 6 || ab == 6 || acc == 6 || ad == 6;
         if (usesK)
-        {
-            uint32_t ks = k.ksel[n / 2];
-            uint32_t kc = (n & 1) ? (ks >> 14) & 31 : (ks >> 4) & 31;
-            uint32_t ka = (n & 1) ? (ks >> 19) & 31 : (ks >> 9) & 31;
-            W(s, std::format("\tkonsttemp = ivec4({}, {});\n", kKC[kc], kKA[ka]));
-        }
+            W(s, std::format("\tkonsttemp = ivec4({}, {});\n", kKC[st.konstColorSel], kKA[st.konstAlphaSel]));
         W(s, std::format("\ttevin_a = ivec4({}, {}) & ivec4(255,255,255,255);\n", kColorIn[ca], kAlphaIn[aa]));
         W(s, std::format("\ttevin_b = ivec4({}, {}) & ivec4(255,255,255,255);\n", kColorIn[cb], kAlphaIn[ab]));
         W(s, std::format("\ttevin_c = ivec4({}, {}) & ivec4(255,255,255,255);\n", kColorIn[ccc], kAlphaIn[acc]));
         W(s, std::format("\ttevin_d = ivec4({}, {});\n", kColorIn[cd], kAlphaIn[ad]));
 
-        uint32_t cbias = (cc >> 16) & 3, cop = (cc >> 18) & 1, cclamp = (cc >> 19) & 1, cscale = (cc >> 20) & 3, cdest = (cc >> 22) & 3;
-        uint32_t abias = (ac >> 16) & 3, aop = (ac >> 18) & 1, aclamp = (ac >> 19) & 1, ascale = (ac >> 20) & 3, adest = (ac >> 22) & 3;
-        W(s, std::format("\t{}.rgb = clamp(", kOut[cdest]));
-        if (cbias != 3)
-            W(s, TevRegularGLSL("rgb", cbias, cop, cscale));
+        W(s, std::format("\t{}.rgb = clamp(", kOut[st.colorDest]));
+        if (st.colorBias != 3)
+            W(s, TevRegularGLSL("rgb", st.colorBias, st.colorOp, st.colorScale));
         else
         {
             static const char* gt[4] = {
@@ -447,12 +446,12 @@ ivec4 sampleTex(uint m, ivec2 uv)
                 "((idot(tevin_a.rgb, ivec3(1,256,0)) == idot(tevin_b.rgb, ivec3(1,256,0))) ? tevin_c.rgb : ivec3(0,0,0))",
                 "((idot(tevin_a.rgb, ivec3(1,256,65536)) == idot(tevin_b.rgb, ivec3(1,256,65536))) ? tevin_c.rgb : ivec3(0,0,0))",
                 "((ivec3(1,1,1) - sign(abs(tevin_a.rgb - tevin_b.rgb))) * tevin_c.rgb)" };
-            W(s, std::format("tevin_d.rgb + {}", cop ? eq[cscale] : gt[cscale]));
+            W(s, std::format("tevin_d.rgb + {}", st.colorOp ? eq[st.colorScale] : gt[st.colorScale]));
         }
-        W(s, cclamp ? ", ivec3(0,0,0), ivec3(255,255,255));\n" : ", ivec3(-1024,-1024,-1024), ivec3(1023,1023,1023));\n");
-        W(s, std::format("\t{}.a = clamp(", kOut[adest]));
-        if (abias != 3)
-            W(s, TevRegularGLSL("a", abias, aop, ascale));
+        W(s, st.colorClamp ? ", ivec3(0,0,0), ivec3(255,255,255));\n" : ", ivec3(-1024,-1024,-1024), ivec3(1023,1023,1023));\n");
+        W(s, std::format("\t{}.a = clamp(", kOut[st.alphaDest]));
+        if (st.alphaBias != 3)
+            W(s, TevRegularGLSL("a", st.alphaBias, st.alphaOp, st.alphaScale));
         else
         {
             static const char* gt[4] = {
@@ -465,47 +464,43 @@ ivec4 sampleTex(uint m, ivec2 uv)
                 "((idot(tevin_a.rgb, ivec3(1,256,0)) == idot(tevin_b.rgb, ivec3(1,256,0))) ? tevin_c.a : 0)",
                 "((idot(tevin_a.rgb, ivec3(1,256,65536)) == idot(tevin_b.rgb, ivec3(1,256,65536))) ? tevin_c.a : 0)",
                 "((tevin_a.a == tevin_b.a) ? tevin_c.a : 0)" };
-            W(s, std::format("tevin_d.a + {}", aop ? eq[ascale] : gt[ascale]));
+            W(s, std::format("tevin_d.a + {}", st.alphaOp ? eq[st.alphaScale] : gt[st.alphaScale]));
         }
-        W(s, aclamp ? ", 0, 255);\n" : ", -1024, 1023);\n");
+        W(s, st.alphaClamp ? ", 0, 255);\n" : ", -1024, 1023);\n");
     }
     W(s, "\tprev = prev & 255;\n");
 
-  {
-        uint32_t comp0 = k.alphaFunc & 7, comp1 = (k.alphaFunc >> 3) & 7, logic = (k.alphaFunc >> 6) & 3;
+    {
         static const char* f[8] = { "(false)", "(prev.a < {})", "(prev.a == {})", "(prev.a <= {})", "(prev.a > {})", "(prev.a != {})", "(prev.a >= {})", "(true)" };
         static const char* lg[4] = { " && ", " || ", " != ", " == " };
-        bool always = (logic == 0 && comp0 == 7 && comp1 == 7) || (logic == 1 && (comp0 == 7 || comp1 == 7));
+        bool always = (k.alphaLogic == 0 && k.alphaComp0 == 7 && k.alphaComp1 == 7) ||
+                      (k.alphaLogic == 1 && (k.alphaComp0 == 7 || k.alphaComp1 == 7));
         if (!always)
         {
-            std::string a0 = std::vformat(f[comp0], std::make_format_args("ps.alphaRef.x"));
-            std::string a1 = std::vformat(f[comp1], std::make_format_args("ps.alphaRef.y"));
-            W(s, std::format("\tif (!({}{}{})) discard;\n", a0, lg[logic], a1));
+            std::string a0 = std::vformat(f[k.alphaComp0], std::make_format_args("ps.alphaRef.x"));
+            std::string a1 = std::vformat(f[k.alphaComp1], std::make_format_args("ps.alphaRef.y"));
+            W(s, std::format("\tif (!({}{}{})) discard;\n", a0, lg[k.alphaLogic], a1));
         }
     }
     W(s, "\tif (prev.a == 1) prev.a = 0;\n");
 
     W(s, "\tint zCoord = int(ps.depthParams.x) + int((inClipPos.z / inClipPos.w) * ps.depthParams.y);\n");
     W(s, "\tzCoord = clamp(zCoord, 0, 16777215);\n");
-    uint32_t zop = (k.zTexType >> 2) & 3;
-    if (zop != 0 && k.numTevStages > 0)
+    if (k.zTexOp != 0 && k.numTevStages > 0)
     {
-        W(s, std::format("\tzCoord = idot(ps.zBias[0], textemp) + ps.zBias[1].w {};\n", zop == 1 ? "+ zCoord" : ""));
+        W(s, std::format("\tzCoord = idot(ps.zBias[0], textemp) + ps.zBias[1].w {};\n", k.zTexOp == 1 ? "+ zCoord" : ""));
         W(s, "\tzCoord = zCoord & 0xFFFFFF;\n");
     }
     if (k.perPixelDepth) W(s, "\tgl_FragDepth = float(zCoord) / 16777216.0;\n");
 
-    uint32_t fsel = k.fogType & 7, fproj = (k.fogType >> 3) & 1, frange = (k.fogType >> 4) & 1;
-    if (fsel >= 2)
+    if (k.fogSel >= 2)
     {
-        if (fproj == 0)
+        if (!k.fogPerspective)
             W(s, "\tfloat ze = (ps.fogF.x * 16777216.0) / float(ps.fogI.y - (zCoord >> ps.fogI.w));\n");
         else
             W(s, "\tfloat ze = ps.fogF.x * float(zCoord) / 16777216.0;\n");
-        if (frange)
+        if (k.fogRangeAdj)
         {
-            // Match D3D11: fogF.w is viewport width in pixels; HLSL uses SV_Position.x
-            // (pixel X). inClipFinal.x is clip-space and over-scales offset → full fog.
             W(s, "\tfloat offset = (2.0 * (gl_FragCoord.x / ps.fogF.w)) - 1.0 - ps.fogF.z;\n"
                  "\tfloat floatindex = clamp(9.0 - abs(offset) * 9.0, 0.0, 9.0);\n"
                  "\tuint indexlower = uint(floatindex); uint indexupper = indexlower + 1u;\n"
@@ -515,7 +510,7 @@ ivec4 sampleTex(uint m, ivec2 uv)
                  "\tze *= sqrt(offset * offset + kk * kk) / kk;\n");
         }
         W(s, "\tfloat fog = clamp(ze - ps.fogF.y, 0.0, 1.0);\n");
-        switch (fsel)
+        switch (k.fogSel)
         {
         case 4: W(s, "\tfog = 1.0 - exp2(-8.0 * fog);\n"); break;
         case 5: W(s, "\tfog = 1.0 - exp2(-8.0 * fog * fog);\n"); break;
@@ -535,4 +530,24 @@ ivec4 sampleTex(uint m, ivec2 uv)
         W(s, rgba6 ? "\toutColor.a = float(prev.a >> 2) / 63.0;\n" : "\toutColor.a = float(prev.a) / 255.0;\n");
     W(s, "}\n");
     return s;
+}
+
+// Compatibility wrappers: GX keys → native IR → GLSL (no live g_gx).
+std::string GenerateVertexShaderGLSL(const VSKey& key)
+{
+    Program prog{};
+    std::string err;
+    if (!NativeShader::FromGxKeys(key, PSKey{}, prog, &err))
+        return {};
+    return NativeShader::GenerateVertexGlsl(prog.vs);
+}
+
+std::string GeneratePixelShaderGLSL(const PSKey& key)
+{
+    Program prog{};
+    std::string err;
+    VSKey emptyVs{};
+    if (!NativeShader::FromGxKeys(emptyVs, key, prog, &err))
+        return {};
+    return NativeShader::GeneratePixelGlsl(prog.ps);
 }

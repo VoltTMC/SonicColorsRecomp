@@ -1,0 +1,174 @@
+#pragma once
+// A7f — Host-native shader / material IR (backend-independent).
+//
+// GX state is translated at the compatibility boundary into this immutable
+// representation. The Vulkan GLSL generator consumes NativeShaderProgram only —
+// not g_gx, BP/CP/XF registers, or raw GX key bitfields.
+//
+// VSKey/PSKey remain the GX-shaped adapter produced by BuildVSKey/BuildPSKey;
+// NativeShader_FromGxKeys is the sole bridge into this IR.
+#include <cstdint>
+#include <cstring>
+#include <string>
+
+struct VSKey;
+struct PSKey;
+
+namespace NativeShader
+{
+
+// Host vertex attribute presence (mirrors loader VC_* bits as a host mask).
+enum VertAttrib : uint32_t
+{
+    AttrPos3 = 1u << 0,
+    AttrNrm = 1u << 1,
+    AttrNbt = 1u << 2,
+    AttrCol0 = 1u << 3,
+    AttrCol1 = 1u << 4,
+    AttrPosMtx = 1u << 5,
+    AttrTex0 = 1u << 8, // bits 8..15 = texcoords
+    AttrTexMtx0 = 1u << 16,
+};
+
+enum class TexGenType : uint8_t
+{
+    Matrix = 0,
+    Emboss = 1,
+    Color0 = 2,
+    Color1 = 3,
+};
+
+enum class FogMode : uint8_t
+{
+    Off = 0,
+    Lin = 2,
+    Exp = 4,
+    Exp2 = 5,
+    BackwardsExp = 6,
+    BackwardsExp2 = 7,
+};
+
+struct LightChannel
+{
+    bool matFromVertex = false;
+    bool lightingEnable = false;
+    bool ambFromVertex = false;
+    uint8_t lightMask = 0;   // bit i → light i
+    uint8_t diffuseMode = 0; // 0=none,1=sign,2=clamp
+    uint8_t attnMode = 0;    // 0=spec,1=spot,2=none,3=dir
+};
+
+struct TexGen
+{
+    bool projectionStq = false;
+    bool inputFormAbc1 = false; // false → force z=1 (ab11)
+    TexGenType type = TexGenType::Matrix;
+    uint8_t srcRow = 0;
+    uint8_t embossSrc = 0;
+    uint8_t embossLight = 0;
+    bool dualTex = false;
+    bool postNormalize = false;
+    uint8_t postMtxBase = 0; // float index into XF post-matrix region / 1
+};
+
+struct VertexProgram
+{
+    uint32_t attribMask = 0;
+    uint32_t numTexGens = 0;
+    uint32_t numColorChans = 0;
+    LightChannel color[2]{}; // lighting0/1 colour half
+    LightChannel alpha[2]{}; // lighting0/1 alpha half
+    TexGen texGens[8]{};
+};
+
+struct TevStage
+{
+    uint8_t texmap = 0;
+    uint8_t texcoord = 0;
+    bool texEnable = false;
+    uint8_t rasChannel = 0;
+
+    uint8_t indBt = 0;
+    uint8_t indFmt = 0;
+    uint8_t indBias = 0;
+    uint8_t indBs = 0;
+    uint8_t indMid = 0;
+    uint8_t indSw = 0;
+    uint8_t indTw = 0;
+    bool indAddPrev = false;
+
+    uint8_t colorA = 0, colorB = 0, colorC = 0, colorD = 0;
+    uint8_t alphaA = 0, alphaB = 0, alphaC = 0, alphaD = 0;
+    uint8_t rasSwap = 0, texSwap = 0;
+    uint8_t colorBias = 0, colorOp = 0, colorClamp = 0, colorScale = 0, colorDest = 0;
+    uint8_t alphaBias = 0, alphaOp = 0, alphaClamp = 0, alphaScale = 0, alphaDest = 0;
+    uint8_t konstColorSel = 0, konstAlphaSel = 0;
+};
+
+struct IndStage
+{
+    uint8_t texmap = 0;
+    uint8_t texcoord = 0;
+};
+
+struct PixelProgram
+{
+    uint32_t numTevStages = 0;
+    uint32_t numTexGens = 0;
+    uint32_t numIndStages = 0;
+    TevStage stages[16]{};
+    IndStage ind[4]{};
+    // Swap tables: 4 tables × rgba component indices (0..3).
+    uint8_t swap[4][4]{};
+    uint8_t alphaComp0 = 7, alphaComp1 = 7, alphaLogic = 0;
+    uint8_t zTexType = 0; // 0..3
+    uint8_t zTexOp = 0;   // 0=off,1=add,2=replace
+    uint8_t fogSel = 0;
+    bool fogPerspective = false;
+    bool fogRangeAdj = false;
+    uint8_t pixelFormat = 0;
+    bool dstAlphaEnable = false;
+    bool perPixelDepth = false;
+    uint32_t texIsDepthMask = 0;
+};
+
+// Immutable host shader-program identity (no Vulkan handles, no guest pointers).
+struct Program
+{
+    VertexProgram vs{};
+    PixelProgram ps{};
+
+    bool operator==(const Program& o) const { return std::memcmp(this, &o, sizeof(*this)) == 0; }
+    bool operator!=(const Program& o) const { return !(*this == o); }
+};
+
+struct TranslateStats
+{
+    uint64_t translations = 0;
+    uint64_t uniquePrograms = 0;
+    uint64_t cacheHits = 0;
+    uint64_t cacheMisses = 0;
+    uint64_t collisions = 0;
+    uint64_t fails = 0;
+};
+
+const TranslateStats& Stats();
+void ResetStats();
+
+// GX-shaped keys → host IR (compatibility boundary). Fails only on impossible counts.
+bool FromGxKeys(const VSKey& vs, const PSKey& ps, Program& out, std::string* error = nullptr);
+
+// Deterministic FNV-1a over the canonical Program bytes (lookup accelerator only).
+uint64_t Hash(const Program& p);
+
+// Intern shared immutable copy; returns pointer valid until process exit / ResetIntern.
+// Equality is memcmp; hash collisions fall back to equality scan.
+const Program* Intern(const Program& p);
+
+// Generate GLSL from native IR (Vulkan path).
+std::string GenerateVertexGlsl(const VertexProgram& vs);
+std::string GeneratePixelGlsl(const PixelProgram& ps);
+std::string GenerateVertexGlsl(const Program& p);
+std::string GeneratePixelGlsl(const Program& p);
+
+} // namespace NativeShader

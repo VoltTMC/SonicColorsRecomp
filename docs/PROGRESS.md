@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-01 — A7f: host-native shader / material IR
+
+**Direct `main`.** Introduces `runtime/render/native_shader_ir.*`: GX `VSKey`/`PSKey` → typed immutable `NativeShader::Program`; Vulkan GLSL generation consumes IR only (no live `g_gx` / key bitfields). SealMaterial interns IR onto `GfxDrawBatch`. Sync / A5o–A5p caches / A7a–A7e ownership unchanged. `scr_a7f_native_shader_ir_test` + A7a–A7e regression. Docs `A7F_*`. RTX 3080 smoke; no speedup claimed. A5q outdoor visuals still unsigned-off.
+
 ## 2026-12-01 — A7e: native clear / EFB / XFB facades
 
 **Direct `main`.** Extends NativeRender with sealed `NativeClearRequest` / `NativeEfbCopyRequest` / `NativeXfbPresentRequest`; Vulkan clear/EFB-copy/XFB-present go through `NativeRender_Clear` / `CopyEfb` / `PresentXfb`. EFB dest RAM fingerprint captured at the GX boundary; Sync / VI pacing / A5q retirement unchanged. `scr_a7e_{clear,efb,xfb}_facade_test` + A7a–A7d regression. Docs `A7E_*`. RTX 3080 smoke; no speedup claimed. A5q outdoor visuals still unsigned-off.

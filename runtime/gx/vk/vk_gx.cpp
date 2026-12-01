@@ -16,6 +16,7 @@
 #include "../video.h"
 #include "../shadergen.h"
 #include "../shadergen_glsl.h"
+#include "../../render/native_shader_ir.h"
 #include "../vertex_loader.h"
 
 #include <algorithm>
@@ -1347,8 +1348,18 @@ static VkSampler GetOrCreateSampler(const GfxTexBind& t)
 }
 
 static bool GetOrCreateShaderModules(const VSKey& vsKey, const PSKey& psKey, VkShaderModule& vsMod,
-                                     VkShaderModule& fsMod, std::string& err, uint64_t vh, uint64_t ph)
+                                     VkShaderModule& fsMod, std::string& err, uint64_t vh, uint64_t ph,
+                                     const NativeShader::Program* nativeProg)
 {
+    // A7f: generate from host-native IR. Translate here if the batch did not seal one.
+    NativeShader::Program localProg{};
+    const NativeShader::Program* prog = nativeProg;
+    if (!prog)
+    {
+        if (!NativeShader::FromGxKeys(vsKey, psKey, localProg, &err))
+            return false;
+        prog = &localProg;
+    }
     {
         const uint64_t tL0 = MonoNs();
         auto it = s_vsModuleCache.find(vh);
@@ -1362,12 +1373,12 @@ static bool GetOrCreateShaderModules(const VSKey& vsKey, const PSKey& psKey, VkS
         {
             s_stats.shaderCacheMisses++;
             const uint64_t tC0 = MonoNs();
-            std::string glsl = GenerateVertexShaderGLSL(vsKey);
+            std::string glsl = NativeShader::GenerateVertexGlsl(prog->vs);
             std::vector<uint32_t> spv;
             if (!VkSpv_CompileGlsl(glsl, "vert", spv, err))
             {
-                LOG_ERROR("vulkan gx: VS SPIR-V failed numTexGens={} numColorChans={} dualTex={}: {}", vsKey.numTexGens,
-                          vsKey.numColorChans, vsKey.dualTex, err);
+                LOG_ERROR("vulkan gx: VS SPIR-V failed numTexGens={} numColorChans={}: {}", prog->vs.numTexGens,
+                          prog->vs.numColorChans, err);
                 return false;
             }
             vsMod = MakeModule(spv.data(), (uint32_t)spv.size());
@@ -1394,12 +1405,12 @@ static bool GetOrCreateShaderModules(const VSKey& vsKey, const PSKey& psKey, VkS
         {
             s_stats.shaderCacheMisses++;
             const uint64_t tC0 = MonoNs();
-            std::string glsl = GeneratePixelShaderGLSL(psKey);
+            std::string glsl = NativeShader::GeneratePixelGlsl(prog->ps);
             std::vector<uint32_t> spv;
             if (!VkSpv_CompileGlsl(glsl, "frag", spv, err))
             {
                 LOG_ERROR("vulkan gx: PS SPIR-V failed numTevStages={} numTexGens={} numIndStages={}: {}",
-                          psKey.numTevStages, psKey.numTexGens, psKey.numIndStages, err);
+                          prog->ps.numTevStages, prog->ps.numTexGens, prog->ps.numIndStages, err);
                 return false;
             }
             fsMod = MakeModule(spv.data(), (uint32_t)spv.size());
@@ -2900,7 +2911,8 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
         {
             if (a5oSh) s_stats.shStickyMiss++;
             if (a5pLook) s_stats.shLastMiss++;
-            if (!GetOrCreateShaderModules(batch.vsKey, batch.psKey, vsMod, fsMod, error, vsHash, psHash))
+            if (!GetOrCreateShaderModules(batch.vsKey, batch.psKey, vsMod, fsMod, error, vsHash, psHash,
+                                          batch.nativeShader))
                 return true; // skip draw on compile failure
             shResolved = true;
         }

@@ -5,6 +5,7 @@
 // A4e: carries full VSKey/PSKey TEV IR + multi-texture binds (not Stage-B tex0-only).
 #include "shadergen.h"
 #include "vertex_loader.h"
+#include "../render/native_shader_ir.h"
 
 #include <cstdint>
 
@@ -108,6 +109,8 @@ struct GfxDrawBatch
     VSKey vsKey{};
     PSKey psKey{};
     bool hasShaderKeys = false;
+    // A7f: host-native shader IR (interned). Null until SealMaterial / FromGxKeys.
+    const NativeShader::Program* nativeShader = nullptr;
 
     // Up to 8 GX texture maps. Stages select maps via PSKey tevOrder.
     GfxTexBind tex[8]{};

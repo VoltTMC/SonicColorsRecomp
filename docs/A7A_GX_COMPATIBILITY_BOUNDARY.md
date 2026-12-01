@@ -23,6 +23,7 @@ Vulkan records draws from a sealed batch and executes clear/EFB/XFB from sealed
 | `tex[]` pixels / sampler | Host pixel cache + value sampler fields (A7c) | Shared by `(key,contentHash)`; no guest texels |
 | `xfmem` | Host snapshot arena after seal | Independent of later `g_gx` / guest mutation |
 | `vsKey` / `psKey` | Shared host shader-identity cache (A7d) | Equality via `memcmp`; hash accelerator only |
+| `nativeShader` | Interned `NativeShader::Program` (A7f) | Typed IR; GLSL gen must not read GX keys |
 | `vs` / `ps` + blend/depth/cull/vp | Per-draw material slot (A7d) | Independent when identities are shared |
 | Resource handles inside VK | Frame/fence lifetime | Host-owned (`VkGx` caches); retirement after fences (A5q) |
 

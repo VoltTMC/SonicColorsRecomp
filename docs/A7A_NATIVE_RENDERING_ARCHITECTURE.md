@@ -13,8 +13,9 @@ Recompiled DOL / GX SDK (CPU fiber)
   → RunCommands: CP / XF / BP / prim                   [gx_fifo.cpp → g_gx]
   → Render_Draw → VertexLoader_Decode                  [renderer.cpp, vertex_loader.*]
   → FlushVulkan → GfxDrawBatch                         [gfx_draw.h]
-  → NativeRender_SealDrawBatch / SubmitDraw            [native_render.*]  ← A7a–A7d (XF/geom/tex/material)
-  → VkGx_Draw → rings / descriptors / vkCmdDrawIndexed [vk/vk_gx.cpp]
+  → NativeRender_SealDrawBatch / SubmitDraw            [native_render.*]  ← A7a–A7d + A7f IR
+  → NativeShader_FromGxKeys / Intern                   [render/native_shader_ir.*] ← A7f
+  → VkGx_Draw → Generate*Glsl(IR) / rings / draw       [vk/vk_gx.cpp]
   → NativeRender_Clear / CopyEfb / PresentXfb          [native_render.*]  ← A7e
   → VkGx_ClearEfb / CopyEfbToTexture / PresentXfb      [vk/vk_gx.cpp]
 ```
@@ -28,6 +29,7 @@ D3D11 still uses `Flush()` → direct D3D binds (not the A7a seal path). Vulkan 
 | `batch.verts` / `indices` | **A7b:** NativeRender ping-pong snapshots; VK copies into rings during Sync submit | Host-owned |
 | `batch.tex[]` | **A7c:** shared host pixel cache + sealed sampler values; EFB/identity-only without rgba | Host-owned |
 | `batch.vsKey` / `psKey` / `vs` / `ps` / blend·depth | **A7d:** shared shader identity + per-draw param slots | Host-owned |
+| `batch.nativeShader` | **A7f:** typed `NativeShader::Program` for Vulkan GLSL | Host-owned |
 | `batch.xfmem` | **A7a:** host snapshot in `NativeRender` (never `g_gx.xfmem`) | Host-owned |
 | `vs` / `ps` / `vsKey` / `psKey` | Value members of batch | Host-owned (keys still GX-shaped IR) |
 | viewport / scissor / cull / topo / blend | Copied scalars on batch | Host-owned |
@@ -57,9 +59,9 @@ TEV keys remain GX IR (“translate once” later). **A7e:** clears / EFB copies
 
 ## 5. Vertical slices
 
-**A7a–A7e:** seal XF, geom, textures/samplers, material/shader keys; clear/EFB/XFB facades. Sync submission unchanged.
+**A7a–A7f:** seal XF, geom, textures/samplers, material keys; native shader IR; clear/EFB/XFB facades. Sync submission unchanged.
 
-Always on (no env flag). See A7B–A7E docs and [`A7D_NATIVE_MATERIAL_OWNERSHIP.md`](A7D_NATIVE_MATERIAL_OWNERSHIP.md).
+Always on (no env flag). See A7B–A7F docs and [`A7F_NATIVE_SHADER_IR.md`](A7F_NATIVE_SHADER_IR.md).
 
 ## 6. Evidence (RTX 3080, 2026-12-01)
 
@@ -80,7 +82,7 @@ A7a does **not** claim a speedup vs pre-seal Vulkan. Seal cost is one XF snapsho
 - TEV keys / blend packing still GX-shaped on the batch.  
 - D3D11 Flush still uploads XF from `g_gx` directly (non-primary path); D3D clear/EFB/XFB not on NativeRender.  
 - Geom/tex/material seals add host snapshots before existing VK uploads; A5q image retirement unchanged.  
-- Shader keys remain GX-shaped IR (`VSKey`/`PSKey`) — canonical host copies, not a new shading model.  
+- `VSKey`/`PSKey` remain GX-shaped adapters; Vulkan GLSL consumes `NativeShader::Program` (A7f). D3D11 HLSL still uses keys.  
 - `VkGx_LookupEfbCopy` may still hash guest RAM for cross-frame freshness (see A7E ownership doc).
 
 ## Related

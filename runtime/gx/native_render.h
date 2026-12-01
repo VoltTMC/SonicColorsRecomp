@@ -64,6 +64,13 @@ struct NativeRenderStats
     uint64_t matEmpty = 0;          // no shader keys needed (empty geom)
     uint64_t shaderIdentities = 0;  // unique canonical VSKey+PSKey entries
 
+    // A7f native shader IR
+    uint64_t shaderIrTranslations = 0;
+    uint64_t shaderIrInternHits = 0;
+    uint64_t shaderIrInternMisses = 0;
+    uint64_t shaderIrUnique = 0;
+    uint64_t shaderIrFails = 0;
+
     // A7e clear / EFB / XFB facades
     uint64_t clearSeals = 0;
     uint64_t clearExecs = 0;
