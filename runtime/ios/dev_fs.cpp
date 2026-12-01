@@ -40,8 +40,16 @@ public:
             *err = FS_ENOENT;
             return false;
         }
+        // Sized host read (A6b) — avoid istreambuf_iterator per-char overhead.
+        std::error_code szEc;
+        const auto sz = fs::file_size(hp, szEc);
+        if (szEc) { *err = FS_ENOENT; return false; }
         std::ifstream f(hp, std::ios::binary);
-        m_data.assign(std::istreambuf_iterator<char>(f), {});
+        if (!f) { *err = FS_ENOENT; return false; }
+        m_data.resize((size_t)sz);
+        if (sz)
+            f.read(reinterpret_cast<char*>(m_data.data()), (std::streamsize)sz);
+        if (!f && !f.eof()) { *err = FS_ENOENT; return false; }
         return true;
     }
 

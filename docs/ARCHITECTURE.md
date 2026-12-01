@@ -75,7 +75,9 @@ A6a is a **docs-only** architecture audit and migration roadmap (no runtime beha
 - `docs/NATIVE_RUNTIME_DEPENDENCY_GRAPH.md`
 - `docs/NATIVE_RUNTIME_PERFORMANCE_PRIORITIES.md`
 
-A5q outdoor visual correctness (PR #11) remains the gate before graphics transport/default-opt promotions.
+A5q outdoor visual correctness remains unsigned-off (merged for integration only) and is the gate before graphics transport/default-opt promotions.
+
+A6b (host FS/disc I/O): `docs/A6B_HOST_FILESYSTEM_AND_DISC_IO.md` — `runtime/ios/host_io.*` under disc/NAND HLE; guest ABI unchanged.
 
 ## Known gaps (post-boot)
 

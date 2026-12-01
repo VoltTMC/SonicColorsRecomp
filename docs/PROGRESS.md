@@ -1,5 +1,13 @@
 # Progress log
 
+## 2026-12-01 — PR consolidation + A6b host I/O
+
+**Workflow:** Outstanding stacked PRs #9→#10→#11→#13 merged into `main` (merge commits). Future work commits directly to `main` (no feature PRs). `main` is not branch-protected.
+
+**A5q:** Merged for integration only — TR1 outdoor character/HUD **not** visually signed off.
+
+**A6b:** `runtime/ios/host_io.*` — buffered open cache + `pread`/`ReadFile` offset reads under disc HLE; sized NAND open reads; `scr_a6b_host_io_test`; docs `A6B_HOST_FILESYSTEM_AND_DISC_IO.md`. Guest FS/DI ABI, DI ordering, CPK/AAX, NAND fixtures unchanged. No GX/Vulkan changes.
+
 ## 2026-11-30 — A5q follow-up: XFB-paced markers; TR1 entry parity
 
 **PR #11** still open on `a5q-vulkan-rendering-correctness` (base A5p). **Not visually signed off.**

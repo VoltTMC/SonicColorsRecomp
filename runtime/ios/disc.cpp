@@ -1,4 +1,5 @@
 #include "disc.h"
+#include "host_io.h"
 #include "../audio/music_mod.h"
 #include "movie_mod.h"
 #include "../log.h"
@@ -11,11 +12,6 @@
 #include <map>
 #include <mutex>
 #include <vector>
-#ifdef _WIN32
-#include <fcntl.h>
-#include <io.h>
-#include <windows.h>
-#endif
 
 struct Extent
 {
@@ -35,48 +31,15 @@ static uint8_t s_header[0x440];
 static uint64_t s_partitionOffset = 0;
 static std::mutex s_mutex;
 
-// Small cache of open host files
-static std::map<std::string, FILE*> s_files;
-
 static FILE* GetFile(const std::string& p, const std::filesystem::path& host)
 {
-    auto it = s_files.find(p);
-    if (it != s_files.end()) return it->second;
-    // shared for deletion: the mod browser can replace or remove a loaded mod's files while
-    // the game runs (it keeps reading the old ones until it restarts)
-    FILE* f = nullptr;
-#ifdef _WIN32
-    HANDLE h = CreateFileW(host.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h != INVALID_HANDLE_VALUE)
-    {
-        int fd = _open_osfhandle((intptr_t)h, _O_RDONLY | _O_BINARY);
-        if (fd < 0) CloseHandle(h);
-        else if (!(f = _fdopen(fd, "rb"))) _close(fd);
-    }
-#else
-    f = fopen(host.c_str(), "rb");   // POSIX files can always be replaced or removed while open
-#endif
-    if (s_files.size() > 64)
-    {
-        for (auto& kv : s_files) if (kv.second) fclose(kv.second);
-        s_files.clear();
-    }
-    s_files[p] = f;
-    return f;
+    // Cached open + large stdio buffer; offset reads via HostIo_ReadAt (A6b).
+    return HostIo_OpenRead(p, host);
 }
 
 static bool ReadWhole(const std::filesystem::path& p, std::vector<uint8_t>& out)
 {
-    FILE* f = nullptr;
-    if (_wfopen_s(&f, p.c_str(), L"rb") || !f) return false;
-    fseek(f, 0, SEEK_END);
-    long n = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    out.resize(n);
-    fread(out.data(), 1, n, f);
-    fclose(f);
-    return true;
+    return HostIo_ReadWhole(p, out);
 }
 
 static inline uint32_t BE32(const uint8_t* p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
@@ -109,8 +72,7 @@ bool Disc_Open(const std::string& dataDir, const std::string& isoPath, const std
 {
     s_extents.clear();
     s_modFiles.clear();
-    for (auto& kv : s_files) if (kv.second) fclose(kv.second);
-    s_files.clear();
+    HostIo_CloseAll();
     s_dataDir = dataDir;
     // the installer saves the unencrypted area, so the ISO is only needed for older
     // DolphinTool extractions
@@ -293,8 +255,7 @@ bool Disc_ReadPartition(uint64_t offset, uint32_t length, uint8_t* out)
         }
         const uint64_t hostOff = s - it->offset;
         const size_t n = (size_t)(e - s);
-        _fseeki64(f, (int64_t)hostOff, SEEK_SET);
-        fread(out + (s - offset), 1, n, f);
+        HostIo_ReadAt(f, hostOff, out + (s - offset), n);
         // Prove music CPK override supplies replacement AAX bytes (not perf-critical path).
         if (!it->host.empty() && it->path.find("sonic2010_0.cpk") != std::string::npos)
             MusicMod_OnCpkHostRead(it->path, hostOff, (uint32_t)n, out + (s - offset));
@@ -311,8 +272,7 @@ bool Disc_ReadRaw(uint64_t offset, uint32_t length, uint8_t* out)
     memset(out, 0, length);
     FILE* f = GetFile(s_rawPath, std::filesystem::path(s_rawPath));
     if (!f) return false;
-    _fseeki64(f, (int64_t)offset, SEEK_SET);
-    fread(out, 1, length, f);
+    HostIo_ReadAt(f, offset, out, length);
     return true;
 }
 

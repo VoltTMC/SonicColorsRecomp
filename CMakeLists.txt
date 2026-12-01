@@ -226,7 +226,8 @@ if(WIN32 OR LINUX)
     else()
         set(SCR_PLATFORM_DIR runtime/platform/linux)
     endif()
-    add_executable(scr_mods_test EXCLUDE_FROM_ALL tools/mods_test/main.cpp runtime/ios/disc.cpp runtime/mods/mods.cpp
+    add_executable(scr_mods_test EXCLUDE_FROM_ALL tools/mods_test/main.cpp runtime/ios/disc.cpp runtime/ios/host_io.cpp
+                                 runtime/mods/mods.cpp
                                  runtime/mods/mod_install.cpp runtime/mods/gamebanana.cpp runtime/net/http.cpp
                                  ${SCR_PLATFORM_DIR}/http.cpp ${SCR_PLATFORM_DIR}/image_decode.cpp)
     target_link_libraries(scr_mods_test PRIVATE scr_archive scr_json)
@@ -275,8 +276,27 @@ if(WIN32 OR LINUX)
         target_compile_options(scr_nand_fs_test PRIVATE /EHsc /utf-8)
     endif()
     set_target_properties(scr_nand_fs_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
-                                                      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
-                                                      RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+
+    # A6b: host-native disc/NAND I/O helpers (pread/ReadFile, buffered cache, sized reads).
+    add_executable(scr_a6b_host_io_test EXCLUDE_FROM_ALL
+                   tools/a6b_host_io_test/main.cpp runtime/ios/host_io.cpp runtime/ios/fs_atomic.cpp)
+    target_include_directories(scr_a6b_host_io_test PRIVATE runtime)
+    if(LINUX)
+        target_compile_options(scr_a6b_host_io_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(scr_a6b_host_io_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    if(MINGW)
+        target_compile_options(scr_a6b_host_io_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(scr_a6b_host_io_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    if(MSVC_FRONTEND)
+        target_compile_options(scr_a6b_host_io_test PRIVATE /EHsc /utf-8)
+    endif()
+    set_target_properties(scr_a6b_host_io_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                          RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                          RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
 
     # Header-only nand_paths backup/restore (tests use rootOverride; no IOS/platform link)
     add_executable(scr_nand_backup_test EXCLUDE_FROM_ALL tools/nand_backup_test/main.cpp)

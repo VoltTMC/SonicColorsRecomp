@@ -51,6 +51,8 @@ void Log_Write(int level, const std::string& s)
 void Tas_OnFileRead(const std::string&) {}
 void MusicMod_OnDiscPath(const std::string&) {}
 void MusicMod_OnCpkHostRead(const std::string&, uint64_t, uint32_t, const uint8_t*) {}
+void MovieMod_OnDiscPath(const std::string&) {}
+void A2gNat_OnDiscPathHint(const char*) {}
 extern const char g_version[] = "test";
 // the platform layer's writable directory: the exe's (as on Windows)
 static fs::path s_exeDir;
