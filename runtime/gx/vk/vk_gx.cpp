@@ -6,7 +6,6 @@
 
 #include "../../config.h"
 #include "../../log.h"
-#include "../../kernel/memory.h"
 #include "../../platform/platform.h"
 #include "../../ios/nand_autosave.h"
 #include "../../ui/overlay.h"
@@ -1595,28 +1594,42 @@ static bool SoftSubmitContinue(FrameSlot& fr, std::string& error, bool accountEf
     return true;
 }
 
-static bool LookupEfbCopyLocked(uint32_t destAddr, VkImageView& outView, uint32_t& outW, uint32_t& outH,
-                                uint32_t gxFrame)
+static bool LookupEfbCopyLocked(const NativeEfbCopyLookup& look, VkImageView& outView, uint32_t& outW,
+                                uint32_t& outH)
 {
-    const uint32_t key = EfbCopyKey(destAddr);
-    if (!key) return false;
-    auto it = s_efbCopyCache.find(key);
-    if (it == s_efbCopyCache.end() || !it->second.img.view) return false;
-    EfbCopyCacheEntry& e = it->second;
-    // Same-frame: always trust the GPU copy (matches D3D hashedFrame == s_frame).
-    // Later frames: keep only while guest RAM at the dest still matches the fingerprint
-    // taken at copy time — otherwise the game replaced it with a CPU texture.
-    // Do not DestroyImg here (may still be referenced by the in-flight draw CB); treat as
-    // a miss so the Flush path decodes from RAM. A later copy to the same EA refreshes.
-    if (gxFrame != ~0u && e.ramSize != 0 && e.hashedFrame != gxFrame)
+    s_stats.efbLookupAttempts++;
+    const uint32_t key = EfbCopyKey(look.destKey);
+    if (!key)
     {
-        const uint64_t now = Hash64Bytes(PhysPtr(destAddr), e.ramSize);
-        if (now != e.ramHash)
-            return false;
+        s_stats.efbLookupMisses++;
+        return false;
     }
+    auto it = s_efbCopyCache.find(key);
+    if (it == s_efbCopyCache.end() || !it->second.img.view)
+    {
+        s_stats.efbLookupMisses++;
+        return false;
+    }
+    EfbCopyCacheEntry& e = it->second;
+    // A7m: freshness from sealed NativeEfbCopyLookup — never hash guest RAM here.
+    // Same-frame (look.gxFrame == entry.hashedFrame) or gxFrame==~0u (bind skip) hits.
+    // Cross-frame requires matching boundary-captured fingerprint.
+    if (!NativeEfb_FreshnessHit(look, e.hashedFrame, e.ramHash, e.ramSize))
+    {
+        if (look.gxFrame != ~0u && look.gxFrame != e.hashedFrame)
+        {
+            if (e.ramSize == 0 || !look.hasRamFingerprint) s_stats.efbFreshNoFp++;
+            else s_stats.efbFreshFpMismatch++;
+        }
+        s_stats.efbLookupMisses++;
+        return false;
+    }
+    if (look.gxFrame != ~0u && look.gxFrame == e.hashedFrame) s_stats.efbFreshSameFrame++;
+    else if (look.hasRamFingerprint && look.gxFrame != ~0u) s_stats.efbFreshFpMatch++;
     outView = e.img.view;
     outW = e.w;
     outH = e.h;
+    s_stats.efbLookupHits++;
     return true;
 }
 
@@ -1803,7 +1816,12 @@ static bool UploadTex(const GfxTexBind& t, VkImageView& outView, std::string& er
     {
         uint32_t ew = 0, eh = 0;
         // Frame already validated in renderer Flush; ~0u skips re-hash under draw lock.
-        if (LookupEfbCopyLocked(t.efbCopyAddr, outView, ew, eh, ~0u)) return true;
+        {
+            NativeEfbCopyLookup look{};
+            look.destKey = t.efbCopyAddr;
+            look.gxFrame = ~0u; // Flush already validated freshness
+            if (LookupEfbCopyLocked(look, outView, ew, eh)) return true;
+        }
         outView = s_whiteTex.view;
         return true;
     }
@@ -4142,9 +4160,8 @@ bool VkGx_CopyEfbToTexture(const GfxEfbCopyRequest& req, std::string& error)
 
     auto finishMeta = [&](EfbCopyCacheEntry& entry, bool synced) {
         entry.genId = s_efbCopyGen++;
-        // A7e: prefer fingerprint sealed at the NativeRender boundary. Fallback PhysPtr
-        // remains only when the caller omitted hasRamFingerprint (D3D/tests/legacy).
-        static const uint32_t bppTable[16] = { 4, 8, 8, 16, 16, 16, 32, 8, 8, 8, 8, 16, 16, 16, 16, 16 };
+        // A7m: fingerprint must be sealed at the compatibility boundary. No PhysPtr here.
+        // Missing fingerprint ⇒ ramSize=0 ⇒ cross-frame lookups miss (safe).
         if (req.hasRamFingerprint && req.ramSize != 0)
         {
             entry.ramSize = req.ramSize;
@@ -4152,8 +4169,8 @@ bool VkGx_CopyEfbToTexture(const GfxEfbCopyRequest& req, std::string& error)
         }
         else
         {
-            entry.ramSize = std::max<uint32_t>(32u, tw * th * bppTable[req.fmt & 15u] / 8u);
-            entry.ramHash = Hash64Bytes(PhysPtr(req.destAddr), entry.ramSize);
+            entry.ramSize = 0;
+            entry.ramHash = 0;
         }
         entry.hashedFrame = req.gxFrame;
         s_stats.efbCopies++;
@@ -4259,11 +4276,26 @@ bool VkGx_CopyEfbToTexture(const GfxEfbCopyRequest& req, std::string& error)
     return true;
 }
 
-bool VkGx_LookupEfbCopy(uint32_t destAddr, VkImageView& outView, uint32_t& outW, uint32_t& outH,
-                        uint32_t gxFrame)
+bool VkGx_QueryEfbCopyMeta(uint32_t destKey, uint32_t& outRamSize, uint32_t& outHashedFrame,
+                           uint32_t& outW, uint32_t& outH)
 {
     std::lock_guard lk(s_mu);
-    return LookupEfbCopyLocked(destAddr, outView, outW, outH, gxFrame);
+    const uint32_t key = EfbCopyKey(destKey);
+    if (!key) return false;
+    auto it = s_efbCopyCache.find(key);
+    if (it == s_efbCopyCache.end() || !it->second.img.view) return false;
+    outRamSize = it->second.ramSize;
+    outHashedFrame = it->second.hashedFrame;
+    outW = it->second.w;
+    outH = it->second.h;
+    return true;
+}
+
+bool VkGx_LookupEfbCopy(const NativeEfbCopyLookup& look, VkImageView& outView, uint32_t& outW,
+                        uint32_t& outH)
+{
+    std::lock_guard lk(s_mu);
+    return LookupEfbCopyLocked(look, outView, outW, outH);
 }
 
 void VkGx_InvalidateEfbCopy(uint32_t destAddr)

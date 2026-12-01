@@ -14,6 +14,7 @@
 | Index / prim topology | **Translate once** | **A7j:** GX prim → list topo + U32 indices; `NativeDraw::Command` sealed for VK |
 | Graphics pipeline state | **Translate once** | **A7k:** `NativePipeline::Description`; Vulkan `GetOrCreatePipe` consumes it (no live GX BP) |
 | Complete draw submit | **Replace with native** | **A7l:** `NativeDrawPacket` + `VkGx_DrawPacket` (no GfxDrawBatch as VK authority) |
+| EFB-copy cache freshness | **Translate once** | **A7m:** boundary fingerprint + `NativeEfbCopyLookup`; VK never hashes guest RAM |
 | XF matrices for draws | **Translate once** | **A7a done:** seal into host snapshot before VK |
 | Texture decode + cache | **Translate once** | Decode stays compat; **A7c:** seal host pixels + sampler values; VkGx keeps VkImage/A5q |
 | TEV → shader keys | **Translate once** | **A7d** keys + **A7f** typed `NativeShader::Program` for Vulkan GLSL |
@@ -31,11 +32,11 @@
 4. **Render-pass / clear / EFB / XFB** — **A7e** done.  
 5. **Presentation depth** — further host swapchain ownership vs guest XFB (study; high risk; VI pacing stays guest).
 
-## Next concrete milestone (post-A7l)
+## Next concrete milestone (post-A7m)
 
 IR-keyed module cache / D3D HLSL migration; deeper host present — after A5q outdoor visual sign-off. Keep Sync submit; no render-graph rewrite.
 
-**Tests:** `scr_a7a`–`scr_a7l_*`; `scr_a5q_*`; TR1 Vulkan smoke; no visual claim without A5q outdoor harness.
+**Tests:** `scr_a7a`–`scr_a7m_*`; `scr_a5q_*`; TR1 Vulkan smoke; no visual claim without A5q outdoor harness.
 
 ## Dependencies that block removal
 

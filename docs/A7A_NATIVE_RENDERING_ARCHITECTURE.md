@@ -19,6 +19,7 @@ Recompiled DOL / GX SDK (CPU fiber)
   → NativePipeline::Description                        [render/native_pipeline.*] ← A7k
   → NativeDrawPacket                                   [native_render.*] ← A7l
   → VkGx_DrawPacket → IR GLSL / packed VI / sealed pipe [vk/vk_gx.cpp]
+  → EFB lookup: NativeEfbCopyLookup (boundary fp)      [A7m; no PhysPtr in VK]
   → NativeRender_Clear / CopyEfb / PresentXfb          [native_render.*]  ← A7e
   → VkGx_ClearEfb / CopyEfbToTexture / PresentXfb      [vk/vk_gx.cpp]
 ```

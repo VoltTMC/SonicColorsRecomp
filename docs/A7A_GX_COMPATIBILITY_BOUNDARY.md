@@ -28,6 +28,7 @@ Vulkan records draws from a sealed batch and executes clear/EFB/XFB from sealed
 | `nativeDraw` | Interned `NativeDraw::Command` (A7j) | List topology + U32 index ranges; no GX prim |
 | `nativePipeline` | Interned `NativePipeline::Description` (A7k) | Immutable pipe identity; VK creates from this |
 | `NativeDrawPacket` | Assembled after A7a–A7k seals (A7l) | Authoritative Vulkan draw input (`VkGx_DrawPacket`) |
+| `NativeEfbCopyLookup` | Boundary dest-RAM fingerprint (A7m) | VK EFB cache freshness; no PhysPtr in backend |
 | `verts` (post-seal) | Packed bytes in A7b arena (A7h/A7i) | A7i writes packed at decode; seal adopts |
 | `indices` (post-seal) | Host U32 in A7b arena (A7b/A7j) | Expanded from GX prims; validated vs verts |
 | `vs` / `ps` + blend/depth/cull/vp | Per-draw material slot (A7d); pipe fields also in A7k | Independent when identities are shared; vp/scissor stay dynamic |

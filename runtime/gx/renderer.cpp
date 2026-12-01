@@ -2952,24 +2952,42 @@ static bool FlushVulkan()
         }
         if (!s_a4iNoEfbTex)
         {
-            VkImageView ev = VK_NULL_HANDLE;
-            uint32_t ew = 0, eh = 0;
-            if (VkGx_LookupEfbCopy(addr, ev, ew, eh, s_frame) && ev)
+            // A7m: query cache meta, fingerprint guest dest RAM at this boundary, then
+            // look up with a sealed NativeEfbCopyLookup (Vulkan never hashes guest RAM).
+            uint32_t metaRamSize = 0, metaFrame = ~0u, ew = 0, eh = 0;
+            if (VkGx_QueryEfbCopyMeta(addr, metaRamSize, metaFrame, ew, eh))
             {
-                batch.tex[m].efbCopyAddr = addr;
-                batch.tex[m].use = true;
-                batch.tex[m].w = ew;
-                batch.tex[m].h = eh;
-                batch.tex[m].key = (uint64_t)EfbCopyKey(addr) | (1ull << 63);
-                batch.tex[m].wrapU = (uint8_t)(mode0 & 3);
-                batch.tex[m].wrapV = (uint8_t)((mode0 >> 2) & 3);
-                batch.tex[m].magLinear = (uint8_t)((mode0 >> 4) & 1);
-                uint32_t minF = (mode0 >> 5) & 7;
-                batch.tex[m].minLinear = minF >= 4 ? 1 : 0;
-                // texDim for EFB copies uses scaled texel size (matches D3D path).
-                texW[m] = ew ? ew : 1;
-                texH[m] = eh ? eh : 1;
-                continue;
+                NativeEfbCopyLookup look{};
+                look.destKey = addr;
+                look.gxFrame = s_frame;
+                if (metaFrame != s_frame)
+                {
+                    if (metaRamSize != 0)
+                    {
+                        look.ramSize = metaRamSize;
+                        look.ramHash = Hash64(PhysPtr(addr), metaRamSize);
+                        look.hasRamFingerprint = true;
+                    }
+                    // else: no stored fingerprint → Lookup will miss (CPU decode path)
+                }
+                VkImageView ev = VK_NULL_HANDLE;
+                if (VkGx_LookupEfbCopy(look, ev, ew, eh) && ev)
+                {
+                    batch.tex[m].efbCopyAddr = addr;
+                    batch.tex[m].use = true;
+                    batch.tex[m].w = ew;
+                    batch.tex[m].h = eh;
+                    batch.tex[m].key = (uint64_t)EfbCopyKey(addr) | (1ull << 63);
+                    batch.tex[m].wrapU = (uint8_t)(mode0 & 3);
+                    batch.tex[m].wrapV = (uint8_t)((mode0 >> 2) & 3);
+                    batch.tex[m].magLinear = (uint8_t)((mode0 >> 4) & 1);
+                    uint32_t minF = (mode0 >> 5) & 7;
+                    batch.tex[m].minLinear = minF >= 4 ? 1 : 0;
+                    // texDim for EFB copies uses scaled texel size (matches D3D path).
+                    texW[m] = ew ? ew : 1;
+                    texH[m] = eh ? eh : 1;
+                    continue;
+                }
             }
         }
 
@@ -4501,7 +4519,8 @@ static void DoEFBCopy()
                              "a7jCmd={} a7jUnique={} a7jIdxMiB={:.2f} a7jIdxFail={} "
                              "a7jTopo={}/{}/{} "
                              "a7kPipe={} a7kUnique={} a7kHit/miss={}/{} "
-                             "a7lPkt={} a7lFail={} a7lEmpty={} a7lSubmit={} a7lSealMs={:.1f}",
+                             "a7lPkt={} a7lFail={} a7lEmpty={} a7lSubmit={} a7lSealMs={:.1f} "
+                             "a7mEfbLook={}/{}/{} a7mFresh=same{}/fp{}/mis{}/nofp{}",
                              g_framesPresented, st.draws, st.vertices, st.indices, st.pipelineHits,
                              st.pipelineMisses, st.shaderCacheHits, st.shaderCacheMisses, st.spvCompileOk,
                              st.spvCompileFail, st.texUploads, st.texCacheHits, st.texCacheHashMiss,
@@ -4535,7 +4554,9 @@ static void DoEFBCopy()
                              nr.indexValidationFails, nr.topoTri, nr.topoLine, nr.topoPoint,
                              nr.pipeSeals, nr.pipeUnique, nr.pipeInternHits, nr.pipeInternMisses,
                              nr.packetSeals, nr.packetFails, nr.packetEmpty, nr.packetSubmits,
-                             nr.packetSealNs / 1e6);
+                             nr.packetSealNs / 1e6, st.efbLookupAttempts, st.efbLookupHits,
+                             st.efbLookupMisses, st.efbFreshSameFrame, st.efbFreshFpMatch,
+                             st.efbFreshFpMismatch, st.efbFreshNoFp);
                 }
             }
             if (clear) ClearEFB(sx, sy, sx + sw, sy + sh);

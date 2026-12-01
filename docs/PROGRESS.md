@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-01 — A7m: EFB-copy freshness without Vulkan guest RAM
+
+**Direct `main`.** Extends A7l: `VkGx_LookupEfbCopy` consumes sealed `NativeEfbCopyLookup` (boundary-captured dest-RAM fingerprint); Vulkan no longer `PhysPtr`-hashes guest memory. Cross-frame freshness preserved. `scr_a7m_efb_freshness_test` + A7a–A7l regression. Docs `A7M_*`. RTX 3080 smoke; no FPS claim. A5q outdoor visuals still unsigned-off.
+
 ## 2026-12-01 — A7l: sealed native draw packet
 
 **Direct `main`.** Extends A7k: assembles immutable `NativeDrawPacket` from A7a–A7k seals; `NativeRender_SubmitDraw` → `VkGx_DrawPacket` (Vulkan no longer treats `GfxDrawBatch` as authoritative). Sync unchanged. `scr_a7l_native_draw_packet_test` + A7a–A7k regression. Docs `A7L_*`. RTX 3080 smoke; no FPS claim. A5q outdoor visuals still unsigned-off.

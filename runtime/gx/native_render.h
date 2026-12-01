@@ -254,6 +254,29 @@ struct NativeEfbCopyRequest
     bool hasRamFingerprint = false;
 };
 
+// A7m: host-native EFB-copy cache lookup identity. Guest RAM is fingerprinted at the
+// GX compatibility boundary; Vulkan compares sealed values only (never PhysPtr).
+struct NativeEfbCopyLookup
+{
+    uint32_t destKey = 0;       // opaque cache key (historically guest EA bits)
+    uint32_t gxFrame = ~0u;     // ~0u ⇒ skip freshness (post-decision bind path)
+    uint64_t ramHash = 0;       // current dest-RAM fingerprint (boundary)
+    uint32_t ramSize = 0;       // bytes covered by ramHash
+    bool hasRamFingerprint = false;
+};
+
+// Cross-frame freshness: same-frame always hits; cross-frame requires matching sealed
+// fingerprint. entrySize==0 means the cache entry has no stored fingerprint → miss.
+inline bool NativeEfb_FreshnessHit(const NativeEfbCopyLookup& look, uint32_t entryHashedFrame,
+                                   uint64_t entryRamHash, uint32_t entryRamSize)
+{
+    if (look.gxFrame == ~0u) return true;
+    if (look.gxFrame == entryHashedFrame) return true;
+    if (entryRamSize == 0) return false;
+    if (!look.hasRamFingerprint || look.ramSize != entryRamSize) return false;
+    return look.ramHash == entryRamHash;
+}
+
 // XFB presentation: blit host EFB region → swapchain. Guest VI/XFB timing stays above.
 struct NativeXfbPresentRequest
 {

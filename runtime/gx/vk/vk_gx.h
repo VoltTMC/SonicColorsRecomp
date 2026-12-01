@@ -36,11 +36,14 @@ bool VkGx_SaveEfbBmp(int sx, int sy, int sw, int sh, const char* path, std::stri
 
 // A4f/A7e: EFB → texture (GfxEfbCopyRequest in gfx_draw.h). Prefer sealed ram fingerprint.
 bool VkGx_CopyEfbToTexture(const GfxEfbCopyRequest& req, std::string& error);
-// gxFrame: GX s_frame for same-frame freshness (D3D hashedFrame parity). When the guest
-// overwrites the copy destination in RAM, Lookup returns false so the caller can decode
-// the CPU texture (A4i — fixes stale EFB copies shadowing sky/background textures).
-bool VkGx_LookupEfbCopy(uint32_t destAddr, VkImageView& outView, uint32_t& outW, uint32_t& outH,
-                        uint32_t gxFrame = ~0u);
+
+// A7m: query cached EFB-copy metadata without touching guest RAM (for boundary hashing).
+struct NativeEfbCopyLookup;
+bool VkGx_QueryEfbCopyMeta(uint32_t destKey, uint32_t& outRamSize, uint32_t& outHashedFrame,
+                           uint32_t& outW, uint32_t& outH);
+// Lookup with host-sealed freshness (NativeEfbCopyLookup). Never hashes guest RAM.
+bool VkGx_LookupEfbCopy(const NativeEfbCopyLookup& look, VkImageView& outView, uint32_t& outW,
+                        uint32_t& outH);
 void VkGx_InvalidateEfbCopy(uint32_t destAddr);
 
 // A5k/A5q: live cache entry with matching content hash (D3D-style invalidation).
@@ -68,6 +71,14 @@ struct VkGxStats
     uint64_t texCacheHashMiss = 0;   // A5q: key hit but guest contents changed
     uint64_t efbCopies = 0;
     uint64_t efbCopyBytes = 0;
+    // A7m: EFB lookup freshness (host-sealed fingerprints; no guest PhysPtr in VK)
+    uint64_t efbLookupAttempts = 0;
+    uint64_t efbLookupHits = 0;
+    uint64_t efbLookupMisses = 0;
+    uint64_t efbFreshSameFrame = 0;
+    uint64_t efbFreshFpMatch = 0;
+    uint64_t efbFreshFpMismatch = 0;
+    uint64_t efbFreshNoFp = 0; // cross-frame miss because entry/look lacks fingerprint
     uint64_t texMipUploads = 0;
     uint64_t unsupportedOps = 0;
     // A4h: XF SSBO ring diagnostics
