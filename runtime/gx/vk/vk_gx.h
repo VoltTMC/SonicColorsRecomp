@@ -48,7 +48,10 @@ bool VkGx_LookupEfbCopy(uint32_t destAddr, VkImageView& outView, uint32_t& outW,
                         uint32_t gxFrame = ~0u);
 void VkGx_InvalidateEfbCopy(uint32_t destAddr);
 
-// A5k: true if RAM texture key already has a live VkImageView (UploadTex cache hit without decode).
+// A5k/A5q: live cache entry with matching content hash (D3D-style invalidation).
+// Prefer this over key-only checks — guest RAM reuse at the same EA must reupload.
+bool VkGx_TexCacheValid(uint64_t key, uint64_t contentHash);
+// Deprecated key-only probe retained for call-site migration; always false if hash unknown.
 bool VkGx_TexCacheHas(uint64_t key);
 
 struct VkGxStats
@@ -66,6 +69,8 @@ struct VkGxStats
     uint64_t spvCompileOk = 0;
     uint64_t spvCompileFail = 0;
     uint64_t texUploads = 0;
+    uint64_t texCacheHits = 0;       // A5q: content-hash validated reuse
+    uint64_t texCacheHashMiss = 0;   // A5q: key hit but guest contents changed
     uint64_t efbCopies = 0;
     uint64_t efbCopyBytes = 0;
     uint64_t texMipUploads = 0;
@@ -190,6 +195,24 @@ struct VkGxStats
 };
 VkGxStats VkGx_Stats();
 void VkGx_ResetStats();
+
+// A5q RCA: last DrawIndexed bind/upload identity (for SCR_A5Q_DRAW_DUMP JSONL).
+struct VkGxLastDrawInfo
+{
+    uint64_t drawId = 0;
+    int frameSlot = -1;
+    uint64_t xfBindOffset = 0;
+    uint64_t xfSlotBytes = 0;
+    uint64_t xfGeneration = 0;
+    uint64_t xfBufHandle = 0;      // VkBuffer as uint64
+    uint64_t descSetHandle = 0;    // VkDescriptorSet as uint64
+    uint64_t pipelineHandle = 0;   // VkPipeline as uint64
+    uint64_t fenceHandle = 0;      // frame-slot fence governing reuse
+    bool fenceSubmitted = false;
+    uint64_t vsKeyHash = 0;
+    uint64_t psKeyHash = 0;
+};
+VkGxLastDrawInfo VkGx_LastDrawInfo();
 
 // A5l: SCR_A5L_VULKAN_DRAW_OPT=1 — sticky in-CB descriptor reuse + bind skip. Default off.
 bool VkGx_DrawOptEnabled();

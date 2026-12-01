@@ -234,8 +234,12 @@ struct TexCacheEntry
 {
     Img img{};
     uint64_t key = 0;
+    uint64_t hash = 0; // A5q: guest content (+ TLUT) fingerprint; 0 = unset
     uint32_t w = 0, h = 0;
 };
+
+// Deferred destroy of replaced RAM textures (may still be referenced by in-flight CBs).
+std::vector<Img> s_texRetire;
 
 std::mutex s_mu;
 bool s_active = false;
@@ -279,6 +283,8 @@ std::unordered_map<uint64_t, TexCacheEntry> s_texCache;
 VkCommandPool s_pool = VK_NULL_HANDLE;
 FrameSlot s_frames[kFrames];
 int s_frameIdx = 0;
+// A5q: fence has been submitted since last ResetFences (safe to wait in WaitAllFrameFences).
+bool s_frameFenceSubmitted[kFrames]{};
 bool s_xfUploaded = false;
 bool s_deviceLost = false;
 VkCommandBuffer s_presentCmd = VK_NULL_HANDLE;
@@ -291,6 +297,7 @@ VkDeviceSize s_xfLastOff = 0;
 uint32_t s_xfLastBytes = 0;
 uint64_t s_xfLastGen = 0; // A5n: generation recorded for last uploaded/reused slot
 VkDeviceSize s_xfPrevBindOff = ~0ull; // A5n: prior draw bind offset (redundant-bind skip)
+VkGxLastDrawInfo s_lastDraw{}; // A5q DRAW_DUMP snapshot
 // A5n: CPU shadow of last uploaded payload — exact compares must not read the
 // host-visible XF ring while the GPU may be sampling it (avoids read/read contention).
 alignas(16) uint8_t s_xfLastCpu[kXfSlotBytes]{};
@@ -1063,12 +1070,47 @@ static void DestroyPipelineCacheLocked()
     }
 }
 
+static void RetireTexImgs()
+{
+    for (auto& im : s_texRetire)
+        DestroyImg(im);
+    s_texRetire.clear();
+}
+
+static void MarkFrameSubmitted(const FrameSlot& fr)
+{
+    for (int i = 0; i < kFrames; i++)
+        if (&s_frames[i] == &fr)
+        {
+            s_frameFenceSubmitted[i] = true;
+            return;
+        }
+}
+
+// A5q: retired VkImages may still be sampled by in-flight frame-slot CBs.
+// Only wait fences that have been QueueSubmit'd since ResetFences — never wait a
+// fence that EnsureFrameRecording reset while its CB is still open (deadlock).
+static void WaitAllFrameFences()
+{
+    VkFence fs[kFrames];
+    uint32_t n = 0;
+    for (int i = 0; i < kFrames; i++)
+    {
+        if (!s_frames[i].fence || !s_frameFenceSubmitted[i]) continue;
+        if (s_frames[i].recording) continue;
+        fs[n++] = s_frames[i].fence;
+    }
+    if (n)
+        pfn_vkWaitForFences(Vk_GetDevice(), n, fs, VK_TRUE, UINT64_MAX);
+}
+
 static void RetireEfbCopyEntries()
 {
     for (auto& e : s_efbCopyRetire)
         DestroyEfbCopyEntry(e);
     s_efbCopyRetire.clear();
-    // Any destroyed EFB view invalidates cached descriptor writes that referenced it.
+    RetireTexImgs();
+    // Any destroyed EFB/tex view invalidates cached descriptor writes that referenced it.
     s_descCache.clear();
     InvalidateStickyDesc();
 }
@@ -1372,6 +1414,7 @@ static bool EnsureFrameRecording(FrameSlot& fr, std::string& error)
     if (fr.recording) return true;
     pfn_vkWaitForFences(Vk_GetDevice(), 1, &fr.fence, VK_TRUE, UINT64_MAX);
     pfn_vkResetFences(Vk_GetDevice(), 1, &fr.fence);
+    s_frameFenceSubmitted[s_frameIdx] = false;
     pfn_vkResetCommandBuffer(fr.cmd, 0);
     fr.vbPos = 0;
     fr.ibPos = 0;
@@ -1441,6 +1484,7 @@ static bool DrainFrameSlot(FrameSlot& fr, std::string& error, bool accountEfbCop
         error = "vkQueueSubmit (drain) failed";
         return false;
     }
+    MarkFrameSubmitted(fr);
     const uint64_t tw0 = accountEfbCopy ? MonoNs() : 0;
     pfn_vkWaitForFences(Vk_GetDevice(), 1, &fr.fence, VK_TRUE, UINT64_MAX);
     ResolveGpuTimestamps();
@@ -1450,6 +1494,9 @@ static bool DrainFrameSlot(FrameSlot& fr, std::string& error, bool accountEfbCop
         s_stats.efbCopyFenceWaits++;
         s_stats.efbCopyFenceWaitNs += MonoNs() - tw0;
     }
+    // A5q: other slots may still sample images queued in s_texRetire / s_efbCopyRetire.
+    if (!s_texRetire.empty() || !s_efbCopyRetire.empty())
+        WaitAllFrameFences();
     RetireEfbCopyEntries();
     // GPU idle for this slot — recycle host-visible arenas (do not wrap into live ranges).
     ResetFrameDescriptors();
@@ -1488,6 +1535,7 @@ static bool SoftSubmitContinue(FrameSlot& fr, std::string& error, bool accountEf
         error = "vkQueueSubmit (soft) failed";
         return false;
     }
+    MarkFrameSubmitted(fr);
     const uint64_t tw0 = accountEfbCopy ? MonoNs() : 0;
     pfn_vkWaitForFences(Vk_GetDevice(), 1, &fr.fence, VK_TRUE, UINT64_MAX);
     ResolveGpuTimestamps();
@@ -1498,10 +1546,13 @@ static bool SoftSubmitContinue(FrameSlot& fr, std::string& error, bool accountEf
         s_stats.efbCopyFenceWaitNs += MonoNs() - tw0;
         s_stats.efbCopySoftFlushes++;
     }
+    if (!s_texRetire.empty() || !s_efbCopyRetire.empty())
+        WaitAllFrameFences();
     RetireEfbCopyEntries(); // also clears s_descCache
     ResetInlineCopyBudget();
     // Re-open the same slot; keep vb/ib/xf/dynUbo positions (GPU retired prior ranges).
     pfn_vkResetFences(Vk_GetDevice(), 1, &fr.fence);
+    s_frameFenceSubmitted[s_frameIdx] = false;
     pfn_vkResetCommandBuffer(fr.cmd, 0);
     VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -1715,15 +1766,20 @@ static bool UploadTex(const GfxTexBind& t, VkImageView& outView, std::string& er
         outView = s_whiteTex.view;
         return true;
     }
-    // A5k: cache lookup before rgba requirement so Flush can skip GXTex_Decode on hits
-    // (legacy UploadTex already returned the cached view and discarded re-decoded pixels).
+    // A5q: content-hash validated cache (D3D GetTexture parity). Key alone is insufficient —
+    // guest RAM at the same EA/fmt/size is routinely overwritten (texture flicker).
     {
         auto it = s_texCache.find(t.key);
-        if (it != s_texCache.end() && it->second.img.view)
+        if (it != s_texCache.end() && it->second.img.view && t.contentHash != 0 &&
+            it->second.hash == t.contentHash)
         {
             outView = it->second.img.view;
+            s_stats.texCacheHits++;
             return true;
         }
+        if (it != s_texCache.end() && it->second.img.view && t.contentHash != 0 &&
+            it->second.hash != t.contentHash)
+            s_stats.texCacheHashMiss++;
     }
     if (!t.rgba || t.w == 0 || t.h == 0)
     {
@@ -1782,6 +1838,7 @@ static bool UploadTex(const GfxTexBind& t, VkImageView& outView, std::string& er
 
     TexCacheEntry e{};
     e.key = t.key;
+    e.hash = t.contentHash;
     e.w = t.w;
     e.h = t.h;
     if (!CreateImg2D(e.img, t.w, t.h, VK_FORMAT_R8G8B8A8_UNORM,
@@ -1799,6 +1856,17 @@ static bool UploadTex(const GfxTexBind& t, VkImageView& outView, std::string& er
             VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
             VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, levels);
 
+    // Retire previous image for this key (in-flight descriptors may still reference it).
+    {
+        auto it = s_texCache.find(t.key);
+        if (it != s_texCache.end() && it->second.img.img)
+        {
+            s_texRetire.push_back(it->second.img);
+            it->second.img = {};
+            InvalidateStickyDesc();
+            s_descCache.clear();
+        }
+    }
     s_texCache[t.key] = std::move(e);
     outView = s_texCache[t.key].img.view;
     s_stats.texUploads++;
@@ -3010,6 +3078,7 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
         si.commandBufferCount = 1;
         si.pCommandBuffers = &fr.cmd;
         LoadDev<PFN_vkQueueSubmit>("vkQueueSubmit")(Vk_GetGraphicsQueue(), 1, &si, fr.fence);
+        MarkFrameSubmitted(fr);
         const uint64_t tw0 = MonoNs();
         pfn_vkWaitForFences(Vk_GetDevice(), 1, &fr.fence, VK_TRUE, UINT64_MAX);
         s_stats.drawFlushWaitNs += MonoNs() - tw0;
@@ -3253,6 +3322,31 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
     s_stats.indices += batch.indexCount;
     s_stats.drawEntryNs += MonoNs() - tDraw0;
     s_stats.drawRecordNs += MonoNs() - tDraw0; // legacy alias
+    // A5q: snapshot bind identity for DRAW_DUMP (cheap; always updated).
+    {
+        auto fnv = [](const void* p, size_t n) {
+            uint64_t h = 0xcbf29ce484222325ull;
+            const auto* b = static_cast<const uint8_t*>(p);
+            for (size_t i = 0; i < n; i++)
+            {
+                h ^= b[i];
+                h *= 0x100000001b3ull;
+            }
+            return h;
+        };
+        s_lastDraw.drawId = s_stats.draws;
+        s_lastDraw.frameSlot = s_frameIdx;
+        s_lastDraw.xfBindOffset = (uint64_t)s_xfBindOffset;
+        s_lastDraw.xfSlotBytes = (uint64_t)kXfSlotBytes;
+        s_lastDraw.xfGeneration = s_xfLastGen;
+        s_lastDraw.xfBufHandle = (uint64_t)(uintptr_t)s_xfBuf.buf;
+        s_lastDraw.descSetHandle = (uint64_t)(uintptr_t)drawSet;
+        s_lastDraw.pipelineHandle = (uint64_t)(uintptr_t)pipe;
+        s_lastDraw.fenceHandle = (uint64_t)(uintptr_t)f->fence;
+        s_lastDraw.fenceSubmitted = s_frameFenceSubmitted[s_frameIdx];
+        s_lastDraw.vsKeyHash = batch.hasShaderKeys ? fnv(&batch.vsKey, sizeof(batch.vsKey)) : 0;
+        s_lastDraw.psKeyHash = batch.hasShaderKeys ? fnv(&batch.psKey, sizeof(batch.psKey)) : 0;
+    }
     return true;
 }
 
@@ -3393,6 +3487,7 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
                     std::to_string(Vk_PresentSerial());
             return false;
         }
+        MarkFrameSubmitted(fr);
         if (drawSignaledSem)
             s_efbReadySemPending = true;
         else
@@ -3607,7 +3702,6 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
     // A5b: emit decode/direct counters without requiring A4n present profiling.
     if (GfxNative_ProfEnabled() && (s_stats.presentCount % 64ull) == 1ull)
         GfxNative_LogStats("present");
-    RetireEfbCopyEntries();
     ResetFrameDescriptors();
     s_dynUboPos = 0;
     s_xfRingPos = 0;
@@ -3619,8 +3713,9 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
     s_xfPrevBindOff = ~0ull;
     s_stagingPos = 0;
     ResetInlineCopyBudget();
-    // Draw fence: with chain, present wait already implies draw completion; wait is near-free.
-    // Use a bounded wait so a stuck fence surfaces as an error instead of a silent hang.
+    // A5q: destroy retired tex/EFB images only after every frame-slot fence that may
+    // still sample them has signaled. Retiring after WaitLastSubmit alone (present
+    // fence) raced in-flight draw CBs → flicker / missing textured geometry.
     if (!fr.recording)
     {
         const VkResult wr = pfn_vkWaitForFences(Vk_GetDevice(), 1, &fr.fence, VK_TRUE, 5ull * 1000ull * 1000ull * 1000ull);
@@ -3633,6 +3728,9 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
             return false;
         }
     }
+    if (!s_texRetire.empty() || !s_efbCopyRetire.empty())
+        WaitAllFrameFences();
+    RetireEfbCopyEntries();
     s_frameIdx = (s_frameIdx + 1) % kFrames;
     return true;
 }
@@ -3671,12 +3769,14 @@ bool VkGx_SaveEfbBmp(int sx, int sy, int sw, int sh, const char* path, std::stri
         si.commandBufferCount = 1;
         si.pCommandBuffers = &fr.cmd;
         LoadDev<PFN_vkQueueSubmit>("vkQueueSubmit")(Vk_GetGraphicsQueue(), 1, &si, fr.fence);
+        MarkFrameSubmitted(fr);
         pfn_vkWaitForFences(Vk_GetDevice(), 1, &fr.fence, VK_TRUE, UINT64_MAX);
     }
     else
         pfn_vkWaitForFences(Vk_GetDevice(), 1, &fr.fence, VK_TRUE, UINT64_MAX);
 
     pfn_vkResetFences(Vk_GetDevice(), 1, &fr.fence);
+    s_frameFenceSubmitted[s_frameIdx] = false;
     pfn_vkResetCommandBuffer(fr.cmd, 0);
     VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -3699,6 +3799,7 @@ bool VkGx_SaveEfbBmp(int sx, int sy, int sw, int sh, const char* path, std::stri
     si.commandBufferCount = 1;
     si.pCommandBuffers = &fr.cmd;
     LoadDev<PFN_vkQueueSubmit>("vkQueueSubmit")(Vk_GetGraphicsQueue(), 1, &si, fr.fence);
+    MarkFrameSubmitted(fr);
     pfn_vkWaitForFences(Vk_GetDevice(), 1, &fr.fence, VK_TRUE, UINT64_MAX);
 
     // Write 24-bit BMP (BGR). EFB is B8G8R8A8_UNORM — byte order B,G,R,A on little-endian.
@@ -3758,6 +3859,8 @@ void VkGx_ResetStats()
     s_stats = {};
     VkSpv_ResetStats();
 }
+
+VkGxLastDrawInfo VkGx_LastDrawInfo() { return s_lastDraw; }
 
 void VkGx_NoteUnsupported(const char* op)
 {
@@ -3982,6 +4085,7 @@ bool VkGx_CopyEfbToTexture(const GfxEfbCopyRequest& req, std::string& error)
             error = "efb-copy submit failed";
             return false;
         }
+        MarkFrameSubmitted(fr);
         const uint64_t tw1 = MonoNs();
         pfn_vkWaitForFences(Vk_GetDevice(), 1, &fr.fence, VK_TRUE, UINT64_MAX);
         s_stats.efbCopyFenceWaits++;
@@ -4058,8 +4162,16 @@ void VkGx_InvalidateEfbCopy(uint32_t destAddr)
     s_efbCopyCache.erase(it);
 }
 
+bool VkGx_TexCacheValid(uint64_t key, uint64_t contentHash)
+{
+    if (!contentHash) return false;
+    auto it = s_texCache.find(key);
+    return it != s_texCache.end() && it->second.img.view != VK_NULL_HANDLE && it->second.hash == contentHash;
+}
+
 bool VkGx_TexCacheHas(uint64_t key)
 {
-    auto it = s_texCache.find(key);
-    return it != s_texCache.end() && it->second.img.view != VK_NULL_HANDLE;
+    // Key-only is unsafe for A5k skip-decode; treat as miss so callers re-hash via Valid.
+    (void)key;
+    return false;
 }

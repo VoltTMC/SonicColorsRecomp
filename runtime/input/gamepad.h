@@ -27,6 +27,11 @@ bool Gamepad_IsConnected(int index);
 bool Gamepad_RumbleAllowed();   // a person is playing: no input script, window focused
 void Gamepad_StopRumble();      // all motors off
 void Gamepad_ReloadBindings();  // config.ini bindings changed (settings UI)
+void Gamepad_LoadScript(const char* path);
+// Seconds into the active input script (wall or XFB-paced). 0 if none loaded.
+double Gamepad_ScriptElapsedSec();
+// True when SCR_A5Q_SCRIPT_BY_XFB / SCR_INPUT_SCRIPT_BY_XFB paces by Perf_XfbFrameIndex/60.
+bool Gamepad_ScriptUsesXfbPace();
 
 // Keyboard and mouse binding names (config.ini [Keyboard])
 int Gamepad_KeyCode(const std::string& name);            // virtual-key code, 0 if unknown

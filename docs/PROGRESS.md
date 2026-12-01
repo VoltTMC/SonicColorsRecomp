@@ -1,5 +1,29 @@
 # Progress log
 
+## 2026-11-30 — A5q follow-up: XFB-paced markers; TR1 entry parity
+
+**PR #11** still open on `a5q-vulkan-rendering-correctness` (base A5p). **Not visually signed off.**
+
+- Input scripts: `SCR_A5Q_SCRIPT_BY_XFB=1` paces by `g_framesPresented/60` (wall-clock burned map inputs → prior `stg410`; XFB pace reaches `stg110` on D3D+VK).
+- Sidecars enriched (`script_t`, `guest_vi`, `xfPos0T`, optional A1b pose). **Do not enable `SCR_A1B_POSE_CAPTURE` on Vulkan** (GX hang, `unique_xfb=0` ~10s).
+- Marker compare pairs stage+since; loading-card MAE≈0.54. Outdoor walk needs longer post-entry script (updated `tools/a5q_tr1_enter.txt`).
+- New host tests: `scr_a5q_xf_state_correctness_test`, `scr_a5q_tev_hud_state_test`, `scr_a5q_efb_copy_correctness_test`.
+- Feature matrix / outdoor character+HUD RCA still open.
+
+## 2026-11-29 — A5q: Vulkan rendering correctness (texture content hash)
+
+**Goal:** Stop performance work; isolate longstanding Vulkan visual corruption (texture flicker, missing objects, bad transforms). Correctness before A5r.
+
+**Base:** stacked on open PR #10 / A5p `6a03f73`; PR #9 A5o `7e257ca` open; `origin/main` `048efca` (PR #8 merged). Branch `a5q-vulkan-rendering-correctness` — do not push to A5o/A5p.
+
+**Root cause (texture flicker):** Vulkan RAM tex cache keyed by EA/fmt/size without guest content hash (D3D hashes RAM+TLUT). Key also used map index instead of `isCI`. A5k key-only skip-decode worsened stale hits.
+
+**Fix:** D3D-aligned key (`isCI`); `contentHash` on bind/entry; validated hits only; retire+sticky invalidate on hash miss; A5k uses `VkGx_TexCacheValid`. **Lifetime:** Present/drain retire deferred tex/EFB images only after `WaitAllFrameFences` (was after present fence alone). Harness `tools/a5q_vulkan_visual_regression.sh` (D3D collects CWD `shot_*.bmp`); test `scr_a5q_vulkan_render_state_test`; docs `A5Q_*`.
+
+**Evidence:** Unopt Vulkan shots with content-hash counters (`hashMiss≈146–147`). D3D/VK same-ordinal MAE misleading (XFB-rate desync).
+
+**Follow-up on PR #11:** scene-marker BMP sidecars (`stage`, `xfb_since_stage`); `MusicMod_CurrentStage` + disc-path stage hints; `scr_a5q_texture_identity_test` / `scr_a5q_texture_retirement_test`; fix `WaitAllFrameFences` deadlock (only wait submitted fences — naive all-slot wait zeroed `unique_xfb`). Outdoor character/HUD residual still open (save often enters `stg410` Planet Wisp under VK menu timing). **Sign-off incomplete.** A5o/A5p opts unchanged (default off).
+
 ## 2026-11-29 — A5p: Vulkan shader lookup + pipeline cache
 
 **Goal:** After A5o sticky reuse (~83% hit, −24% drawMs), separately profile remaining warm key-hash/map costs and cold SPIR-V/module/pipeline creation; implement smallest safe opts without weakening keys or undoing A5o/PR #8/#9.

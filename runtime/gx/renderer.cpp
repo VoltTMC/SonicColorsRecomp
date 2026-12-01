@@ -39,11 +39,14 @@
 #include "../debug/a3a_draw_attr.h"
 #include "../debug/a3b_camera_interp.h"
 #include "../debug/a3u_player_composite.h"
+#include "../audio/music_mod.h"
+#include "../input/gamepad.h"
 
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <d3dcompiler.h>
+#include <fstream>
 #include <format>
 #include <unordered_map>
 #include <vector>
@@ -2959,8 +2962,33 @@ static bool FlushVulkan()
         // Guest may have overwritten an EFB-copy destination with a CPU texture.
         VkGx_InvalidateEfbCopy(addr);
 
+        // A5q: match D3D GetTexture identity (isCI bit, not map index). Map index in the
+        // key forced duplicate entries and still could not detect guest RAM overwrites.
+        const bool isCI = fmt == TF_C4 || fmt == TF_C8 || fmt == TF_C14X2;
         const uint64_t key = (uint64_t)addr | ((uint64_t)fmt << 32) | ((uint64_t)w << 36) |
-                             ((uint64_t)h << 47) | ((uint64_t)(levels > 1) << 58) | ((uint64_t)m << 59);
+                             ((uint64_t)h << 47) | ((uint64_t)(levels > 1) << 58) | ((uint64_t)isCI << 59);
+
+        // Content fingerprint before decode (D3D dataHash + TLUT). Required for safe cache hits.
+        uint32_t totalBytes = 0;
+        {
+            uint32_t lw = w, lh = h;
+            for (uint32_t lv = 0; lv < levels; lv++)
+            {
+                totalBytes += GXTex_Size(fmt, lw, lh);
+                lw = std::max(1u, lw / 2);
+                lh = std::max(1u, lh / 2);
+            }
+        }
+        const uint8_t* src = PhysPtr(addr);
+        uint64_t contentHash = Hash64(src, totalBytes);
+        if (isCI)
+        {
+            const uint32_t palSize = fmt == TF_C4 ? 32u : fmt == TF_C8 ? 512u : 0x8000u;
+            const uint32_t tOff = tlutOff & (sizeof(s_tmem) - 1);
+            contentHash = Hash64(pal, std::min<uint32_t>(palSize, (uint32_t)sizeof(s_tmem) - tOff), contentHash) ^
+                          tlutFmt;
+        }
+
         batch.tex[m].w = w;
         batch.tex[m].h = h;
         batch.tex[m].levels = levels;
@@ -2968,6 +2996,7 @@ static bool FlushVulkan()
         batch.tex[m].minLod = 0.0f;
         batch.tex[m].maxLod = levels > 1 ? (float)(levels - 1) : 0.0f;
         batch.tex[m].key = key;
+        batch.tex[m].contentHash = contentHash;
         batch.tex[m].use = true;
         batch.tex[m].wrapU = (uint8_t)(mode0 & 3);
         batch.tex[m].wrapV = (uint8_t)((mode0 >> 2) & 3);
@@ -2976,17 +3005,14 @@ static bool FlushVulkan()
         texW[m] = w;
         texH[m] = h;
 
-        // A5k: UploadTex already returns the cached view when the key hits — re-decode
-        // was discarded. Skip GXTex_Decode when the opt is on and the cache has the key.
-        // Legacy path (opt off) always decodes (reference / fallback).
-        if (GfxNative_IndexedXfFlushOptEnabled() && VkGx_TexCacheHas(key))
+        // A5k+A5q: skip GXTex_Decode only when cache already holds this content hash.
+        if (GfxNative_IndexedXfFlushOptEnabled() && VkGx_TexCacheValid(key, contentHash))
         {
             texDecodeSkip++;
             continue;
         }
 
         const uint64_t tDec = freq ? Platform_PerfCounter() : 0;
-        const uint8_t* src = PhysPtr(addr);
         uint32_t lw = w, lh = h, off = 0;
         for (uint32_t lv = 0; lv < levels; lv++)
         {
@@ -3054,6 +3080,146 @@ static bool FlushVulkan()
                          batch.viewport.x, batch.viewport.y, batch.viewport.w, batch.viewport.h,
                          batch.scissor.x, batch.scissor.y, batch.scissor.w, batch.scissor.h);
                 s_bgLogLeft--;
+            }
+        }
+        // A5q: outdoor character/HUD RCA dump (SCR_A5Q_DRAW_DUMP=1). Bounded; no gameplay change.
+        // Sample across XFBs (not first-N in one frame) so char+HUD span the outdoor window.
+        static int s_a5qDump = -1;
+        static uint32_t s_a5qDumpLeft = 0;
+        static uint32_t s_a5qDumpBudget = 512;
+        static uint32_t s_a5qDumpCharLeft = 0;
+        static uint32_t s_a5qDumpHudLeft = 0;
+        static uint32_t s_a5qDumpEvery = 30; // XFB stride between sample windows
+        static uint32_t s_a5qDumpLastWin = ~0u;
+        static uint32_t s_a5qDumpWinChar = 0;
+        static uint32_t s_a5qDumpWinHud = 0;
+        if (s_a5qDump < 0)
+        {
+            const char* e = std::getenv("SCR_A5Q_DRAW_DUMP");
+            s_a5qDump = (e && e[0] && e[0] != '0') ? 1 : 0;
+            if (const char* b = std::getenv("SCR_A5Q_DRAW_DUMP_N"))
+            {
+                const unsigned long n = std::strtoul(b, nullptr, 10);
+                if (n > 0 && n < 100000) s_a5qDumpBudget = (uint32_t)n;
+            }
+            if (const char* b = std::getenv("SCR_A5Q_DRAW_DUMP_EVERY"))
+            {
+                const unsigned long n = std::strtoul(b, nullptr, 10);
+                if (n > 0 && n < 100000) s_a5qDumpEvery = (uint32_t)n;
+            }
+            s_a5qDumpLeft = s_a5qDumpBudget;
+            s_a5qDumpCharLeft = s_a5qDumpBudget / 2;
+            s_a5qDumpHudLeft = s_a5qDumpBudget - s_a5qDumpCharLeft;
+            if (s_a5qDump)
+                LOG_INFO("A5q: DRAW_DUMP enabled (budget={} every={}xfb char/hud → out/a5q_draw_dump.jsonl)",
+                         s_a5qDumpBudget, s_a5qDumpEvery);
+        }
+        if (s_a5qDump && s_a5qDumpLeft)
+        {
+            const char* st = MusicMod_CurrentStage();
+            const bool outdoor = st && st[0] && std::strncmp(st, "stg", 3) == 0;
+            if (outdoor && g_framesPresented >= 1800)
+            {
+                const uint32_t win = g_framesPresented / s_a5qDumpEvery;
+                if (win != s_a5qDumpLastWin)
+                {
+                    s_a5qDumpLastWin = win;
+                    s_a5qDumpWinChar = 0;
+                    s_a5qDumpWinHud = 0;
+                }
+                const bool lit = (batch.vsKey.chan[0] & 2) != 0;
+                const bool hudish = !batch.depthWrite && batch.psKey.numTevStages <= 4;
+                const bool charish = lit && (batch.vsKey.components & VC_NRM) && batch.indexCount >= 64;
+                // Prefer char (max 2/window); HUD (max 4/window) so one frame cannot exhaust budget.
+                const bool takeChar = charish && s_a5qDumpCharLeft && s_a5qDumpWinChar < 2;
+                const bool takeHud = !takeChar && hudish && s_a5qDumpHudLeft && s_a5qDumpWinHud < 4;
+                if (takeChar || takeHud)
+                {
+                    auto u2f = [](uint32_t u) {
+                        float f;
+                        std::memcpy(&f, &u, sizeof(f));
+                        return f;
+                    };
+                    const VkGxLastDrawInfo di = VkGx_LastDrawInfo();
+                    const uint64_t vsKh = Hash64(&batch.vsKey, sizeof(batch.vsKey));
+                    const uint64_t psKh = Hash64(&batch.psKey, sizeof(batch.psKey));
+                    // Sample pos-matrix 0 (rows as GX stores) + first vertex mtx index if present.
+                    const float m0[12] = {
+                        u2f(g_gx.xfmem[0]),  u2f(g_gx.xfmem[1]),  u2f(g_gx.xfmem[2]),  u2f(g_gx.xfmem[3]),
+                        u2f(g_gx.xfmem[4]),  u2f(g_gx.xfmem[5]),  u2f(g_gx.xfmem[6]),  u2f(g_gx.xfmem[7]),
+                        u2f(g_gx.xfmem[8]),  u2f(g_gx.xfmem[9]),  u2f(g_gx.xfmem[10]), u2f(g_gx.xfmem[11]),
+                    };
+                    const uint32_t pmtx = batch.vertCount ? (batch.verts[0].mtx[0] & 0xFF) : 0;
+                    const uint32_t nmtx = batch.vertCount ? (batch.verts[0].mtx[1] & 0xFF) : 0;
+                    LOG_INFO("A5q-draw f={} stage={} kind={} idx={} verts={} tev={} chans={:x}/{:x} fog={:x} "
+                             "bm={:04x} depth={}/{} tex0 use={} {}x{} hash={:016x} efb={:08x} "
+                             "xfGen={} maps={:02x} pmtx={} nmtx={} xfOff={:#x} frameSlot={} desc={:#x} "
+                             "pipe={:#x} vsKey={:016x} psKey={:016x}",
+                             g_framesPresented, st, charish ? "char" : "hud", batch.indexCount, batch.vertCount,
+                             batch.psKey.numTevStages, batch.vsKey.chan[0], batch.vsKey.chan[2],
+                             batch.psKey.fogType, (unsigned)batch.blendMode, (int)batch.depthTest,
+                             (int)batch.depthWrite, (int)batch.tex[0].use, batch.tex[0].w, batch.tex[0].h,
+                             (unsigned long long)batch.tex[0].contentHash, batch.tex[0].efbCopyAddr,
+                             batch.xfGeneration, batch.usedMaps, pmtx, nmtx,
+                             (unsigned long long)di.xfBindOffset, di.frameSlot,
+                             (unsigned long long)di.descSetHandle, (unsigned long long)di.pipelineHandle,
+                             (unsigned long long)vsKh, (unsigned long long)psKh);
+                    {
+                        std::ofstream jl("out/a5q_draw_dump.jsonl", std::ios::app);
+                        if (jl)
+                        {
+                            jl << "{\"xfb\":" << g_framesPresented << ",\"stage\":\"" << st
+                               << "\",\"kind\":\"" << (charish ? "char" : "hud")
+                               << "\",\"drawId\":" << di.drawId << ",\"indexCount\":" << batch.indexCount
+                               << ",\"vertCount\":" << batch.vertCount
+                               << ",\"tev\":" << (int)batch.psKey.numTevStages
+                               << ",\"chan0\":" << batch.vsKey.chan[0] << ",\"chan2\":" << batch.vsKey.chan[2]
+                               << ",\"fog\":" << (int)batch.psKey.fogType
+                               << ",\"blendMode\":" << batch.blendMode
+                               << ",\"depthTest\":" << (batch.depthTest ? 1 : 0)
+                               << ",\"depthWrite\":" << (batch.depthWrite ? 1 : 0)
+                               << ",\"depthCompare\":" << (int)batch.depthCompare
+                               << ",\"colorWriteMask\":" << (int)batch.colorWriteMask
+                               << ",\"viewport\":[" << batch.viewport.x << "," << batch.viewport.y << ","
+                               << batch.viewport.w << "," << batch.viewport.h << "]"
+                               << ",\"scissor\":[" << batch.scissor.x << "," << batch.scissor.y << ","
+                               << batch.scissor.w << "," << batch.scissor.h << "]"
+                               << ",\"tex0\":{\"use\":" << (batch.tex[0].use ? 1 : 0)
+                               << ",\"w\":" << batch.tex[0].w << ",\"h\":" << batch.tex[0].h
+                               << ",\"key\":" << batch.tex[0].key
+                               << ",\"contentHash\":" << batch.tex[0].contentHash
+                               << ",\"efb\":" << batch.tex[0].efbCopyAddr
+                               << ",\"wrapU\":" << (int)batch.tex[0].wrapU
+                               << ",\"wrapV\":" << (int)batch.tex[0].wrapV << "}"
+                               << ",\"xfGen\":" << batch.xfGeneration
+                               << ",\"usedMaps\":" << batch.usedMaps
+                               << ",\"posMtxIdx\":" << pmtx << ",\"nrmMtxIdx\":" << nmtx
+                               << ",\"xfPos0\":[" << m0[0] << "," << m0[1] << "," << m0[2] << "," << m0[3]
+                               << "," << m0[4] << "," << m0[5] << "," << m0[6] << "," << m0[7] << ","
+                               << m0[8] << "," << m0[9] << "," << m0[10] << "," << m0[11] << "]"
+                               << ",\"frameSlot\":" << di.frameSlot
+                               << ",\"xfBindOffset\":" << di.xfBindOffset
+                               << ",\"xfSlotBytes\":" << di.xfSlotBytes
+                               << ",\"xfBuf\":" << di.xfBufHandle << ",\"descSet\":" << di.descSetHandle
+                               << ",\"pipeline\":" << di.pipelineHandle << ",\"fence\":" << di.fenceHandle
+                               << ",\"fenceSubmitted\":" << (di.fenceSubmitted ? 1 : 0)
+                               << ",\"vsKeyHash\":" << vsKh << ",\"psKeyHash\":" << psKh
+                               << ",\"vkVsKeyHash\":" << di.vsKeyHash << ",\"vkPsKeyHash\":" << di.psKeyHash
+                               << "}\n";
+                        }
+                    }
+                    s_a5qDumpLeft--;
+                    if (takeChar)
+                    {
+                        s_a5qDumpCharLeft--;
+                        s_a5qDumpWinChar++;
+                    }
+                    else
+                    {
+                        s_a5qDumpHudLeft--;
+                        s_a5qDumpWinHud++;
+                    }
+                }
             }
         }
     }
@@ -3935,6 +4101,131 @@ uint64_t Render_UniqueMidPresentTotal()
 }
 int g_screenshotEvery = 0;   // frames between automatic screenshots (0 = off)
 uint32_t g_screenshotStart = 0;
+
+// A5q: scene-marker sidecar next to each --shots BMP (stage-aligned compare, not ordinal MAE).
+static char s_shotStage[32]{};
+static uint32_t s_shotStageEnterXfb = 0;
+static void NoteStageForShots()
+{
+    const char* st = MusicMod_CurrentStage();
+    if (!st || !st[0]) return;
+    if (std::strncmp(s_shotStage, st, sizeof(s_shotStage)) == 0) return;
+    std::snprintf(s_shotStage, sizeof(s_shotStage), "%s", st);
+    s_shotStageEnterXfb = g_framesPresented;
+}
+static void WriteShotSidecar(const char* bmpPath, const char* renderer)
+{
+    if (!bmpPath || !bmpPath[0]) return;
+    NoteStageForShots();
+    std::string metaPath = std::string(bmpPath) + ".json";
+    std::ofstream out(metaPath, std::ios::trunc);
+    if (!out) return;
+    uint64_t draws = 0, texUp = 0, hashMiss = 0, texHits = 0, efb = 0, xfUp = 0;
+    uint64_t xfGen = 0;
+    if (std::strcmp(renderer, "vulkan") == 0)
+    {
+        auto st = VkGx_Stats();
+        draws = st.draws;
+        texUp = st.texUploads;
+        hashMiss = st.texCacheHashMiss;
+        texHits = st.texCacheHits;
+        efb = st.efbCopies;
+        xfUp = st.xfUploads;
+        xfGen = st.xfGenRecorded;
+    }
+    const char* stage = s_shotStage[0] ? s_shotStage : "";
+    const uint32_t since = (s_shotStageEnterXfb && g_framesPresented >= s_shotStageEnterXfb)
+                               ? (g_framesPresented - s_shotStageEnterXfb)
+                               : 0u;
+    // Optional A1b pose (SCR_A1B_POSE_CAPTURE=1) — player/camera for marker pairing.
+    // Note: enabling A1b on Vulkan currently hangs the GX thread within ~10s; keep off for VK runs.
+    float ppos[3] = {};
+    float cpos[3] = {};
+    float viewT[3] = {};
+    int playerOk = 0, camOk = 0, viewOk = 0;
+    uint64_t poseSeq = 0, poseSim = 0;
+    if (A1b_PoseCaptureEnabled())
+    {
+        A1bPoseSnap snap{};
+        if (A1b_GetCurrent(snap))
+        {
+            poseSeq = snap.seq;
+            poseSim = snap.simFrameId;
+            if (snap.playerValid)
+            {
+                playerOk = 1;
+                ppos[0] = snap.playerPos[0];
+                ppos[1] = snap.playerPos[1];
+                ppos[2] = snap.playerPos[2];
+            }
+            if (snap.cameraNodeValid)
+            {
+                camOk = 1;
+                cpos[0] = snap.cameraPos[0];
+                cpos[1] = snap.cameraPos[1];
+                cpos[2] = snap.cameraPos[2];
+            }
+            if (snap.viewMtxValid)
+            {
+                viewOk = 1;
+                viewT[0] = snap.viewMtx.m[3];
+                viewT[1] = snap.viewMtx.m[7];
+                viewT[2] = snap.viewMtx.m[11];
+            }
+        }
+    }
+    // XF pos-matrix 0 translation + fingerprint over first 4 pos matrices (canonical g_gx.xfmem).
+    float xfT[3] = {};
+    uint64_t xfFp = 0;
+    {
+        auto u2f = [](uint32_t u) {
+            float f;
+            std::memcpy(&f, &u, sizeof(f));
+            return f;
+        };
+        xfT[0] = u2f(g_gx.xfmem[3]);
+        xfT[1] = u2f(g_gx.xfmem[7]);
+        xfT[2] = u2f(g_gx.xfmem[11]);
+        xfFp = Hash64(g_gx.xfmem, 48 * sizeof(uint32_t)); // matrices 0..3 (12 floats each)
+    }
+    const double scriptT = Gamepad_ScriptElapsedSec();
+    const int scriptXfb = Gamepad_ScriptUsesXfbPace() ? 1 : 0;
+    const double outdoorSec = (stage[0] && std::strncmp(stage, "stg", 3) == 0) ? (since / 60.0) : 0.0;
+    out << "{\n"
+        << "  \"path\": \"" << bmpPath << "\",\n"
+        << "  \"renderer\": \"" << renderer << "\",\n"
+        << "  \"stage\": \"" << stage << "\",\n"
+        << "  \"xfb\": " << g_framesPresented << ",\n"
+        << "  \"xfb_since_stage\": " << since << ",\n"
+        << "  \"outdoor_xfb_sec\": " << outdoorSec << ",\n"
+        << "  \"guest_vi\": " << Perf_GuestFrameIndex() << ",\n"
+        << "  \"script_t\": " << scriptT << ",\n"
+        << "  \"script_by_xfb\": " << scriptXfb << ",\n"
+        << "  \"shot_ordinal\": "
+        << (g_screenshotEvery > 0 ? (g_framesPresented / (uint32_t)g_screenshotEvery) : 0u) << ",\n"
+        << "  \"draws\": " << draws << ",\n"
+        << "  \"texUploads\": " << texUp << ",\n"
+        << "  \"texCacheHits\": " << texHits << ",\n"
+        << "  \"texCacheHashMiss\": " << hashMiss << ",\n"
+        << "  \"efbCopies\": " << efb << ",\n"
+        << "  \"xfUploads\": " << xfUp << ",\n"
+        << "  \"xfGen\": " << xfGen << ",\n"
+        << "  \"xfFp\": " << xfFp << ",\n"
+        << "  \"xfPos0T\": [" << xfT[0] << ", " << xfT[1] << ", " << xfT[2] << "],\n"
+        << "  \"poseSeq\": " << poseSeq << ",\n"
+        << "  \"poseSim\": " << poseSim << ",\n"
+        << "  \"playerOk\": " << playerOk << ",\n"
+        << "  \"playerPos\": [" << ppos[0] << ", " << ppos[1] << ", " << ppos[2] << "],\n"
+        << "  \"camOk\": " << camOk << ",\n"
+        << "  \"camPos\": [" << cpos[0] << ", " << cpos[1] << ", " << cpos[2] << "],\n"
+        << "  \"viewOk\": " << viewOk << ",\n"
+        << "  \"viewT\": [" << viewT[0] << ", " << viewT[1] << ", " << viewT[2] << "]\n"
+        << "}\n";
+    LOG_INFO("A5q-shot-meta: renderer={} stage={} xfb={} since_stage={} outdoor_sec={:.1f} script_t={:.2f} "
+             "xfFp={:016x} playerOk={} path={}",
+             renderer, stage[0] ? stage : "-", g_framesPresented, since, outdoorSec, scriptT,
+             (unsigned long long)xfFp, playerOk, metaPath);
+}
 static std::atomic<bool> s_userScreenshot{ false };
 
 void Renderer_RequestScreenshot() { s_userScreenshot.store(true, std::memory_order_relaxed); }
@@ -4049,6 +4340,7 @@ static void DoEFBCopy()
             else
             {
                 g_framesPresented++;
+                NoteStageForShots();
                 extern void Perf_OnXfbCopy();
                 Perf_OnXfbCopy();
                 if (g_screenshotEvery && g_framesPresented >= g_screenshotStart &&
@@ -4063,20 +4355,25 @@ static void DoEFBCopy()
                     if (!VkGx_SaveEfbBmp(sx, sy, sw, sh, path, shotErr))
                         LOG_WARN("vulkan gx screenshot failed: {}", shotErr);
                     else
+                    {
                         LOG_INFO("vulkan gx screenshot {}", path);
+                        WriteShotSidecar(path, "vulkan");
+                    }
                 }
                 static uint32_t s_vkLog = 0;
                 if ((++s_vkLog % 300) == 1)
                 {
                     auto st = VkGx_Stats();
                     LOG_INFO("vulkan gx: frames={} draws={} verts={} idx={} pipes hit/miss={}/{} "
-                             "shader hit/miss={}/{} spv ok/fail={}/{} texUp={} mipUp={} efbCopy={} "
+                             "shader hit/miss={}/{} spv ok/fail={}/{} texUp={} texCacheHit/hashMiss={}/{} "
+                             "mipUp={} efbCopy={} "
                              "(inline/sync={}/{} softFlush={} fenceWaitMs={:.1f}) xfUp={} xfDedup={} "
                              "xfBytes={} xfMemcpyMs={:.1f} descUp={} descHit/miss={}/{} "
                              "presentWaitMs={:.1f} drawFlushMs={:.1f} xfHW={} unsup={}",
                              g_framesPresented, st.draws, st.vertices, st.indices, st.pipelineHits,
                              st.pipelineMisses, st.shaderCacheHits, st.shaderCacheMisses, st.spvCompileOk,
-                             st.spvCompileFail, st.texUploads, st.texMipUploads, st.efbCopies,
+                             st.spvCompileFail, st.texUploads, st.texCacheHits, st.texCacheHashMiss,
+                             st.texMipUploads, st.efbCopies,
                              st.efbCopyInline, st.efbCopySynced, st.efbCopySoftFlushes,
                              st.efbCopyFenceWaitNs / 1e6, st.xfUploads, st.xfDedupHits, st.xfBytesUploaded,
                              st.xfMemcpyNs / 1e6, st.descUpdates, st.descCacheHits, st.descCacheMisses,
@@ -4172,11 +4469,13 @@ static void DoEFBCopy()
         Perf_OnXfbCopy();
         Video_Present(s_xfbSRV, 0, 0, 1, 1);
         g_framesPresented++;
+        NoteStageForShots();
         if (g_screenshotEvery && g_framesPresented >= g_screenshotStart && (g_framesPresented % g_screenshotEvery) == 0)
         {
             char path[64];
             snprintf(path, sizeof(path), "shot_%04u.bmp", g_framesPresented / g_screenshotEvery);
             SaveTextureBMP(s_xfbTex, path);
+            WriteShotSidecar(path, "d3d11");
         }
         if (s_userScreenshot.exchange(false, std::memory_order_relaxed))
         {

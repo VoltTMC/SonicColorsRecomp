@@ -10,10 +10,14 @@
 #include "../platform/platform.h"
 #include "../platform/sdl_gamepad.h"
 #include "../platform/window.h"
+#include "../log.h"
+#include "../audio/music_mod.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -166,9 +170,80 @@ bool Gamepad_RumbleAllowed();
 struct ScriptEvent { double t0, t1; uint16_t buttons; float lx, ly, rx, ry, rt; bool hasStick; float px = -1, py = -1; };
 static std::vector<ScriptEvent> s_script;
 static uint64_t s_scriptStart = 0;
+static int s_scriptByXfb = -1;
+
+static bool ScriptByXfb()
+{
+    if (s_scriptByXfb < 0)
+    {
+        const char* e = std::getenv("SCR_A5Q_SCRIPT_BY_XFB");
+        const char* e2 = std::getenv("SCR_INPUT_SCRIPT_BY_XFB");
+        s_scriptByXfb = ((e && e[0] && e[0] != '0') || (e2 && e2[0] && e2[0] != '0')) ? 1 : 0;
+        if (s_scriptByXfb)
+            LOG_INFO("A5q: input script paced by XFB (g_framesPresented/60) for D3D/VK scene parity");
+    }
+    return s_scriptByXfb != 0;
+}
+
+static double ScriptElapsedSec()
+{
+    if (s_script.empty()) return 0.0;
+    if (ScriptByXfb())
+    {
+        // Prefer g_framesPresented (shot sidecar counter). Perf_XfbFrameIndex can lag
+        // behind presented XFBs on some paths, freezing menu navigation mid-load.
+        extern uint32_t g_framesPresented;
+        const uint64_t xfb = g_framesPresented ? (uint64_t)g_framesPresented : Perf_XfbFrameIndex();
+        // If unique XFB stalls during outdoor gameplay (pause/UI), pure XFB pacing freezes
+        // the script forever. Advance by wall-clock only while stalled so later inputs can
+        // dismiss UI. Do NOT unstick during title/menus — brief load hitches would burn
+        // world-map inputs and desync planet selection (stg510 vs stg110).
+        static uint64_t s_lastXfb = 0;
+        static uint64_t s_lastXfbWallMs = 0;
+        static double s_stallCreditSec = 0.0;
+        static int s_stallLog = 0;
+        const uint64_t nowMs = Platform_TickMs();
+        if (xfb != s_lastXfb)
+        {
+            s_lastXfb = xfb;
+            s_lastXfbWallMs = nowMs;
+        }
+        else if (s_lastXfbWallMs != 0)
+        {
+            const char* st = MusicMod_CurrentStage();
+            const bool outdoor = st && st[0] && std::strncmp(st, "stg", 3) == 0;
+            const uint64_t stalledMs = nowMs - s_lastXfbWallMs;
+            if (outdoor && stalledMs > 5000)
+            {
+                const double add = (double)(stalledMs - 5000) / 1000.0 - s_stallCreditSec;
+                if (add > 0.0)
+                {
+                    s_stallCreditSec += add;
+                    if (!s_stallLog)
+                    {
+                        s_stallLog = 1;
+                        LOG_WARN("A5q: outdoor XFB pace stall >5s at xfb={} stage={} — wall script credit",
+                                 (unsigned long long)xfb, st);
+                    }
+                }
+            }
+        }
+        else
+        {
+            s_lastXfbWallMs = nowMs;
+        }
+        return (double)xfb / 60.0 + s_stallCreditSec;
+    }
+    return (Platform_TickMs() - s_scriptStart) / 1000.0;
+}
+
+double Gamepad_ScriptElapsedSec() { return ScriptElapsedSec(); }
+bool Gamepad_ScriptUsesXfbPace() { return !s_script.empty() && ScriptByXfb(); }
 
 void Gamepad_LoadScript(const char* path)
 {
+    s_script.clear();
+    s_scriptByXfb = -1;
     std::ifstream f(path);
     std::string line;
     while (std::getline(f, line))
@@ -220,7 +295,9 @@ void Gamepad_Poll(int index, GamepadState& out)
         return;
     if (!s_script.empty() && index == 0)
     {
-        double t = (Platform_TickMs() - s_scriptStart) / 1000.0;
+        // A5q: optional XFB pacing so slow Vulkan menus do not burn world-map
+        // navigation inputs before the guest reaches the same scene as D3D11.
+        const double t = ScriptElapsedSec();
         for (auto& e : s_script)
             if (t >= e.t0 && t < e.t1)
             {

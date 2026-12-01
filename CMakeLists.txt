@@ -598,6 +598,43 @@ if(WIN32 OR LINUX)
                                                               RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
                                                               RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
 
+    # A5q: texture content-hash / sticky invalidation / XF generation model.
+    add_executable(scr_a5q_vulkan_render_state_test EXCLUDE_FROM_ALL tools/a5q_vulkan_render_state_test/main.cpp)
+    if(LINUX)
+        target_link_options(scr_a5q_vulkan_render_state_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(scr_a5q_vulkan_render_state_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                              RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                              RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+
+    add_executable(scr_a5q_texture_identity_test EXCLUDE_FROM_ALL tools/a5q_texture_identity_test/main.cpp)
+    add_executable(scr_a5q_texture_retirement_test EXCLUDE_FROM_ALL tools/a5q_texture_retirement_test/main.cpp)
+    add_executable(scr_a5q_xf_state_correctness_test EXCLUDE_FROM_ALL tools/a5q_xf_state_correctness_test/main.cpp)
+    add_executable(scr_a5q_tev_hud_state_test EXCLUDE_FROM_ALL tools/a5q_tev_hud_state_test/main.cpp)
+    add_executable(scr_a5q_efb_copy_correctness_test EXCLUDE_FROM_ALL tools/a5q_efb_copy_correctness_test/main.cpp)
+    if(LINUX)
+        target_link_options(scr_a5q_texture_identity_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(scr_a5q_texture_retirement_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(scr_a5q_xf_state_correctness_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(scr_a5q_tev_hud_state_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(scr_a5q_efb_copy_correctness_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(scr_a5q_texture_identity_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                              RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                              RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    set_target_properties(scr_a5q_texture_retirement_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                              RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                              RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    set_target_properties(scr_a5q_xf_state_correctness_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                              RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                              RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    set_target_properties(scr_a5q_tev_hud_state_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                              RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                              RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    set_target_properties(scr_a5q_efb_copy_correctness_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                              RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                              RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+
     add_executable(scr_shader_cache_test EXCLUDE_FROM_ALL
                    tools/shader_cache_test/main.cpp runtime/gx/shader_cache.cpp)
     target_include_directories(scr_shader_cache_test PRIVATE runtime)

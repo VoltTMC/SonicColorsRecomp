@@ -30,6 +30,7 @@ std::string s_patchedCpk;
 std::string s_statusJson;
 std::string s_patchedSha;    // from current.json / status (hex)
 bool s_loggedCpkOpen = false;
+char s_currentStage[32]{};   // A5q: last MusicMod_OnStageName (empty until first hint)
 
 struct ProofEntry
 {
@@ -360,8 +361,11 @@ void MusicMod_OnStageName(const char* stage, const char* via)
     // Natural/stage coverage: observe stage transitions without requiring music mods.
     extern void A2gNat_OnStageHint(const char*, const char*);
     A2gNat_OnStageHint(stage, via);
-    if (!s_debug && !s_active) return;
-    if (stage && stage[0])
+    if (!stage || !stage[0]) return;
+    const bool changed = std::strncmp(s_currentStage, stage, sizeof(s_currentStage)) != 0;
+    std::snprintf(s_currentStage, sizeof(s_currentStage), "%s", stage);
+    // A5q: log every transition so capture harness can align scenes (not only music-debug).
+    if (changed || s_debug || s_active)
         LOG_INFO("[MUSIC] stage context '{}' via {}", stage, via ? via : "?");
 }
 void MusicMod_OnGuestString(const char* s)
@@ -516,5 +520,5 @@ void MusicMod_MixInto(int16_t*, uint32_t, uint32_t) {}
 bool MusicMod_Active() { return s_active; }
 bool MusicMod_UsingOriginalCpk() { return s_useOriginal; }
 const char* MusicMod_CurrentCue() { return ""; }
-const char* MusicMod_CurrentStage() { return ""; }
+const char* MusicMod_CurrentStage() { return s_currentStage; }
 const char* MusicMod_PatchedCpk() { return s_patchedCpk.c_str(); }
