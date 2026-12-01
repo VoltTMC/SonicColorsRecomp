@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-01 — A7l: sealed native draw packet
+
+**Direct `main`.** Extends A7k: assembles immutable `NativeDrawPacket` from A7a–A7k seals; `NativeRender_SubmitDraw` → `VkGx_DrawPacket` (Vulkan no longer treats `GfxDrawBatch` as authoritative). Sync unchanged. `scr_a7l_native_draw_packet_test` + A7a–A7k regression. Docs `A7L_*`. RTX 3080 smoke; no FPS claim. A5q outdoor visuals still unsigned-off.
+
 ## 2026-12-01 — A7k: native graphics pipeline identity
 
 **Direct `main`.** Extends A7j: sealed `NativePipeline::Description` (shaders, layout, topology, raster, depth, blend, write mask) on `GfxDrawBatch`; Vulkan `GetOrCreatePipe` / PipeKey consume it (no mutable GX BP). Viewport/scissor remain dynamic. A5o/A5p + `VkPipelineCache` retained. `scr_a7k_native_pipeline_test` + A7a–A7j regression. Docs `A7K_*`. RTX 3080 smoke; no FPS claim. A5q outdoor visuals still unsigned-off.

@@ -18,7 +18,10 @@ bool VkGx_IsActive();
 // A6f: drop sampler cache so launcher anisotropy changes apply on next bind.
 void VkGx_ResetSamplers();
 
-// Record one GX Flush batch into the current EFB command buffer (no per-draw submit).
+// A7l: record one sealed NativeDrawPacket (no per-draw submit). Authoritative draw API.
+struct NativeDrawPacket;
+bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error);
+// Compatibility: assemble packet from an already-sealed GfxDrawBatch, then DrawPacket.
 bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error);
 
 // Clear a rectangle of the EFB (native GX pixels × scale).

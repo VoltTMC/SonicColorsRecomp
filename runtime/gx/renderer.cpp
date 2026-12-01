@@ -4500,7 +4500,8 @@ static void DoEFBCopy()
                              "a7iSeal={} a7iFail={} a7iAbandon={} "
                              "a7jCmd={} a7jUnique={} a7jIdxMiB={:.2f} a7jIdxFail={} "
                              "a7jTopo={}/{}/{} "
-                             "a7kPipe={} a7kUnique={} a7kHit/miss={}/{}",
+                             "a7kPipe={} a7kUnique={} a7kHit/miss={}/{} "
+                             "a7lPkt={} a7lFail={} a7lEmpty={} a7lSubmit={} a7lSealMs={:.1f}",
                              g_framesPresented, st.draws, st.vertices, st.indices, st.pipelineHits,
                              st.pipelineMisses, st.shaderCacheHits, st.shaderCacheMisses, st.spvCompileOk,
                              st.spvCompileFail, st.texUploads, st.texCacheHits, st.texCacheHashMiss,
@@ -4532,7 +4533,9 @@ static void DoEFBCopy()
                              nr.vertDirectFails, nr.vertDirectAbandons, nr.drawCmdSeals,
                              nr.drawCmdUnique, nr.indexBytesSealed / (1024.0 * 1024.0),
                              nr.indexValidationFails, nr.topoTri, nr.topoLine, nr.topoPoint,
-                             nr.pipeSeals, nr.pipeUnique, nr.pipeInternHits, nr.pipeInternMisses);
+                             nr.pipeSeals, nr.pipeUnique, nr.pipeInternHits, nr.pipeInternMisses,
+                             nr.packetSeals, nr.packetFails, nr.packetEmpty, nr.packetSubmits,
+                             nr.packetSealNs / 1e6);
                 }
             }
             if (clear) ClearEFB(sx, sy, sx + sw, sy + sh);

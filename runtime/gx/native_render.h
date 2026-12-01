@@ -1,11 +1,13 @@
 #pragma once
-// A7a–A7e — Host-native rendering contract at the GX→Vulkan boundary.
+// A7a–A7l — Host-native rendering contract at the GX→Vulkan boundary.
 //
-// Contract object: GfxDrawBatch (see gfx_draw.h) for draws.
+// Staging object: GfxDrawBatch (see gfx_draw.h) — filled by GX Flush, sealed
+// by NativeRender_SealDrawBatch. Authoritative Vulkan draw contract:
+// NativeDrawPacket (A7l), assembled after A7a–A7k seals.
 // Clear / EFB / XFB enter Vulkan through Native*Request facades (A7e).
 // Compatibility front-end translates guest GX into sealed host requests.
-// Vulkan consumes only those — never GX FIFO bytes, PPC structures, or
-// mutable g_gx / live BP/CP/XF during clear/EFB/XFB/draw recording.
+// Vulkan consumes only packets / Native*Request — never GX FIFO bytes, PPC
+// structures, or mutable g_gx / live BP/CP/XF during draw recording.
 //
 // Ownership after NativeRender_SealDrawBatch / SubmitDraw:
 //   - verts / indices (A7b): host ping-pong geom arenas.
@@ -115,6 +117,13 @@ struct NativeRenderStats
     uint64_t pipeInternHits = 0;
     uint64_t pipeInternMisses = 0;
 
+    // A7l: complete native draw packet
+    uint64_t packetSeals = 0;
+    uint64_t packetFails = 0;
+    uint64_t packetEmpty = 0;
+    uint64_t packetSubmits = 0;
+    uint64_t packetSealNs = 0; // CPU ns assembling packet after A7a–A7k seals
+
     // A7e clear / EFB / XFB facades
     uint64_t clearSeals = 0;
     uint64_t clearExecs = 0;
@@ -154,6 +163,61 @@ bool NativeRender_PipelineIsSealed(const GfxDrawBatch& batch);
 
 // Hash accelerator for shader keys (not a proof of equality — use memcmp / ==).
 uint64_t NativeRender_HashShaderKeys(const VSKey& vs, const PSKey& ps);
+
+// ---------------------------------------------------------------------------
+// A7l — Complete immutable native draw packet (aggregate of A7a–A7k)
+// ---------------------------------------------------------------------------
+// Assembled once after SealDrawBatch. Holds value snapshots + references to
+// already host-owned arenas / interned IR. No Vk* handles, no guest VAs, no
+// pointers into mutable g_gx. Lifetime of referenced arenas matches Sync
+// submission (packet is consumed before the next Seal overwrites its slot).
+struct NativeDrawPacket
+{
+    uint8_t schemaVersion = 1;
+    uint8_t sealed = 0; // 1 after successful Assemble
+    uint8_t hasShaderKeys = 0;
+    uint8_t xfDirty = 1;
+    uint8_t _pad0[4]{};
+
+    // Geometry (A7b/A7h/A7i) — host arena slices
+    const void* verts = nullptr;
+    const uint32_t* indices = nullptr;
+    uint32_t vertCount = 0;
+    uint32_t vertStride = 0;
+    uint32_t indexCount = 0;
+
+    const NativeVertex::Layout* layout = nullptr;
+    const NativeDraw::Command* draw = nullptr;
+    const NativePipeline::Description* pipeline = nullptr;
+    const NativeShader::Program* shader = nullptr;
+
+    // XF (A7a) — host snapshot
+    const float* xfmem = nullptr;
+    uint32_t xfFloatCount = 0;
+    uint32_t xfDirtyBegin = 0;
+    uint32_t xfDirtyEnd = 0;
+    uint64_t xfGeneration = 0;
+
+    // Material params (A7d) — value copies (independent of later BP/TEV)
+    VSConstants vs{};
+    PSConstants ps{};
+    VSKey vsKey{};
+    PSKey psKey{};
+
+    // Textures / samplers (A7c) — host pixel refs + sealed sampler values
+    GfxTexBind tex[8]{};
+    uint32_t usedMaps = 0;
+
+    // Dynamic draw state (not pipeline identity)
+    GfxViewport viewport{};
+    GfxScissor scissor{};
+};
+
+// Build packet from a fully sealed GfxDrawBatch. Does not deep-copy geometry /
+// textures / IR — reuses sealed pointers. Fails atomically (out.sealed stays 0).
+bool NativeRender_AssembleDrawPacket(const GfxDrawBatch& sealedBatch, NativeDrawPacket& out);
+bool NativeRender_DrawPacketIsComplete(const NativeDrawPacket& packet);
+const NativeDrawPacket& NativeRender_LastDrawPacket();
 
 bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error);
 

@@ -12,6 +12,7 @@
 #include "../../ui/overlay.h"
 #include "../../ui/overlay_vk.h"
 #include "../gfx_native.h"
+#include "../native_render.h"
 #include "../present_layout.h"
 #include "../video.h"
 #include "../shadergen.h"
@@ -1922,7 +1923,7 @@ static bool s_allocNeedFlush = false;
 // Out-params for BindDescriptorSets dynamic offsets (VS then PS).
 static uint32_t s_lastDynOffs[2]{};
 
-static bool AllocDrawDescriptors(const GfxDrawBatch& batch, VkImageView views[8], VkSampler samps[8],
+static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView views[8], VkSampler samps[8],
                                  VkDescriptorSet& outSet, std::string& error)
 {
     // Never reset the pool while the current CB still references allocated sets.
@@ -2835,31 +2836,36 @@ bool VkGx_PipelineCacheOptEnabled() { return PipelineCacheOptEnabled(); }
 
 enum class FlushReason : uint8_t { Geom = 0, Xf = 1, Desc = 2 };
 
-bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
+bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
 {
     std::lock_guard lk(s_mu);
     const uint64_t tDraw0 = MonoNs();
-    if (!s_active || !batch.indices || batch.indexCount == 0) return true;
-    if (!batch.hasShaderKeys)
+    if (!s_active || !packet.indices || packet.indexCount == 0) return true;
+    if (!packet.sealed || packet.schemaVersion != 1)
+    {
+        VkGx_NoteUnsupported("unsealed-draw-packet");
+        return true;
+    }
+    if (!packet.hasShaderKeys)
     {
         VkGx_NoteUnsupported("missing-shader-keys");
         return true;
     }
     // A7j: sealed native draw command required (topology + index ranges).
-    if (!batch.nativeDraw || batch.nativeDraw->schemaVersion != 1 || !batch.nativeDraw->indexed)
+    if (!packet.draw || packet.draw->schemaVersion != 1 || !packet.draw->indexed)
     {
         VkGx_NoteUnsupported("missing-native-draw-command");
         return true;
     }
-    const NativeDraw::Command& draw = *batch.nativeDraw;
-    if (draw.indexCount != batch.indexCount || draw.vertexCount != batch.vertCount ||
+    const NativeDraw::Command& draw = *packet.draw;
+    if (draw.indexCount != packet.indexCount || draw.vertexCount != packet.vertCount ||
         draw.indexType != NativeDraw::IndexType::U32)
     {
         VkGx_NoteUnsupported("native-draw-mismatch");
         return true;
     }
     // A7k: sealed native pipeline identity required.
-    if (!batch.nativePipeline || batch.nativePipeline->schemaVersion != 1)
+    if (!packet.pipeline || packet.pipeline->schemaVersion != 1)
     {
         VkGx_NoteUnsupported("missing-native-pipeline");
         return true;
@@ -2871,20 +2877,20 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
     }
 
     // A7h: stride comes from sealed packed layout (not sizeof(HostVertex)).
-    const uint32_t vstride = batch.nativeVertexLayout
-                                 ? batch.nativeVertexLayout->stride
-                                 : (batch.vertStride ? batch.vertStride : (uint32_t)sizeof(HostVertex));
-    if (!vstride || (batch.vertCount && !batch.nativeVertexLayout))
+    const uint32_t vstride = packet.layout
+                                 ? packet.layout->stride
+                                 : (packet.vertStride ? packet.vertStride : (uint32_t)sizeof(HostVertex));
+    if (!vstride || (packet.vertCount && !packet.layout))
     {
         VkGx_NoteUnsupported("missing-native-vertex-layout");
         return true;
     }
     const VkDeviceSize vbytes = (VkDeviceSize)draw.vertexByteSize
                                     ? (VkDeviceSize)draw.vertexByteSize
-                                    : (VkDeviceSize)batch.vertCount * (VkDeviceSize)vstride;
+                                    : (VkDeviceSize)packet.vertCount * (VkDeviceSize)vstride;
     const VkDeviceSize ibytes = (VkDeviceSize)draw.indexByteSize
                                     ? (VkDeviceSize)draw.indexByteSize
-                                    : (VkDeviceSize)batch.indexCount * sizeof(uint32_t);
+                                    : (VkDeviceSize)packet.indexCount * sizeof(uint32_t);
     if (vbytes > s_arenaBytes || ibytes > s_arenaBytes)
     {
         error = "draw exceeds per-frame ring capacity";
@@ -2900,8 +2906,8 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
     if (a5pLook && s_lastShKeyValid)
     {
         const uint64_t tCmp0 = MonoNs();
-        const bool same = std::memcmp(&batch.vsKey, &s_lastVsKey, sizeof(VSKey)) == 0 &&
-                          std::memcmp(&batch.psKey, &s_lastPsKey, sizeof(PSKey)) == 0;
+        const bool same = std::memcmp(&packet.vsKey, &s_lastVsKey, sizeof(VSKey)) == 0 &&
+                          std::memcmp(&packet.psKey, &s_lastPsKey, sizeof(PSKey)) == 0;
         s_stats.shKeyCmpNs += MonoNs() - tCmp0;
         if (same && s_lastVsMod && s_lastFsMod)
         {
@@ -2926,8 +2932,8 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
     if (!shResolved)
     {
         const uint64_t tHash0 = MonoNs();
-        vsHash = HashKeyBytes(&batch.vsKey, sizeof(batch.vsKey));
-        psHash = HashKeyBytes(&batch.psKey, sizeof(batch.psKey));
+        vsHash = HashKeyBytes(&packet.vsKey, sizeof(packet.vsKey));
+        psHash = HashKeyBytes(&packet.psKey, sizeof(packet.psKey));
         s_stats.shKeyHashNs += MonoNs() - tHash0;
         if (a5oSh && s_stickyShValid && vsHash == s_stickyVsHash && psHash == s_stickyPsHash)
         {
@@ -2948,8 +2954,8 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
         {
             if (a5oSh) s_stats.shStickyMiss++;
             if (a5pLook) s_stats.shLastMiss++;
-            if (!GetOrCreateShaderModules(batch.vsKey, batch.psKey, vsMod, fsMod, error, vsHash, psHash,
-                                          batch.nativeShader))
+            if (!GetOrCreateShaderModules(packet.vsKey, packet.psKey, vsMod, fsMod, error, vsHash, psHash,
+                                          packet.shader))
                 return true; // skip draw on compile failure
             shResolved = true;
         }
@@ -2963,7 +2969,7 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
         }
     }
     if (a5pLook && vsMod && fsMod)
-        RememberLastShaders(batch.vsKey, batch.psKey, vsHash, psHash, vsMod, fsMod);
+        RememberLastShaders(packet.vsKey, packet.psKey, vsHash, psHash, vsMod, fsMod);
     (void)vsMod;
     (void)fsMod;
     s_stats.drawShaderNs += MonoNs() - tSh0;
@@ -2975,7 +2981,7 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
         const char* e = std::getenv("SCR_A4M_XF_DEDUP");
         s_xfDedup = (!e || (e[0] && e[0] != '0')) ? 1 : 0; // default on
     }
-    auto uploadXfSlot = [&](const GfxDrawBatch& b, std::string& err) -> bool {
+    auto uploadXfSlot = [&](const NativeDrawPacket& b, std::string& err) -> bool {
         s_stats.xfSlotLookups++;
         const uint32_t floatN =
             std::min(b.xfFloatCount ? b.xfFloatCount : kXfFloatCount, (uint32_t)(kXfSlotBytes / sizeof(float)));
@@ -3209,10 +3215,10 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
     VkSampler texSamps[8]{};
     for (int i = 0; i < 8; i++)
     {
-        if (batch.usedMaps & (1u << i))
+        if (packet.usedMaps & (1u << i))
         {
-            if (!UploadTex(batch.tex[i], texViews[i], error)) return false;
-            texSamps[i] = GetOrCreateSampler(batch.tex[i]);
+            if (!UploadTex(packet.tex[i], texViews[i], error)) return false;
+            texSamps[i] = GetOrCreateSampler(packet.tex[i]);
         }
         else
         {
@@ -3236,16 +3242,16 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
 
     const uint64_t tXf0 = MonoNs();
     s_stats.xfStateLookups++;
-    if (batch.xfDirty || !s_xfUploaded)
+    if (packet.xfDirty || !s_xfUploaded)
     {
         std::string xfErr;
-        if (!uploadXfSlot(batch, xfErr))
+        if (!uploadXfSlot(packet, xfErr))
         {
             flushFrame(*f, FlushReason::Xf);
             f = &s_frames[s_frameIdx];
             if (!EnsureFrameRecording(*f, error)) return false;
             vbOff = 0;
-            if (!uploadXfSlot(batch, error)) return false;
+            if (!uploadXfSlot(packet, error)) return false;
         }
     }
     else
@@ -3257,7 +3263,7 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
     s_stats.drawXfNs += MonoNs() - tXf0;
     const uint64_t tDesc0 = MonoNs();
     VkDescriptorSet drawSet = VK_NULL_HANDLE;
-    if (!AllocDrawDescriptors(batch, texViews, texSamps, drawSet, error))
+    if (!AllocDrawDescriptors(packet, texViews, texSamps, drawSet, error))
     {
         if (!s_allocNeedFlush) return false;
         flushFrame(*f, FlushReason::Desc);
@@ -3270,8 +3276,8 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
             error = "draw exceeds ring after flush";
             return false;
         }
-        if (!uploadXfSlot(batch, error)) return false;
-        if (!AllocDrawDescriptors(batch, texViews, texSamps, drawSet, error))
+        if (!uploadXfSlot(packet, error)) return false;
+        if (!AllocDrawDescriptors(packet, texViews, texSamps, drawSet, error))
             return false;
     }
     s_stats.drawDescNs += MonoNs() - tDesc0;
@@ -3279,10 +3285,10 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
     const uint64_t tCopy0 = MonoNs();
     {
         const uint64_t tv0 = MonoNs();
-        CopyGeomBytes((uint8_t*)f->vb.mapped + vbOff, batch.verts, (size_t)vbytes);
+        CopyGeomBytes((uint8_t*)f->vb.mapped + vbOff, packet.verts, (size_t)vbytes);
         s_stats.geomVbCopyNs += MonoNs() - tv0;
         const uint64_t ti0 = MonoNs();
-        CopyGeomBytes((uint8_t*)f->ib.mapped + f->ibPos, batch.indices, (size_t)ibytes);
+        CopyGeomBytes((uint8_t*)f->ib.mapped + f->ibPos, packet.indices, (size_t)ibytes);
         s_stats.geomIbCopyNs += MonoNs() - ti0;
         if (vbytes < 256) s_stats.geomCopySmall++;
         else s_stats.geomCopyLarge++;
@@ -3307,8 +3313,8 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
 
     const uint64_t tPipe0 = MonoNs();
     const uint64_t tPk0 = MonoNs();
-    // A7k: use sealed NativePipeline; align module-cache hashes from this draw.
-    PipeKey pk = *batch.nativePipeline;
+    // A7k: use sealed NativePipeline from packet; align module-cache hashes from this draw.
+    PipeKey pk = *packet.pipeline;
     if (pk.vsKeyHash != vsHash || pk.psKeyHash != psHash)
     {
         pk.vsKeyHash = vsHash;
@@ -3370,12 +3376,12 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
                                 s_lastDynOffs);
 
     VkViewport vp{};
-    vp.x = batch.viewport.x;
-    vp.y = batch.viewport.y;
-    vp.width = std::max(1.0f, batch.viewport.w);
-    vp.height = std::max(1.0f, batch.viewport.h);
-    vp.minDepth = batch.viewport.minDepth;
-    vp.maxDepth = batch.viewport.maxDepth;
+    vp.x = packet.viewport.x;
+    vp.y = packet.viewport.y;
+    vp.width = std::max(1.0f, packet.viewport.w);
+    vp.height = std::max(1.0f, packet.viewport.h);
+    vp.minDepth = packet.viewport.minDepth;
+    vp.maxDepth = packet.viewport.maxDepth;
     if (!a5l || !s_haveBoundVp || std::memcmp(&vp, &s_boundVp, sizeof(vp)) != 0)
     {
         pfn_vkCmdSetViewport(f->cmd, 0, 1, &vp);
@@ -3385,8 +3391,8 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
     else
         s_stats.bindVpSkip++;
     VkRect2D sc{};
-    sc.offset = { batch.scissor.x, batch.scissor.y };
-    sc.extent = { (uint32_t)std::max(1, batch.scissor.w), (uint32_t)std::max(1, batch.scissor.h) };
+    sc.offset = { packet.scissor.x, packet.scissor.y };
+    sc.extent = { (uint32_t)std::max(1, packet.scissor.w), (uint32_t)std::max(1, packet.scissor.h) };
     if (!a5l || !s_haveBoundSc || std::memcmp(&sc, &s_boundSc, sizeof(sc)) != 0)
     {
         pfn_vkCmdSetScissor(f->cmd, 0, 1, &sc);
@@ -3426,10 +3432,23 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
         s_lastDraw.pipelineHandle = (uint64_t)(uintptr_t)pipe;
         s_lastDraw.fenceHandle = (uint64_t)(uintptr_t)f->fence;
         s_lastDraw.fenceSubmitted = s_frameFenceSubmitted[s_frameIdx];
-        s_lastDraw.vsKeyHash = batch.hasShaderKeys ? fnv(&batch.vsKey, sizeof(batch.vsKey)) : 0;
-        s_lastDraw.psKeyHash = batch.hasShaderKeys ? fnv(&batch.psKey, sizeof(batch.psKey)) : 0;
+        s_lastDraw.vsKeyHash = packet.hasShaderKeys ? fnv(&packet.vsKey, sizeof(packet.vsKey)) : 0;
+        s_lastDraw.psKeyHash = packet.hasShaderKeys ? fnv(&packet.psKey, sizeof(packet.psKey)) : 0;
     }
     return true;
+}
+
+bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
+{
+    // Compatibility path: sealed batch → packet → DrawPacket (not the Sync hot path).
+    NativeDrawPacket packet{};
+    if (!NativeRender_AssembleDrawPacket(batch, packet))
+    {
+        if (batch.indexCount == 0) return true;
+        error = "VkGx_Draw: incomplete sealed batch for packet";
+        return false;
+    }
+    return VkGx_DrawPacket(packet, error);
 }
 
 bool VkGx_ClearEfb(int x0, int y0, int x1, int y1, float r, float g, float b, float a, float depth,

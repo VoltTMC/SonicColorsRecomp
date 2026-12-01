@@ -16,6 +16,7 @@ static void Expect(bool ok, const char* msg)
 }
 
 bool VkGx_IsActive() { return false; }
+bool VkGx_DrawPacket(const NativeDrawPacket&, std::string&) { return true; }
 bool VkGx_Draw(const GfxDrawBatch&, std::string&) { return true; }
 static int g_clearCalls = 0;
 static NativeClearRequest g_clearSeen{};

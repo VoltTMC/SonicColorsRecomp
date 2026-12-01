@@ -22,6 +22,7 @@ static void Expect(bool ok, const char* msg)
 }
 
 bool VkGx_IsActive() { return false; }
+bool VkGx_DrawPacket(const NativeDrawPacket&, std::string&) { return true; }
 bool VkGx_Draw(const GfxDrawBatch&, std::string&) { return true; }
 bool VkGx_ClearEfb(int, int, int, int, float, float, float, float, float, bool, bool, std::string&)
 {

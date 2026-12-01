@@ -5,6 +5,7 @@
 #include "../render/native_vertex_layout.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <memory>
 #include <new>
@@ -12,7 +13,7 @@
 #include <vector>
 
 bool VkGx_IsActive();
-bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error);
+bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error);
 bool VkGx_ClearEfb(int x0, int y0, int x1, int y1, float r, float g, float b, float a, float depth,
                    bool clearColor, bool clearDepth, std::string& error);
 bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error);
@@ -1074,6 +1075,102 @@ bool NativeRender_SealDrawBatch(GfxDrawBatch& batch)
     return true;
 }
 
+namespace
+{
+NativeDrawPacket s_lastPacket{};
+
+uint64_t MonoNsPacket()
+{
+    using clock = std::chrono::steady_clock;
+    return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now().time_since_epoch())
+        .count();
+}
+} // namespace
+
+bool NativeRender_AssembleDrawPacket(const GfxDrawBatch& sealedBatch, NativeDrawPacket& out)
+{
+    std::memset(&out, 0, sizeof(out));
+    out.schemaVersion = 1;
+
+    if (sealedBatch.indexCount == 0)
+    {
+        out.sealed = 1;
+        out.indexCount = 0;
+        s_stats.packetEmpty++;
+        s_stats.packetSeals++;
+        s_lastPacket = out;
+        return true;
+    }
+
+    // Atomic completeness: A7b/A7g–A7k seals must be present. XF and shader keys
+    // may be absent in ownership unit tests; production Flush always supplies both.
+    // Vulkan DrawPacket early-outs when hasShaderKeys is false (same as pre-A7l).
+    if (!sealedBatch.verts || !sealedBatch.indices || !sealedBatch.nativeVertexLayout ||
+        !sealedBatch.nativeDraw || !sealedBatch.nativePipeline)
+    {
+        s_stats.packetFails++;
+        return false;
+    }
+    if (sealedBatch.nativeDraw->schemaVersion != 1 || sealedBatch.nativePipeline->schemaVersion != 1)
+    {
+        s_stats.packetFails++;
+        return false;
+    }
+    if (sealedBatch.nativeDraw->indexCount != sealedBatch.indexCount ||
+        sealedBatch.nativeDraw->vertexCount != sealedBatch.vertCount)
+    {
+        s_stats.packetFails++;
+        return false;
+    }
+
+    out.verts = sealedBatch.verts;
+    out.indices = sealedBatch.indices;
+    out.vertCount = sealedBatch.vertCount;
+    out.vertStride = sealedBatch.vertStride ? sealedBatch.vertStride : sealedBatch.nativeVertexLayout->stride;
+    out.indexCount = sealedBatch.indexCount;
+    out.layout = sealedBatch.nativeVertexLayout;
+    out.draw = sealedBatch.nativeDraw;
+    out.pipeline = sealedBatch.nativePipeline;
+    out.shader = sealedBatch.nativeShader;
+
+    out.xfmem = sealedBatch.xfmem;
+    out.xfFloatCount = sealedBatch.xfFloatCount;
+    out.xfDirty = sealedBatch.xfDirty ? 1 : 0;
+    out.xfDirtyBegin = sealedBatch.xfDirtyBegin;
+    out.xfDirtyEnd = sealedBatch.xfDirtyEnd;
+    out.xfGeneration = sealedBatch.xfGeneration;
+
+    out.hasShaderKeys = sealedBatch.hasShaderKeys ? 1 : 0;
+    out.vs = sealedBatch.vs;
+    out.ps = sealedBatch.ps;
+    out.vsKey = sealedBatch.vsKey;
+    out.psKey = sealedBatch.psKey;
+
+    out.usedMaps = sealedBatch.usedMaps;
+    for (int i = 0; i < 8; i++)
+        out.tex[i] = sealedBatch.tex[i];
+
+    out.viewport = sealedBatch.viewport;
+    out.scissor = sealedBatch.scissor;
+
+    out.sealed = 1;
+    s_stats.packetSeals++;
+    s_lastPacket = out;
+    return true;
+}
+
+bool NativeRender_DrawPacketIsComplete(const NativeDrawPacket& packet)
+{
+    if (packet.schemaVersion != 1 || !packet.sealed) return false;
+    if (packet.indexCount == 0) return true;
+    return packet.verts && packet.indices && packet.layout && packet.draw && packet.pipeline &&
+           packet.draw->schemaVersion == 1 && packet.pipeline->schemaVersion == 1 &&
+           packet.draw->indexCount == packet.indexCount &&
+           packet.draw->vertexCount == packet.vertCount;
+}
+
+const NativeDrawPacket& NativeRender_LastDrawPacket() { return s_lastPacket; }
+
 bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
 {
     if (!NativeRender_SealDrawBatch(batch))
@@ -1082,8 +1179,18 @@ bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
         s_stats.drawFails++;
         return false;
     }
+    const uint64_t t0 = MonoNsPacket();
+    NativeDrawPacket packet{};
+    if (!NativeRender_AssembleDrawPacket(batch, packet))
+    {
+        error = "NativeRender: draw packet incomplete";
+        s_stats.drawFails++;
+        return false;
+    }
+    s_stats.packetSealNs += MonoNsPacket() - t0;
     s_stats.drawsSubmitted++;
-    if (!VkGx_Draw(batch, error))
+    s_stats.packetSubmits++;
+    if (!VkGx_DrawPacket(packet, error))
     {
         s_stats.drawFails++;
         return false;

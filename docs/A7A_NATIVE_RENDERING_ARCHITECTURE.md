@@ -13,11 +13,12 @@ Recompiled DOL / GX SDK (CPU fiber)
   → RunCommands: CP / XF / BP / prim                   [gx_fifo.cpp → g_gx]
   → Render_Draw → DecodePacked (VK) + ExpandGxPrimitive [vertex_loader.*, native_draw.*]
   → FlushVulkan → GfxDrawBatch                         [gfx_draw.h]
-  → NativeRender_SealDrawBatch / SubmitDraw            [native_render.*]  ← A7a–A7d + A7f–A7k
+  → NativeRender_SealDrawBatch / SubmitDraw            [native_render.*]  ← A7a–A7d + A7f–A7l
   → NativeShader_FromGxKeys / Intern                   [render/native_shader_ir.*] ← A7f
   → NativeVertex + NativeDraw::Command                 [native_vertex_layout.*, native_draw.*]
   → NativePipeline::Description                        [render/native_pipeline.*] ← A7k
-  → VkGx_Draw → IR GLSL / packed VI / sealed pipe+draw [vk/vk_gx.cpp]
+  → NativeDrawPacket                                   [native_render.*] ← A7l
+  → VkGx_DrawPacket → IR GLSL / packed VI / sealed pipe [vk/vk_gx.cpp]
   → NativeRender_Clear / CopyEfb / PresentXfb          [native_render.*]  ← A7e
   → VkGx_ClearEfb / CopyEfbToTexture / PresentXfb      [vk/vk_gx.cpp]
 ```
@@ -35,6 +36,7 @@ D3D11 still uses `Flush()` → direct D3D binds (not the A7a seal path). Vulkan 
 | `batch.nativeVertexLayout` | **A7g:** typed `NativeVertex::Layout` for Vulkan VI | Host-owned |
 | `batch.nativeDraw` | **A7j:** sealed list topology + index range | Host-owned |
 | `batch.nativePipeline` | **A7k:** sealed `NativePipeline::Description` (VkPipeKey) | Host-owned |
+| `NativeDrawPacket` | **A7l:** complete sealed aggregate submitted to Vulkan | Host-owned |
 | `batch.xfmem` | **A7a:** host snapshot in `NativeRender` (never `g_gx.xfmem`) | Host-owned |
 | `vs` / `ps` / `vsKey` / `psKey` | Value members of batch | Host-owned (keys still GX-shaped IR) |
 | viewport / scissor | A7d snapshots; **dynamic** VK state (not in pipe key) | Host-owned |
