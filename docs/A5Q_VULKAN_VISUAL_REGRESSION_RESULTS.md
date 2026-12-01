@@ -2,14 +2,14 @@
 
 ## Status
 
-**Not visually signed off.** Short outdoor `stg110` marker pairs + draw dumps collected (700s long-run deferred). PR #11 texture/lifetime unit tests still pass.
+**Not visually signed off.** Short-capture diagnostic complete (`docs/A5Q_SHORT_CAPTURE_DIAGNOSTIC.md`). Original 28 pairs are **not** equivalent states (`dScript≈129`); hard `SCRIPT_TOL` → 0 matches. Vulkan ~21s outdoor = harness `timeout=480` + ~3 XFB/s, not a hang. ≥700s paired outdoor + RCA in progress.
 
 ## Git / PR (verified 2026-12-01)
 
 | Ref | Value |
 |---|---|
 | Branch | `a5q-vulkan-rendering-correctness` |
-| Prior tip | `3b052b4` (XFB pace + marker harness) |
+| Analysed tip | `6ca1c34` (short harness); follow-up harness/DRAW_DUMP patches pending commit |
 | PR #8 | **MERGED** into `main` |
 | PR #9 A5o | **OPEN** (untouched) |
 | PR #10 A5p | **OPEN** (untouched) |
@@ -58,7 +58,9 @@ Save-select often highlights empty Data 6; fixture progress is on Data 1. World-
 ### `pair-index` (`out/a5q_pairs_short/`)
 
 - matched=28, rejected=15 (early VK `since` outside D3D outdoor window / `since_tol`)
-- Sampled outdoor MAE still high (char/hud regions ~55–120) — **not** visual acceptance; alignment + content both contribute
+- **Invalid as equivalent-state pairs:** matched `dScript≈129` (D3D entered/`script_t` far ahead of VK)
+- Hard `SCR_A5Q_SCRIPT_TOL=5` re-pair → **matched=0 / rejected=43** (`out/a5q_pairs_short_scripttol`)
+- Sampled outdoor MAE high (char/hud ~55–120) mixes timeline skew + possible renderer delta
 - Artifacts: `pair_index.json`, `diff/`, `overlay/`, `char/`, `hud/`
 
 ### Prior loading-card pairs (2026-11-30)
@@ -77,10 +79,11 @@ Full prior report: `out/a5q_compare_markers.txt`.
 | Wall-clock script burns map inputs → wrong stage | **Confirmed** for prior `stg410` runs; fixed by XFB pacing |
 | Save/world-map automation flaky (`stg510` vs `stg110`) | **Confirmed**; gate on `stg110` |
 | A1b pose on Vulkan | **Confirmed hang** (~10s); keep off |
-| DRAW_DUMP on short VK outdoor | HUD dumps present; char heuristic matched 0 lines in 21s window |
-| First-divergence (XF→descriptor→VS) | **Not established** on this short pass — no invented fix |
+| DRAW_DUMP on short VK outdoor | 128 HUD @ xfb 2493–2494 only; **0 char**; budget burned in one window |
+| First-divergence (XF→descriptor→VS) | **Not established** — insufficient matched draws; no invented fix |
+| Vulkan 21s outdoor | **Harness timeout** (exit 124) while XFB still ~3/s |
 
-Operator note: gameplay currently looks fine visually; remaining work is optional deeper RCA / longer outdoor, not blocking texture-lifetime fixes.
+See `docs/A5Q_SHORT_CAPTURE_DIAGNOSTIC.md`. Long outdoor (≥700s) required before sign-off.
 
 ## Unit tests
 
@@ -112,4 +115,4 @@ Checklist via `matrix` / `matrix-run`. **Not run** on this short-outdoor pass (d
 | TR1 outdoor character | short pairs | short pairs | **no** (not signed off) |
 | TR1 outdoor HUD | short pairs + dumps | short pairs + dumps | **no** (not signed off) |
 
-**Do not close A5q / PR #11 as visually complete.** 700s outdoor + full matrix remain optional follow-ups.
+**Do not close A5q / PR #11 as visually complete.** 700s outdoor + RCA + full matrix remain required for visual acceptance.

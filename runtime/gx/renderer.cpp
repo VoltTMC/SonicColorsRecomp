@@ -3083,9 +3083,16 @@ static bool FlushVulkan()
             }
         }
         // A5q: outdoor character/HUD RCA dump (SCR_A5Q_DRAW_DUMP=1). Bounded; no gameplay change.
+        // Sample across XFBs (not first-N in one frame) so char+HUD span the outdoor window.
         static int s_a5qDump = -1;
         static uint32_t s_a5qDumpLeft = 0;
-        static uint32_t s_a5qDumpBudget = 256;
+        static uint32_t s_a5qDumpBudget = 512;
+        static uint32_t s_a5qDumpCharLeft = 0;
+        static uint32_t s_a5qDumpHudLeft = 0;
+        static uint32_t s_a5qDumpEvery = 30; // XFB stride between sample windows
+        static uint32_t s_a5qDumpLastWin = ~0u;
+        static uint32_t s_a5qDumpWinChar = 0;
+        static uint32_t s_a5qDumpWinHud = 0;
         if (s_a5qDump < 0)
         {
             const char* e = std::getenv("SCR_A5Q_DRAW_DUMP");
@@ -3095,10 +3102,17 @@ static bool FlushVulkan()
                 const unsigned long n = std::strtoul(b, nullptr, 10);
                 if (n > 0 && n < 100000) s_a5qDumpBudget = (uint32_t)n;
             }
+            if (const char* b = std::getenv("SCR_A5Q_DRAW_DUMP_EVERY"))
+            {
+                const unsigned long n = std::strtoul(b, nullptr, 10);
+                if (n > 0 && n < 100000) s_a5qDumpEvery = (uint32_t)n;
+            }
             s_a5qDumpLeft = s_a5qDumpBudget;
+            s_a5qDumpCharLeft = s_a5qDumpBudget / 2;
+            s_a5qDumpHudLeft = s_a5qDumpBudget - s_a5qDumpCharLeft;
             if (s_a5qDump)
-                LOG_INFO("A5q: DRAW_DUMP enabled (budget={} outdoor char/hud → out/a5q_draw_dump.jsonl)",
-                         s_a5qDumpBudget);
+                LOG_INFO("A5q: DRAW_DUMP enabled (budget={} every={}xfb char/hud → out/a5q_draw_dump.jsonl)",
+                         s_a5qDumpBudget, s_a5qDumpEvery);
         }
         if (s_a5qDump && s_a5qDumpLeft)
         {
@@ -3106,10 +3120,20 @@ static bool FlushVulkan()
             const bool outdoor = st && st[0] && std::strncmp(st, "stg", 3) == 0;
             if (outdoor && g_framesPresented >= 1800)
             {
+                const uint32_t win = g_framesPresented / s_a5qDumpEvery;
+                if (win != s_a5qDumpLastWin)
+                {
+                    s_a5qDumpLastWin = win;
+                    s_a5qDumpWinChar = 0;
+                    s_a5qDumpWinHud = 0;
+                }
                 const bool lit = (batch.vsKey.chan[0] & 2) != 0;
                 const bool hudish = !batch.depthWrite && batch.psKey.numTevStages <= 4;
                 const bool charish = lit && (batch.vsKey.components & VC_NRM) && batch.indexCount >= 64;
-                if (hudish || charish)
+                // Prefer char (max 2/window); HUD (max 4/window) so one frame cannot exhaust budget.
+                const bool takeChar = charish && s_a5qDumpCharLeft && s_a5qDumpWinChar < 2;
+                const bool takeHud = !takeChar && hudish && s_a5qDumpHudLeft && s_a5qDumpWinHud < 4;
+                if (takeChar || takeHud)
                 {
                     auto u2f = [](uint32_t u) {
                         float f;
@@ -3185,6 +3209,16 @@ static bool FlushVulkan()
                         }
                     }
                     s_a5qDumpLeft--;
+                    if (takeChar)
+                    {
+                        s_a5qDumpCharLeft--;
+                        s_a5qDumpWinChar++;
+                    }
+                    else
+                    {
+                        s_a5qDumpHudLeft--;
+                        s_a5qDumpWinHud++;
+                    }
                 }
             }
         }

@@ -13,8 +13,11 @@
 # switches — print relevant switch defaults and effective env
 #
 # Long-run outdoor (≥700s XFB after stg entry):
-#   SCR_A5Q_TIMEOUT=960 SCR_A5Q_SHOTS_EVERY=60 tools/... d3d11
-#   SCR_A5Q_TIMEOUT=4500 SCR_A5Q_SHOTS_EVERY=60 SCR_A5Q_DRAW_DUMP=1 tools/... unopt
+#   D3D11 ≈ realtime XFB → SCR_A5Q_TIMEOUT=1200 is usually enough.
+#   Vulkan unopt outdoor ≈ 3 XFB/s → 700s outdoor needs ≥14000s wall (+entry).
+#   SCR_A5Q_TIMEOUT=1200 SCR_A5Q_SHOTS_EVERY=120 SCR_A5Q_TAG=d3d11_long tools/... d3d11
+#   SCR_A5Q_TIMEOUT=16000 SCR_A5Q_SHOTS_EVERY=120 SCR_A5Q_TAG=unopt_long \
+#     SCR_A5Q_DRAW_DUMP=1 SCR_A5Q_MIN_OUTDOOR_SEC=700 tools/... unopt
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -26,6 +29,8 @@ SHOTS_EVERY="${SCR_A5Q_SHOTS_EVERY:-30}"
 SHOTS_START="${SCR_A5Q_SHOTS_START:-1800}"
 # Short outdoor investigation default; set SCR_A5Q_MIN_OUTDOOR_SEC=700 for long-run acceptance.
 MIN_OUTDOOR_SEC="${SCR_A5Q_MIN_OUTDOOR_SEC:-30}"
+# Optional output tag override (preserves short dirs when set to *_long).
+OUT_TAG="${SCR_A5Q_TAG:-}"
 
 if [[ ! -x ./out/SonicColorsRecomp ]]; then
   echo "missing ./out/SonicColorsRecomp" >&2
@@ -73,7 +78,7 @@ unopt_env=(
 )
 
 run_vk() {
-  local tag="$1"; shift
+  local tag="${OUT_TAG:-$1}"; shift
   mkdir -p "out/a5q_${tag}"
   rm -f "out/a5q_${tag}/"*.bmp "out/a5q_${tag}/"*.json out/a5q_vk_shot_*.bmp out/a5q_vk_shot_*.bmp.json
   set +e
@@ -126,34 +131,39 @@ Cannot disable without code change: A4n 0x680 XF payload; A4g XF ring; A4l inlin
 EOF
     ;;
   unopt)
+    tag="${OUT_TAG:-unopt}"
     # Preserve draw dump across long outdoor RCA runs when requested.
     if [[ "${SCR_A5Q_DRAW_DUMP:-0}" == "1" ]]; then
       rm -f out/a5q_draw_dump.jsonl
-      run_vk unopt "${unopt_env[@]}" SCR_A5Q_DRAW_DUMP=1 SCR_A5Q_DRAW_DUMP_N="${SCR_A5Q_DRAW_DUMP_N:-512}"
-      mkdir -p out/a5q_unopt
-      [[ -f out/a5q_draw_dump.jsonl ]] && cp -f out/a5q_draw_dump.jsonl out/a5q_unopt/ || true
+      run_vk unopt "${unopt_env[@]}" SCR_A5Q_DRAW_DUMP=1 \
+        SCR_A5Q_DRAW_DUMP_N="${SCR_A5Q_DRAW_DUMP_N:-512}" \
+        SCR_A5Q_DRAW_DUMP_EVERY="${SCR_A5Q_DRAW_DUMP_EVERY:-30}"
+      mkdir -p "out/a5q_${tag}"
+      [[ -f out/a5q_draw_dump.jsonl ]] && cp -f out/a5q_draw_dump.jsonl "out/a5q_${tag}/" || true
     else
       run_vk unopt "${unopt_env[@]}"
     fi
-    bash "$0" verify-outdoor out/a5q_unopt || true
+    bash "$0" verify-outdoor "out/a5q_${tag}" || true
     ;;
   vulkan)
+    tag="${OUT_TAG:-vulkan}"
     run_vk vulkan "${unopt_env[@]}"
-    bash "$0" verify-outdoor out/a5q_vulkan || true
+    bash "$0" verify-outdoor "out/a5q_${tag}" || true
     ;;
   d3d11)
     # D3D11 writes CWD shot_%04u.bmp (+ .json sidecars from A5q).
-    mkdir -p out/a5q_d3d11
-    rm -f out/a5q_d3d11/*.bmp out/a5q_d3d11/*.json
+    tag="${OUT_TAG:-d3d11}"
+    mkdir -p "out/a5q_${tag}"
+    rm -f "out/a5q_${tag}/"*.bmp "out/a5q_${tag}/"*.json
     mark="$(mktemp)"
     touch "$mark"
     set +e
     timeout "$TIMEOUT_S" tools/run_nvidia_clean.sh env SCR_VK_DEVICE=3080 \
       SCR_SHOTS_FULL=1 SCR_A5Q_SCRIPT_BY_XFB=1 SCR_A1B_POSE_CAPTURE=0 \
-      "${common[@]}" --renderer d3d11 | tee out/a5q_d3d11/run.log
+      "${common[@]}" --renderer d3d11 | tee "out/a5q_${tag}/run.log"
     rc=$?
     set -e
-    python3 - <<'PY' "$mark" out/a5q_d3d11
+    python3 - <<'PY' "$mark" "out/a5q_${tag}"
 import struct, sys, shutil
 from pathlib import Path
 mark, dest = Path(sys.argv[1]), Path(sys.argv[2])
@@ -178,7 +188,7 @@ if n == 0:
 PY
     rm -f "$mark"
     {
-      echo "tag=d3d11"
+      echo "tag=$tag"
       echo "renderer=d3d11"
       echo "timeout=$TIMEOUT_S"
       echo "script=$SCRIPT"
@@ -186,8 +196,8 @@ PY
       echo "nand=$NAND"
       echo "exit=$rc"
       date -Is
-    } > out/a5q_d3d11/meta.txt
-    bash "$0" verify-outdoor out/a5q_d3d11 || true
+    } > "out/a5q_${tag}/meta.txt"
+    bash "$0" verify-outdoor "out/a5q_${tag}" || true
     ;;
   verify-outdoor)
     DIR="${2:-${SCR_A5Q_VERIFY_DIR:-out/a5q_unopt}}"
@@ -299,6 +309,9 @@ pairs = []
 rejected = []
 used = set()
 SINCE_TOL = int(__import__('os').environ.get('SCR_A5Q_SINCE_TOL', '90'))  # ~1.5s XFB
+# Hard-reject script_t mismatch: since-only pairing falsely matches runs that entered
+# the stage at different script positions (short D3D entry@178 vs VK@42 ⇒ dScript≈129).
+SCRIPT_TOL = float(__import__('os').environ.get('SCR_A5Q_SCRIPT_TOL', '5'))
 for rp, rm in r_marked:
     stage = rm.get('stage', '')
     since = int(rm.get('xfb_since_stage') or 0)
@@ -311,13 +324,16 @@ for rp, rm in r_marked:
         if lm.get('stage') != stage:
             continue
         d_since = abs(int(lm.get('xfb_since_stage') or 0) - since)
+        d_script = abs(float(lm.get('script_t') or 0) - script_t)
+        if d_script > SCRIPT_TOL:
+            reject_reason = f'script_tol d={d_script:.2f}>{SCRIPT_TOL}'
+            continue
         if d_since > SINCE_TOL:
             reject_reason = f'since_tol d={d_since}>{SINCE_TOL}'
             continue
-        d_script = abs(float(lm.get('script_t') or 0) - script_t)
         pd = pos_d(lm, rm); cd = cam_d(lm, rm)
-        # Primary: stage + xfb_since; secondary script_t; tertiary pose/cam/xfFp
-        score = d_since * 1000.0 + d_script * 10.0
+        # Primary: stage + script_t + xfb_since; tertiary pose/cam/xfFp
+        score = d_script * 1000.0 + d_since * 10.0
         if pd is not None:
             score += pd
         if cd is not None:
