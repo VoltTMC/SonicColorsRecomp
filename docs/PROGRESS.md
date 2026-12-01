@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-01 — A7a: native rendering boundary (XF seal)
+
+**Direct `main`.** Audited GX→Vulkan; formalised `GfxDrawBatch` + `native_render.h` as the host draw contract. Vertical slice: `FlushVulkan` → `NativeRender_SubmitDraw` seals XF into a host snapshot so `VkGx_Draw` never reads `g_gx.xfmem`. Always on (no env). FIFO/TEV/BP/CP unchanged. `scr_a7a_native_render_test`; docs `A7A_*`. RTX 3080: `--vk-smoke` OK; 90s unopt ~536k draws / `unsup=0` (no visual sign-off). A5q outdoor visuals still unsigned-off.
+
 ## 2026-12-01 — A6f: Vulkan launcher settings
 
 **Direct `main`.** Root cause: Vulkan `Renderer_Init` skipped `Video_Init`/`Overlay_Init` and present/samplers ignored `g_config`. Shared `Present_ComputeLetterbox`; AF via `samplerAnisotropy` + `VkGx_ResetSamplers`; ImGui `overlay_vk` on present CB; live vsync recreate; `scr_a6f_launcher_settings_test`. HD texture packs remain D3D11-only. Docs `A6F_*`. A5q outdoor visuals still unsigned-off.

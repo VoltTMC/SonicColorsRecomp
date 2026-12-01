@@ -1,0 +1,49 @@
+# A7a — GX Compatibility Boundary
+
+**Purpose:** State what must stay Wii-shaped, what is translated once into host form, and what the Vulkan backend is allowed to see.
+
+## Contract object
+
+`GfxDrawBatch` (`runtime/gx/gfx_draw.h`) + seal/submit (`runtime/gx/native_render.h`).
+
+Vulkan records draws from a sealed batch. It must not:
+
+- Interpret GX FIFO / display-list bytes  
+- Inspect guest PPC `GX*` structures  
+- Read mutable `g_gx` (including `g_gx.xfmem`) during `VkGx_Draw`  
+- Hold pointers into guest RAM past the synchronous submit return (rings/uploads copy first)
+
+## Ownership rules (draws)
+
+| Field | Lifetime | Rule |
+|---|---|---|
+| `verts` / `indices` | Until `NativeRender_SubmitDraw` returns | Builder-owned; VK copies into host-visible rings |
+| `tex[].rgba` / `mipRgba` | Until submit returns | Decode/EFB scratch; UploadTex copies |
+| `xfmem` | Host snapshot arena after seal | Independent of later `g_gx` / guest mutation |
+| Shader keys / constants | Value copy on batch | Host-owned; IR still GX-named |
+| Resource handles inside VK | Frame/fence lifetime | Host-owned (`VkGx` caches); retirement after fences (A5q) |
+
+## Compatibility front-end (above the boundary)
+
+Keep here while guest semantics require it:
+
+- Write-gather FIFO, PI watermarks, PE token/finish  
+- Display-list record/playback (`0x40`)  
+- CP / BP / XF register decode into `g_gx`  
+- Vertex attribute layout from VAT/CP  
+- TEV/BP → `VSKey`/`PSKey` generation  
+- Texture format decode (CMPR/CI/etc.)  
+- EFB copy triggers and XFB present orchestration  
+- Optional `PPC_OVERRIDE` direct adapters that still update `g_gx` in FIFO order (A5a–A5k)
+
+## Backend (below the boundary)
+
+`VkGx_*` may consume only host-owned batch fields and its own Vulkan objects (pipelines, descriptors, images, buffers, fences). Backend-specific `Vk*` types stay out of the GX compatibility API (`native_render.h` / `gfx_draw.h`).
+
+## Ordering
+
+Guest-visible order is preserved by the GX thread: state updates flush pending geometry; `SubmitDraw` is synchronous w.r.t. command recording for that draw. Sealing XF does not reorder draws.
+
+## Unsupported / fallback
+
+Missing shader keys, device-lost, oversized draws: existing `VkGx_Draw` / FlushVulkan behaviour (notes, latches, logs). No new opt-in flags.

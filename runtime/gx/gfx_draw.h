@@ -1,5 +1,7 @@
 #pragma once
-// Backend-independent GX draw batch. Shared Flush builds this; D3D11/Vulkan consume it.
+// A7a host-native draw contract (built by GX compatibility Flush; consumed by Vulkan).
+// Names retain GX heritage (TEV keys, blendMode packing) but the *ownership* model is
+// host-side: see native_render.h. Vulkan must not read g_gx during VkGx_Draw.
 // A4e: carries full VSKey/PSKey TEV IR + multi-texture binds (not Stage-B tex0-only).
 #include "shadergen.h"
 #include "vertex_loader.h"
@@ -83,7 +85,9 @@ struct GfxDrawBatch
     const uint32_t* indices = nullptr;
     uint32_t indexCount = 0;
 
-    const float* xfmem = nullptr; // g_gx.xfmem as float*; GPU path uses [0, xfFloatCount)
+    // After NativeRender_SealDrawBatch: points at host XF snapshot (never g_gx.xfmem).
+    // Flush may temporarily set g_gx.xfmem; Seal retargets before Vulkan records.
+    const float* xfmem = nullptr;
     uint32_t xfFloatCount = 0x680; // A4n: match D3D SSBO/SRV size (matrices/lights); xfregs are separate
     bool xfDirty = true;
     // Inclusive/exclusive float indices into xfmem for partial uploads (0/0 ⇒ full xfFloatCount).

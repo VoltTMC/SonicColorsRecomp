@@ -1,0 +1,86 @@
+# A7a — Native Rendering Architecture
+
+**Date:** 2026-12-01  
+**Baseline tip:** `182d2cb` (A6f)  
+**Scope:** Trace GX→Vulkan, formalise the host draw contract, seal XF ownership on the Vulkan hot path. Not a wholesale renderer rewrite.
+
+## 1. Pipeline (source-backed)
+
+```
+Recompiled DOL / GX SDK (CPU fiber)
+  → GXFIFO MMIO (0xCC008000) → GPFifo_Write*          [runtime/hw/mmio.cpp, gx/gx_fifo.cpp]
+  → Gather pipe / SPSC ring / display-list RAM
+  → RunCommands: CP / XF / BP / prim                   [gx_fifo.cpp → g_gx]
+  → Render_Draw → VertexLoader_Decode                  [renderer.cpp, vertex_loader.*]
+  → FlushVulkan → GfxDrawBatch                         [gfx_draw.h]
+  → NativeRender_SealDrawBatch / SubmitDraw            [native_render.*]  ← A7a vertical slice
+  → VkGx_Draw → rings / descriptors / vkCmdDrawIndexed [vk/vk_gx.cpp]
+  → VkGx_PresentXfb / EFB copies / swapchain
+```
+
+D3D11 still uses `Flush()` → direct D3D binds (not the A7a seal path). Vulkan is the primary runtime backend (A6e).
+
+## 2. Boundary classification (what Vulkan consumes)
+
+| Input | Ownership at `VkGx_Draw` | Class |
+|---|---|---|
+| `batch.verts` / `indices` | FlushVulkan host scratch for sync call; copied into VK rings before return | Host-owned |
+| `batch.tex[].rgba` / mips | Decode scratch / EFB-copy cache; UploadTex copies before return | Host-owned (translate-once) |
+| `batch.xfmem` | **A7a:** host snapshot in `NativeRender` (never `g_gx.xfmem`) | Host-owned |
+| `vs` / `ps` / `vsKey` / `psKey` | Value members of batch | Host-owned (keys still GX-shaped IR) |
+| viewport / scissor / cull / topo / blend | Copied scalars on batch | Host-owned |
+| GX FIFO bytes | Not visible to Vulkan | Compatibility front-end only |
+| PPC `GX*` structs | Not inspected by Vulkan | Compatibility / optional direct adapters |
+| Mutable `g_gx` during draw | **Must not** be read by `VkGx_Draw` (verified: no `g_gx` refs in `vk_gx.cpp`) | Shared guest/host state stays above the seal |
+
+## 3. Existing contract: `GfxDrawBatch`
+
+`GfxDrawBatch` already is the backend-independent draw object. A7a **extends ownership rules** rather than inventing a competing command list:
+
+- Formal contract header: `runtime/gx/native_render.h`
+- Seal + submit: `NativeRender_SealDrawBatch` / `NativeRender_SubmitDraw`
+- FlushVulkan calls `NativeRender_SubmitDraw` instead of raw `VkGx_Draw`
+
+TEV keys remain GX IR (“translate once” later). Frame clears / XFB present remain `VkGx_*` wrappers; future milestones may add `NativeRender_*` facades without changing guest semantics.
+
+## 4. Most expensive / restrictive dependencies
+
+1. **FIFO + DL decode** — display lists encode GX wire format in guest RAM; keep at compatibility boundary.  
+2. **TEV → shader keys** — dense GX semantics; host material IDs are a later migrate.  
+3. **Texture decode from guest formats** — must translate before GPU; cache already host-side (A5q).  
+4. **XF live pointer into `g_gx`** — was the clearest leak of mutable GX globals into the draw object; **sealed in A7a**.  
+5. **EFB/XFB** — guest-visible PE behaviour; retain compatibility orchestration.
+
+## 5. Vertical slice (A7a)
+
+**Path:** GX draw → FlushVulkan builds batch (may temporarily point `xfmem` at `g_gx.xfmem`) → `NativeRender_SubmitDraw` snapshots XF into host arena and retargets `batch.xfmem` → `VkGx_Draw` uploads from the snapshot only.
+
+Always on (no env flag). Other GX ops unchanged.
+
+## 6. Evidence (RTX 3080, 2026-12-01)
+
+| Check | Result |
+|---|---|
+| `--list-vulkan-devices` | `[0] NVIDIA GeForce RTX 3080` |
+| `--vk-smoke` | 60 clear frames presented |
+| 90s `a5q` unopt smoke | `renderer backend: vulkan`; ~536k draws / 1801 XFB; `unsup=0`; no DEVICE_LOST |
+| 35s counter smoke | `a7aSubmit=a7aXfSeal=228686` at 1201 XFB; `a7aFail=0`; `a7aXfReuse=0` (Flush retargets `g_gx.xfmem` each draw) |
+| XF upload log | `xfMemcpyMs≈37` @ 1201 XFB (VK upload); seal adds host snapshot memcpy (logged as `a7aXfSealMiB`) |
+| Unit | `scr_a7a_native_render_test` PASS (Linux + Wine MinGW) |
+
+A7a does **not** claim a speedup vs pre-seal Vulkan. Seal cost is one XF snapshot per submit while Flush always points at live `g_gx.xfmem` (`a7aXfReuse` stays 0 until a later milestone keeps the sealed pointer).
+
+## 7. Outstanding limitations
+
+- A5q TR1 outdoor character/HUD visual sign-off still open — A7a does **not** claim visual correctness fixes.  
+- TEV keys / blend packing still GX-shaped on the batch.  
+- Clears, EFB, XFB not yet wrapped in `NativeRender_*`.  
+- D3D11 Flush still uploads XF from `g_gx` directly (non-primary path).  
+- Geometry/tex still Sync-copied each draw; async retirement rules unchanged (A5m/A5q).
+
+## Related
+
+- [`A7A_GX_COMPATIBILITY_BOUNDARY.md`](A7A_GX_COMPATIBILITY_BOUNDARY.md)  
+- [`A7A_NATIVE_RENDERING_MIGRATION_ROADMAP.md`](A7A_NATIVE_RENDERING_MIGRATION_ROADMAP.md)  
+- [`A5A_NATIVE_GRAPHICS_ARCHITECTURE_AUDIT.md`](A5A_NATIVE_GRAPHICS_ARCHITECTURE_AUDIT.md)  
+- [`A4C_VULKAN_GX_DRAW_PIPELINE.md`](A4C_VULKAN_GX_DRAW_PIPELINE.md)

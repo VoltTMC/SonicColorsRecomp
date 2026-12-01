@@ -54,6 +54,7 @@ Ranked for the continuous-improvement goal. Spiral/H7 excluded.
 
 | When | Item |
 |---|---|
+| 2026-12-01 | **A7a** native rendering architecture + XF seal vertical slice (`NativeRender_SubmitDraw`) |
 | 2026-11-19 | Phase 19 quality audit, NAND C1, branding, packaging, music paths |
 | 2026-11-19 | Stability recovery: revert Phase 20 black-screen experiments; restore `72ae9de` runtime |
 | 2026-11-19 | `music_mod` sample-manifest test skips assets-only Music Library manifests |
