@@ -1,7 +1,7 @@
 #include "native_vertex_layout.h"
 
 #include "../gx/gx_state.h"
-#include "../gx/vertex_loader.h" // HostVertex + VC_* (header-only for layout schema)
+#include "../gx/vertex_loader.h"
 
 #include <memory>
 #include <unordered_map>
@@ -24,7 +24,8 @@ uint64_t Fnv1a64(const void* data, size_t n, uint64_t h = 14695981039346656037ul
     return h;
 }
 
-// Mirror VertexLoader_Components without linking vertex_loader.cpp (unit-test friendly).
+uint32_t Align4(uint32_t x) { return (x + 3u) & ~3u; }
+
 uint32_t ComponentsFromGx(const VertexLayout& l)
 {
     uint32_t c = 0;
@@ -42,50 +43,76 @@ uint32_t ComponentsFromGx(const VertexLayout& l)
     return c;
 }
 
-void FillHostSchema(Layout& out, uint32_t attribMask)
+// Packed stream: only attributes the VS needs. Locations stay stable (HostVertex-era).
+// Position + matrix indices are always included (shader transform always uses them).
+void FillPackedSchema(Layout& out, uint32_t attribMask)
 {
     std::memset(&out, 0, sizeof(out));
-    out.stride = (uint32_t)sizeof(HostVertex);
     out.binding = 0;
     out.attribMask = attribMask;
     out.rate = InputRate::PerVertex;
-    out.schemaVersion = 1;
+    out.schemaVersion = 2;
 
-    auto add = [&](Semantic sem, HostFormat fmt, uint16_t off, uint8_t loc, bool present, bool norm) {
+    uint32_t off = 0;
+    auto add = [&](Semantic sem, HostFormat fmt, uint8_t loc, bool present, bool norm) {
         if (out.attrCount >= 16) return;
+        off = Align4(off);
         Attribute& a = out.attrs[out.attrCount++];
         a.semantic = sem;
         a.format = fmt;
-        a.offset = off;
+        a.offset = (uint16_t)off;
         a.location = loc;
         a.present = present ? 1 : 0;
         a.normalized = norm ? 1 : 0;
+        off += HostFormatBytes(fmt);
     };
 
-    // Locations match the historical Vulkan HostVertex binding (GetOrCreatePipe).
-    add(Semantic::Position, HostFormat::F32x3, (uint16_t)offsetof(HostVertex, pos), 0, true, false);
-    add(Semantic::Normal, HostFormat::F32x3, (uint16_t)offsetof(HostVertex, nrm), 1,
-        (attribMask & VC_NRM) != 0, false);
-    add(Semantic::Binormal, HostFormat::F32x3, (uint16_t)offsetof(HostVertex, bin), 2,
-        (attribMask & VC_NBT) != 0, false);
-    add(Semantic::Tangent, HostFormat::F32x3, (uint16_t)offsetof(HostVertex, tan), 3,
-        (attribMask & VC_NBT) != 0, false);
-    add(Semantic::Color0, HostFormat::Unorm8x4, (uint16_t)offsetof(HostVertex, col[0]), 4,
-        (attribMask & VC_COL0) != 0, true);
-    add(Semantic::Color1, HostFormat::Unorm8x4, (uint16_t)offsetof(HostVertex, col[1]), 5,
-        (attribMask & VC_COL1) != 0, true);
-    const uint16_t tex0 = (uint16_t)offsetof(HostVertex, tex[0]);
-    const uint16_t texStride = (uint16_t)sizeof(((HostVertex*)nullptr)->tex[0]);
+    add(Semantic::Position, HostFormat::F32x3, 0, true, false);
+    if (attribMask & VC_NRM)
+        add(Semantic::Normal, HostFormat::F32x3, 1, true, false);
+    if (attribMask & VC_NBT)
+    {
+        add(Semantic::Binormal, HostFormat::F32x3, 2, true, false);
+        add(Semantic::Tangent, HostFormat::F32x3, 3, true, false);
+    }
+    if (attribMask & VC_COL0)
+        add(Semantic::Color0, HostFormat::Unorm8x4, 4, true, true);
+    if (attribMask & VC_COL1)
+        add(Semantic::Color1, HostFormat::Unorm8x4, 5, true, true);
     for (int i = 0; i < 8; i++)
     {
-        add(static_cast<Semantic>((int)Semantic::TexCoord0 + i), HostFormat::F32x2,
-            (uint16_t)(tex0 + i * texStride), (uint8_t)(6 + i),
-            (attribMask & (VC_TEX0 << i)) != 0, false);
+        if (attribMask & (VC_TEX0 << i))
+            add(static_cast<Semantic>((int)Semantic::TexCoord0 + i), HostFormat::F32x2, (uint8_t)(6 + i),
+                true, false);
     }
+    // Always pack matrix indices — GLSL transform reads inMtx for every draw.
     const bool anyMtx = (attribMask & VC_POSMTX) != 0 || (attribMask & (0xFFu << 16)) != 0;
-    // Matrix indices are always in the HostVertex binding; `present` reflects GX source.
-    add(Semantic::MatrixIndices, HostFormat::U32x3, (uint16_t)offsetof(HostVertex, mtx), 14, anyMtx,
-        false);
+    add(Semantic::MatrixIndices, HostFormat::U32x3, 14, anyMtx, false);
+
+    out.stride = Align4(off);
+}
+
+const void* HostAttrPtr(const HostVertex& v, Semantic sem)
+{
+    switch (sem)
+    {
+    case Semantic::Position: return v.pos;
+    case Semantic::Normal: return v.nrm;
+    case Semantic::Binormal: return v.bin;
+    case Semantic::Tangent: return v.tan;
+    case Semantic::Color0: return &v.col[0];
+    case Semantic::Color1: return &v.col[1];
+    case Semantic::TexCoord0: return v.tex[0];
+    case Semantic::TexCoord1: return v.tex[1];
+    case Semantic::TexCoord2: return v.tex[2];
+    case Semantic::TexCoord3: return v.tex[3];
+    case Semantic::TexCoord4: return v.tex[4];
+    case Semantic::TexCoord5: return v.tex[5];
+    case Semantic::TexCoord6: return v.tex[6];
+    case Semantic::TexCoord7: return v.tex[7];
+    case Semantic::MatrixIndices: return v.mtx;
+    }
+    return nullptr;
 }
 
 struct Bucket
@@ -113,12 +140,11 @@ uint32_t HostFormatBytes(HostFormat f)
 
 bool FromHostComponents(uint32_t attribMask, Layout& out, std::string* error)
 {
-    FillHostSchema(out, attribMask);
-    // Position is always required in host draws that have geometry.
-    if (out.stride != sizeof(HostVertex) || out.attrCount == 0)
+    FillPackedSchema(out, attribMask);
+    if (out.attrCount == 0 || out.stride == 0 || out.schemaVersion != 2)
     {
         s_stats.fails++;
-        if (error) *error = "NativeVertex: invalid HostVertex schema";
+        if (error) *error = "NativeVertex: invalid packed schema";
         return false;
     }
     for (uint32_t i = 0; i < out.attrCount; i++)
@@ -137,7 +163,6 @@ bool FromHostComponents(uint32_t attribMask, Layout& out, std::string* error)
 
 bool FromGxVertexLayout(const VertexLayout& gx, Layout& out, std::string* error)
 {
-    // Reject empty / impossible GX descriptors (no position channel).
     if (!gx.pos)
     {
         s_stats.fails++;
@@ -155,17 +180,9 @@ bool FromGxVertexLayout(const VertexLayout& gx, Layout& out, std::string* error)
 
 bool MatchesShader(const Layout& layout, const NativeShader::VertexProgram& vs, std::string* error)
 {
-    // Shader may reference attributes; layout must provide them (or HostVertex defaults).
-    // Position is always present in the host schema.
     const uint32_t need = vs.attribMask;
-    // Colours / normals / tex / nbt that the shader reads must be marked present when the
-    // GX VCD supplied them. Missing optional attrs are tolerated (loader zeros); mismatch
-    // is reported when the shader requires an attr the layout claims absent AND the
-    // shader mask includes it — we treat layout.attribMask as the sealed presence.
     const uint32_t have = layout.attribMask;
-    // Soft contract: shader components should equal layout components for the sealed draw
-    // (BuildVSKey uses the same VertexLoader_Components mask). Hard fail only on schema.
-    if (layout.stride != sizeof(HostVertex) || layout.schemaVersion != 1)
+    if (layout.schemaVersion != 2 || layout.stride == 0)
     {
         s_stats.matchFails++;
         if (error) *error = "NativeVertex: layout schema incompatible with shader";
@@ -173,12 +190,10 @@ bool MatchesShader(const Layout& layout, const NativeShader::VertexProgram& vs, 
     }
     if ((need & ~have) != 0)
     {
-        // Allow shader to see fewer attrs than layout; disallow layout missing shader needs.
         s_stats.matchFails++;
         if (error) *error = "NativeVertex: shader attributes missing from layout";
         return false;
     }
-    (void)need;
     return true;
 }
 
@@ -210,6 +225,55 @@ const Layout* Intern(const Layout& l)
     for (auto& kv : s_intern)
         s_stats.uniqueLayouts += kv.second.entries.size();
     return p;
+}
+
+bool PackFromHostVertices(const Layout& layout, const HostVertex* src, uint32_t vertCount, void* outBytes,
+                          std::string* error)
+{
+    if (!outBytes || layout.stride == 0 || layout.attrCount == 0 || layout.schemaVersion != 2)
+    {
+        s_stats.packFails++;
+        if (error) *error = "NativeVertex: invalid pack destination/layout";
+        return false;
+    }
+    if (vertCount && !src)
+    {
+        s_stats.packFails++;
+        if (error) *error = "NativeVertex: null source vertices";
+        return false;
+    }
+    const uint64_t outTotal = (uint64_t)layout.stride * (uint64_t)vertCount;
+    if (vertCount && outTotal / layout.stride != vertCount)
+    {
+        s_stats.packFails++;
+        if (error) *error = "NativeVertex: pack size overflow";
+        return false;
+    }
+
+    auto* dstBase = static_cast<uint8_t*>(outBytes);
+    for (uint32_t v = 0; v < vertCount; v++)
+    {
+        uint8_t* dv = dstBase + (size_t)v * layout.stride;
+        std::memset(dv, 0, layout.stride);
+        const HostVertex& hv = src[v];
+        for (uint32_t i = 0; i < layout.attrCount; i++)
+        {
+            const Attribute& a = layout.attrs[i];
+            const void* sp = HostAttrPtr(hv, a.semantic);
+            const uint32_t n = HostFormatBytes(a.format);
+            if (!sp || (uint32_t)a.offset + n > layout.stride)
+            {
+                s_stats.packFails++;
+                if (error) *error = "NativeVertex: pack attribute OOB";
+                return false;
+            }
+            std::memcpy(dv + a.offset, sp, n);
+        }
+    }
+    s_stats.packs++;
+    s_stats.packBytesIn += (uint64_t)vertCount * sizeof(HostVertex);
+    s_stats.packBytesOut += outTotal;
+    return true;
 }
 
 } // namespace NativeVertex

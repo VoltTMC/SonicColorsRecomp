@@ -40,6 +40,7 @@ static GfxDrawBatch MakeGeomBatch()
     GfxDrawBatch b{};
     b.verts = v;
     b.vertCount = 3;
+    b.vertStride = (uint32_t)sizeof(HostVertex);
     b.indices = idx;
     b.indexCount = 3;
     return b;

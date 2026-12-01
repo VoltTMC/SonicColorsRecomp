@@ -37,6 +37,7 @@ static GfxDrawBatch MakeDraw()
     g_v[2].pos[0] = 3.f;
     b.verts = g_v;
     b.vertCount = 3;
+    b.vertStride = (uint32_t)sizeof(HostVertex);
     b.indices = g_i;
     b.indexCount = 3;
     b.hasShaderKeys = true;

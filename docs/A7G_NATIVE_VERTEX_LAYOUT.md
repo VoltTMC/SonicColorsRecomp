@@ -23,7 +23,7 @@
 
 ## Host buffer contract
 
-All sealed draws use `HostVertex` (A7b). GX VCD/VAT component formats are converted by the vertex loader before sealing; the native layout describes the **host** binding Vulkan consumes, plus which attributes the GX descriptor supplied (`attribMask` / `present`).
+**A7g** described presence on a HostVertex-shaped binding. **A7h** advances this: sealed Vulkan draws use a **packed** stream (`schemaVersion=2`) whose offsets/stride match uploaded bytes. GX formats are still converted by the vertex loader to HostVertex first; packing copies only required attributes.
 
 ## Evidence (RTX 3080, 2026-12-01)
 

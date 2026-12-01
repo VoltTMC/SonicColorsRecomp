@@ -84,13 +84,15 @@ struct GfxDrawBatch
     GfxViewport viewport{};
     GfxScissor scissor{};
 
-    // After NativeRender_SealDrawBatch (A7b): host geom snapshot (never Flush s_verts/s_indices).
-    const HostVertex* verts = nullptr;
+    // After NativeRender_SealDrawBatch (A7b/A7h):
+    //   Pre-seal (Flush): HostVertex* from loader scratch; vertStride == sizeof(HostVertex).
+    //   Post-seal (Vulkan): packed bytes matching nativeVertexLayout; vertStride == layout->stride.
+    const void* verts = nullptr;
     uint32_t vertCount = 0;
+    uint32_t vertStride = 0; // bytes per vertex (0 ⇒ treat as sizeof(HostVertex) until seal)
     const uint32_t* indices = nullptr; // uint32 host indices (loader expands GX formats)
     uint32_t indexCount = 0;
-    // A7g: interned host-native vertex layout (HostVertex schema + presence mask).
-    // Set at the GX boundary / SealGeom; Vulkan must not read VCD/VAT.
+    // A7g/A7h: interned packed host-native vertex layout. Vulkan must not read VCD/VAT.
     const NativeVertex::Layout* nativeVertexLayout = nullptr;
 
     // After NativeRender_SealDrawBatch (A7a): host XF snapshot (never g_gx.xfmem).

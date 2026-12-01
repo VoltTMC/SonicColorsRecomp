@@ -113,6 +113,7 @@ int main()
     b1.indices = idx;
     b1.verts = verts;
     b1.vertCount = 3;
+    b1.vertStride = (uint32_t)sizeof(HostVertex);
     b1.ps.fogF[0] = 0.1f;
     GfxDrawBatch b2 = b1;
     b2.ps.fogF[0] = 0.9f;

@@ -2826,9 +2826,10 @@ static bool FlushVulkan()
     batch.scissor = { scL, scT, std::max(0, scR - scL), std::max(0, scB - scT) };
     batch.verts = s_verts.data();
     batch.vertCount = (uint32_t)s_verts.size();
+    batch.vertStride = (uint32_t)sizeof(HostVertex); // pre-seal; SealGeom packs to layout stride
     batch.indices = s_indices.data();
     batch.indexCount = (uint32_t)s_indices.size();
-    // A7g: SealGeom interns NativeVertex::Layout from vsKey.components (same as s_batchComponents).
+    // A7h: SealGeom packs HostVertex → NativeVertex::Layout stream.
     batch.xfmem = reinterpret_cast<const float*>(g_gx.xfmem);
     // A4n: D3D uploads 0x680 floats; Vulkan previously copied 0x1000 (xfregs live elsewhere).
     // SCR_A4N_XF_FULL=1 restores the A4m 0x1000 payload for A/B byte comparisons.
@@ -3080,7 +3081,20 @@ static bool FlushVulkan()
                                      batch.cull == GfxCull::None;
             if (interesting)
             {
-                const uint32_t pmtx = batch.vertCount ? (batch.verts[0].mtx[0] & 0xFF) : 0;
+                float v0[3] = {};
+                uint32_t pmtx = 0;
+                if (batch.vertCount && batch.verts && batch.nativeVertexLayout)
+                {
+                    for (uint32_t ai = 0; ai < batch.nativeVertexLayout->attrCount; ai++)
+                    {
+                        const auto& a = batch.nativeVertexLayout->attrs[ai];
+                        const uint8_t* base = (const uint8_t*)batch.verts + a.offset;
+                        if (a.semantic == NativeVertex::Semantic::Position)
+                            std::memcpy(v0, base, sizeof(v0));
+                        if (a.semantic == NativeVertex::Semantic::MatrixIndices)
+                            pmtx = (*(const uint32_t*)base) & 0xFF;
+                    }
+                }
                 LOG_INFO("A4j-draw f={} idx={} z={}/{} cmp={} cull={} fog={:x} bm={:04x} cwm={:x} tex0={}x{} efb={:08x} "
                          "v0=({:.1f},{:.1f},{:.1f}) pmtx={} projType={} flipY={:.0f} vp=({:.0f},{:.0f},{:.0f},{:.0f}) sc=({},{},{},{})",
                          g_framesPresented, batch.indexCount, (int)batch.depthTest, (int)batch.depthWrite,
@@ -3088,9 +3102,7 @@ static bool FlushVulkan()
                          (unsigned)batch.colorWriteMask,
                          batch.tex[0].use ? batch.tex[0].w : 0, batch.tex[0].use ? batch.tex[0].h : 0,
                          batch.tex[0].efbCopyAddr,
-                         batch.vertCount ? batch.verts[0].pos[0] : 0.f,
-                         batch.vertCount ? batch.verts[0].pos[1] : 0.f,
-                         batch.vertCount ? batch.verts[0].pos[2] : 0.f, pmtx,
+                         v0[0], v0[1], v0[2], pmtx,
                          g_gx.xfregs[XF_PROJECTION + 6], batch.vs.depth[3],
                          batch.viewport.x, batch.viewport.y, batch.viewport.w, batch.viewport.h,
                          batch.scissor.x, batch.scissor.y, batch.scissor.w, batch.scissor.h);
@@ -3164,8 +3176,18 @@ static bool FlushVulkan()
                         u2f(g_gx.xfmem[4]),  u2f(g_gx.xfmem[5]),  u2f(g_gx.xfmem[6]),  u2f(g_gx.xfmem[7]),
                         u2f(g_gx.xfmem[8]),  u2f(g_gx.xfmem[9]),  u2f(g_gx.xfmem[10]), u2f(g_gx.xfmem[11]),
                     };
-                    const uint32_t pmtx = batch.vertCount ? (batch.verts[0].mtx[0] & 0xFF) : 0;
-                    const uint32_t nmtx = batch.vertCount ? (batch.verts[0].mtx[1] & 0xFF) : 0;
+                    uint32_t pmtx = 0, nmtx = 0;
+                    if (batch.vertCount && batch.verts && batch.nativeVertexLayout)
+                    {
+                        for (uint32_t ai = 0; ai < batch.nativeVertexLayout->attrCount; ai++)
+                        {
+                            const auto& a = batch.nativeVertexLayout->attrs[ai];
+                            if (a.semantic != NativeVertex::Semantic::MatrixIndices) continue;
+                            const uint32_t* m = (const uint32_t*)((const uint8_t*)batch.verts + a.offset);
+                            pmtx = m[0] & 0xFF;
+                            nmtx = m[1] & 0xFF;
+                        }
+                    }
                     LOG_INFO("A5q-draw f={} stage={} kind={} idx={} verts={} tev={} chans={:x}/{:x} fog={:x} "
                              "bm={:04x} depth={}/{} tex0 use={} {}x{} hash={:016x} efb={:08x} "
                              "xfGen={} maps={:02x} pmtx={} nmtx={} xfOff={:#x} frameSlot={} desc={:#x} "
@@ -4409,7 +4431,8 @@ static void DoEFBCopy()
                              "a7dMatSeal={} a7dMatShare={} a7dMatFail={} a7dShaderIds={} "
                              "a7eClear={}/{} a7eEfb={}/{} a7eXfb={}/{} a7eFail={}/{}/{} "
                              "a7fIr={} a7fHit/miss={}/{} a7fUnique={} a7fFail={} "
-                             "a7gLay={} a7gHit/miss={}/{} a7gUnique={} a7gFail={} a7gMatchFail={}",
+                             "a7gLay={} a7gHit/miss={}/{} a7gUnique={} a7gFail={} a7gMatchFail={} "
+                             "a7hPack={} a7hInMiB={:.2f} a7hOutMiB={:.2f} a7hPackFail={}",
                              g_framesPresented, st.draws, st.vertices, st.indices, st.pipelineHits,
                              st.pipelineMisses, st.shaderCacheHits, st.shaderCacheMisses, st.spvCompileOk,
                              st.spvCompileFail, st.texUploads, st.texCacheHits, st.texCacheHashMiss,
@@ -4432,7 +4455,9 @@ static void DoEFBCopy()
                              nr.shaderIrUnique, nr.shaderIrFails,
                              nr.vertLayoutTranslations, nr.vertLayoutInternHits,
                              nr.vertLayoutInternMisses, nr.vertLayoutUnique, nr.vertLayoutFails,
-                             nr.vertLayoutMatchFails);
+                             nr.vertLayoutMatchFails, nr.vertPacks,
+                             nr.vertPackBytesIn / (1024.0 * 1024.0),
+                             nr.vertPackBytesOut / (1024.0 * 1024.0), nr.vertPackFails);
                 }
             }
             if (clear) ClearEFB(sx, sy, sx + sw, sy + sh);

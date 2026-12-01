@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-01 — A7h: packed native vertex stream
+
+**Direct `main`.** Extends A7g: `NativeVertex::Layout` is a packed byte schema (`schemaVersion=2`); `PackFromHostVertices` writes only required attributes into the A7b arena; Vulkan binds `layout.stride` and declares GLSL inputs from `attribMask`. D3D11 keeps `HostVertex`. Sync unchanged. `scr_a7h_native_vertex_stream_test` + A7a–A7g regression. Docs `A7H_*`. RTX 3080 smoke; measure in/out MiB — no speedup claimed. A5q outdoor visuals still unsigned-off.
+
 ## 2026-12-01 — A7g: native vertex layout
 
 **Direct `main`.** Introduces `runtime/render/native_vertex_layout.*`: GX VCD/VAT → typed immutable `NativeVertex::Layout` (HostVertex schema + presence); Vulkan pipeline vertex input derived from layout (no live VCD/VAT). SealGeom interns layout onto `GfxDrawBatch`; PipeKey includes layout identity (collision-safe). Sync / A5o–A5p / A7a–A7f unchanged. `scr_a7g_native_vertex_layout_test` + A7a–A7f regression. Docs `A7G_*`. RTX 3080 smoke; no speedup claimed. A5q outdoor visuals still unsigned-off. D3D11 still uses fixed HostVertex input without the IR.

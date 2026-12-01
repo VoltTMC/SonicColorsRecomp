@@ -2887,7 +2887,16 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
         return false; // caller may log; latch prevents further GPU work
     }
 
-    const VkDeviceSize vbytes = (VkDeviceSize)batch.vertCount * sizeof(HostVertex);
+    // A7h: stride comes from sealed packed layout (not sizeof(HostVertex)).
+    const uint32_t vstride = batch.nativeVertexLayout
+                                 ? batch.nativeVertexLayout->stride
+                                 : (batch.vertStride ? batch.vertStride : (uint32_t)sizeof(HostVertex));
+    if (!vstride || (batch.vertCount && !batch.nativeVertexLayout))
+    {
+        VkGx_NoteUnsupported("missing-native-vertex-layout");
+        return true;
+    }
+    const VkDeviceSize vbytes = (VkDeviceSize)batch.vertCount * (VkDeviceSize)vstride;
     const VkDeviceSize ibytes = (VkDeviceSize)batch.indexCount * sizeof(uint32_t);
     if (vbytes > s_arenaBytes || ibytes > s_arenaBytes)
     {
@@ -3198,7 +3207,7 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
     FrameSlot* f = &s_frames[s_frameIdx];
     if (!EnsureFrameRecording(*f, error)) return false;
 
-    VkDeviceSize vbOff = align(f->vbPos, sizeof(HostVertex));
+    VkDeviceSize vbOff = align(f->vbPos, vstride ? vstride : 16u);
     if (vbOff > f->vbPos) s_stats.geomVbPad += (vbOff - f->vbPos);
     if (vbOff + vbytes > f->vb.size || f->ibPos + ibytes > f->ib.size)
     {
@@ -3228,7 +3237,7 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
     // UploadTex may have ended the EFB pass / switched recording state on same frame.
     f = &s_frames[s_frameIdx];
     if (!EnsureFrameRecording(*f, error)) return false;
-    vbOff = align(f->vbPos, sizeof(HostVertex));
+    vbOff = align(f->vbPos, vstride ? vstride : 16u);
     if (vbOff > f->vbPos) s_stats.geomVbPad += (vbOff - f->vbPos);
     if (vbOff + vbytes > f->vb.size || f->ibPos + ibytes > f->ib.size)
     {
@@ -3268,7 +3277,7 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
         s_dynUboPos = 0;
         f = &s_frames[s_frameIdx];
         if (!EnsureFrameRecording(*f, error)) return false;
-        vbOff = align(f->vbPos, sizeof(HostVertex));
+        vbOff = align(f->vbPos, vstride ? vstride : 16u);
         if (vbOff + vbytes > f->vb.size || f->ibPos + ibytes > f->ib.size)
         {
             error = "draw exceeds ring after flush";

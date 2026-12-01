@@ -79,6 +79,12 @@ struct NativeRenderStats
     uint64_t vertLayoutFails = 0;
     uint64_t vertLayoutMatchFails = 0;
 
+    // A7h packed vertex stream
+    uint64_t vertPacks = 0;
+    uint64_t vertPackFails = 0;
+    uint64_t vertPackBytesIn = 0;
+    uint64_t vertPackBytesOut = 0;
+
     // A7e clear / EFB / XFB facades
     uint64_t clearSeals = 0;
     uint64_t clearExecs = 0;

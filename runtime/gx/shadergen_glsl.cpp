@@ -19,24 +19,25 @@ using NativeShader::VertexProgram;
 
 static void W(std::string& s, const std::string& t) { s += t; }
 
-static const char* kVSCommonGLSL = R"(
-#version 450
-layout(location=0) in vec3 inPos;
-layout(location=1) in vec3 inNrm;
-layout(location=2) in vec3 inBin;
-layout(location=3) in vec3 inTan;
-layout(location=4) in vec4 inCol0;
-layout(location=5) in vec4 inCol1;
-layout(location=6) in vec2 inTex0;
-layout(location=7) in vec2 inTex1;
-layout(location=8) in vec2 inTex2;
-layout(location=9) in vec2 inTex3;
-layout(location=10) in vec2 inTex4;
-layout(location=11) in vec2 inTex5;
-layout(location=12) in vec2 inTex6;
-layout(location=13) in vec2 inTex7;
-layout(location=14) in uvec3 inMtx;
-
+// A7h: declare only attributes present in the packed NativeVertex layout (stable locations).
+static std::string BuildVsPreamble(const VertexProgram& k)
+{
+    std::string s;
+    W(s, "#version 450\n");
+    W(s, "layout(location=0) in vec3 inPos;\n");
+    if (k.attribMask & AttrNrm) W(s, "layout(location=1) in vec3 inNrm;\n");
+    if (k.attribMask & AttrNbt)
+    {
+        W(s, "layout(location=2) in vec3 inBin;\n");
+        W(s, "layout(location=3) in vec3 inTan;\n");
+    }
+    if (k.attribMask & AttrCol0) W(s, "layout(location=4) in vec4 inCol0;\n");
+    if (k.attribMask & AttrCol1) W(s, "layout(location=5) in vec4 inCol1;\n");
+    for (int i = 0; i < 8; i++)
+        if (k.attribMask & (AttrTex0 << i))
+            W(s, std::format("layout(location={}) in vec2 inTex{};\n", 6 + i, i));
+    W(s, "layout(location=14) in uvec3 inMtx;\n");
+    W(s, R"(
 layout(set=0, binding=0) readonly buffer XF { float xf[]; };
 layout(set=0, binding=1) uniform VSConst
 {
@@ -52,7 +53,9 @@ vec3 xf3(uint b) { return vec3(xf[b], xf[b + 1u], xf[b + 2u]); }
 uint xfu(uint b) { return floatBitsToUint(xf[b]); }
 bool isNaN(float x) { return (floatBitsToUint(x) & 0x7FFFFFFFu) > 0x7F800000u; }
 ivec4 lightColor(uint i) { uint c = xfu(0x600u + i * 16u + 3u); return ivec4(int(c >> 24), int((c >> 16) & 0xFFu), int((c >> 8) & 0xFFu), int(c & 0xFFu)); }
-)";
+)");
+    return s;
+}
 
 static void GenLightGLSL(std::string& s, const LightChannel& ch, int light, bool alpha)
 {
@@ -129,7 +132,7 @@ static void GenLightingChannelGLSL(std::string& s, const VertexProgram& k, int j
 
 std::string NativeShader::GenerateVertexGlsl(const VertexProgram& k)
 {
-    std::string s = kVSCommonGLSL;
+    std::string s = BuildVsPreamble(k);
     W(s, "layout(location=0) out vec4 outCol0;\n");
     W(s, "layout(location=1) out vec4 outCol1;\n");
     W(s, "layout(location=2) out vec4 outClipPos;\n");
@@ -148,11 +151,17 @@ std::string NativeShader::GenerateVertexGlsl(const VertexProgram& k)
     W(s, "\tvec4 pos = vec4(dot(xrow(pidx), rawpos), dot(xrow(pidx + 1u), rawpos), dot(xrow(pidx + 2u), rawpos), 1.0);\n");
     W(s, "\tuint nb = 0x400u + (pidx & 31u) * 3u;\n");
     bool hasN = (k.attribMask & AttrNrm) != 0;
+    bool hasNbt = (k.attribMask & AttrNbt) != 0;
     if (hasN)
     {
         W(s, "\tvec3 n = normalize(vec3(dot(nrow(nb), inNrm), dot(nrow(nb + 3u), inNrm), dot(nrow(nb + 6u), inNrm)));\n");
-        W(s, "\tvec3 _t = vec3(dot(nrow(nb), inTan), dot(nrow(nb + 3u), inTan), dot(nrow(nb + 6u), inTan));\n");
-        W(s, "\tvec3 _b = vec3(dot(nrow(nb), inBin), dot(nrow(nb + 3u), inBin), dot(nrow(nb + 6u), inBin));\n");
+        if (hasNbt)
+        {
+            W(s, "\tvec3 _t = vec3(dot(nrow(nb), inTan), dot(nrow(nb + 3u), inTan), dot(nrow(nb + 6u), inTan));\n");
+            W(s, "\tvec3 _b = vec3(dot(nrow(nb), inBin), dot(nrow(nb + 3u), inBin), dot(nrow(nb + 6u), inBin));\n");
+        }
+        else
+            W(s, "\tvec3 _t = vec3(0, 0, 0);\n\tvec3 _b = vec3(0, 0, 0);\n");
     }
     else
         W(s, "\tvec3 n = vec3(0, 0, 1);\n\tvec3 _t = vec3(0, 0, 0);\n\tvec3 _b = vec3(0, 0, 0);\n");

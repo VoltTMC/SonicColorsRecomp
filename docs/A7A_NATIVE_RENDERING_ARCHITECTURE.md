@@ -15,8 +15,8 @@ Recompiled DOL / GX SDK (CPU fiber)
   → FlushVulkan → GfxDrawBatch                         [gfx_draw.h]
   → NativeRender_SealDrawBatch / SubmitDraw            [native_render.*]  ← A7a–A7d + A7f/A7g
   → NativeShader_FromGxKeys / Intern                   [render/native_shader_ir.*] ← A7f
-  → NativeVertex::FromHostComponents / Intern          [render/native_vertex_layout.*] ← A7g
-  → VkGx_Draw → Generate*Glsl(IR) / VI from layout     [vk/vk_gx.cpp]
+  → NativeVertex::FromHostComponents / Pack / Intern   [render/native_vertex_layout.*] ← A7g/A7h
+  → VkGx_Draw → Generate*Glsl(IR) / packed VI          [vk/vk_gx.cpp]
   → NativeRender_Clear / CopyEfb / PresentXfb          [native_render.*]  ← A7e
   → VkGx_ClearEfb / CopyEfbToTexture / PresentXfb      [vk/vk_gx.cpp]
 ```
