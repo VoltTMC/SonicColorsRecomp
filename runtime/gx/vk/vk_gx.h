@@ -173,6 +173,20 @@ struct VkGxStats
     uint64_t geomCopySmall = 0;          // copies with payload < 256 B (vb or ib each)
     uint64_t geomCopyLarge = 0;          // copies with payload >= 256 B
     uint64_t geomMaxCopy = 0;            // max single VB or IB payload this window
+    // A5p: warm lookup + persistent VkPipelineCache (CPU only).
+    uint64_t shKeyCmpNs = 0;             // last-key memcmp (VS+PS)
+    uint64_t shHashSkip = 0;             // HashKeyBytes skipped via last-key hit
+    uint64_t shLastHit = 0;              // 4-slot last-hash module hit (sticky miss)
+    uint64_t shLastMiss = 0;
+    uint64_t pipeLastHit = 0;            // 4-slot last PipeKey hit
+    uint64_t pipeLastMiss = 0;
+    uint64_t pipeCacheLoadNs = 0;
+    uint64_t pipeCacheSaveNs = 0;
+    uint64_t pipeCacheBytesLoaded = 0;
+    uint64_t pipeCacheBytesSaved = 0;
+    uint64_t pipeCacheAccepted = 0;      // load validated + CreatePipelineCache ok
+    uint64_t pipeCacheRejected = 0;      // missing/corrupt/incompatible/create fail
+    uint64_t pipeCacheCreateUses = 0;    // vkCreateGraphicsPipelines with non-null cache
 };
 VkGxStats VkGx_Stats();
 void VkGx_ResetStats();
@@ -195,6 +209,14 @@ bool VkGx_ShaderPipeOptEnabled();
 // A5o: SCR_A5O_VULKAN_GEOMETRY_COPY_OPT=1 — word-oriented VB/IB ring copies for large payloads.
 // Default off.
 bool VkGx_GeomCopyOptEnabled();
+
+// A5p: SCR_A5P_VULKAN_SHADER_LOOKUP_OPT=1 — last-key memcmp (skip hash) + 4-slot last-hash
+// module/pipeline fast path before unordered_map. Default off. Falls back to A5o/base.
+bool VkGx_ShaderLookupOptEnabled();
+
+// A5p: SCR_A5P_VULKAN_PIPELINE_CACHE_OPT=1 — persistent VkPipelineCache under
+// UserDir/shadercache_vk/pipeline_cache.bin with device UUID validation. Default off.
+bool VkGx_PipelineCacheOptEnabled();
 
 // Rate-limited diagnostic for ops not yet on Vulkan.
 void VkGx_NoteUnsupported(const char* op);

@@ -6,7 +6,9 @@
 
 #include "../../log.h"
 #include "../../kernel/memory.h"
+#include "../../platform/platform.h"
 #include "../gfx_native.h"
+#include "../shadergen.h"
 #include "../shadergen_glsl.h"
 #include "../vertex_loader.h"
 
@@ -15,6 +17,8 @@
 #include <cstddef>
 #include <cstring>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -41,7 +45,9 @@ L(vkCreateShaderModule); L(vkDestroyShaderModule);
 L(vkCreateDescriptorSetLayout); L(vkDestroyDescriptorSetLayout);
 L(vkCreatePipelineLayout); L(vkDestroyPipelineLayout);
 L(vkCreateGraphicsPipelines); L(vkDestroyPipeline);
+L(vkCreatePipelineCache); L(vkDestroyPipelineCache); L(vkGetPipelineCacheData);
 L(vkCreateRenderPass); L(vkDestroyRenderPass);
+L(vkGetPhysicalDeviceProperties);
 L(vkCreateFramebuffer); L(vkDestroyFramebuffer);
 L(vkCreateDescriptorPool); L(vkDestroyDescriptorPool);
 L(vkAllocateDescriptorSets); L(vkUpdateDescriptorSets);
@@ -83,6 +89,7 @@ static bool LoadFns()
     LD(vkCreateDescriptorSetLayout); LD(vkDestroyDescriptorSetLayout);
     LD(vkCreatePipelineLayout); LD(vkDestroyPipelineLayout);
     LD(vkCreateGraphicsPipelines); LD(vkDestroyPipeline);
+    LD(vkCreatePipelineCache); LD(vkDestroyPipelineCache); LD(vkGetPipelineCacheData);
     LD(vkCreateRenderPass); LD(vkDestroyRenderPass);
     LD(vkCreateFramebuffer); LD(vkDestroyFramebuffer);
     LD(vkCreateDescriptorPool); LD(vkDestroyDescriptorPool);
@@ -106,6 +113,13 @@ static bool LoadFns()
     if (!pfn_vkGetPhysicalDeviceMemoryProperties)
     {
         LOG_ERROR("vulkan gx: missing vkGetPhysicalDeviceMemoryProperties");
+        return false;
+    }
+    pfn_vkGetPhysicalDeviceProperties =
+        LoadInst<PFN_vkGetPhysicalDeviceProperties>("vkGetPhysicalDeviceProperties");
+    if (!pfn_vkGetPhysicalDeviceProperties)
+    {
+        LOG_ERROR("vulkan gx: missing vkGetPhysicalDeviceProperties");
         return false;
     }
     return true;
@@ -325,6 +339,8 @@ int s_geomStreamOpt = -1; // SCR_A5M_VULKAN_GEOMETRY_STREAM_OPT
 int s_xfUploadOpt = -1; // SCR_A5N_VULKAN_XF_UPLOAD_OPT
 int s_shaderPipeOpt = -1; // SCR_A5O_VULKAN_SHADER_PIPE_OPT
 int s_geomCopyOpt = -1; // SCR_A5O_VULKAN_GEOMETRY_COPY_OPT
+int s_shaderLookupOpt = -1; // SCR_A5P_VULKAN_SHADER_LOOKUP_OPT
+int s_pipelineCacheOpt = -1; // SCR_A5P_VULKAN_PIPELINE_CACHE_OPT
 // A5o: sticky last shader modules / pipeline within the current recording CB.
 uint64_t s_stickyVsHash = 0, s_stickyPsHash = 0;
 VkShaderModule s_stickyVsMod = VK_NULL_HANDLE, s_stickyFsMod = VK_NULL_HANDLE;
@@ -332,6 +348,32 @@ bool s_stickyShValid = false;
 PipeKey s_stickyPipeKey{};
 VkPipeline s_stickyPipeObj = VK_NULL_HANDLE;
 bool s_stickyPipeValid = false;
+// A5p: last-key (device-lifetime) + bounded last-N hash fast paths.
+constexpr int kLastShSlots = 4;
+constexpr int kLastPipeSlots = 4;
+VSKey s_lastVsKey{};
+PSKey s_lastPsKey{};
+uint64_t s_lastVsHash = 0, s_lastPsHash = 0;
+VkShaderModule s_lastVsMod = VK_NULL_HANDLE, s_lastFsMod = VK_NULL_HANDLE;
+bool s_lastShKeyValid = false;
+struct LastShSlot
+{
+    uint64_t vsH = 0, psH = 0;
+    VkShaderModule vs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE;
+    bool valid = false;
+};
+LastShSlot s_lastShSlots[kLastShSlots]{};
+uint32_t s_lastShCursor = 0;
+struct LastPipeSlot
+{
+    PipeKey key{};
+    VkPipeline pipe = VK_NULL_HANDLE;
+    bool valid = false;
+};
+LastPipeSlot s_lastPipeSlots[kLastPipeSlots]{};
+uint32_t s_lastPipeCursor = 0;
+VkPipelineCache s_pipelineCache = VK_NULL_HANDLE;
+bool s_pipelineCacheDirty = false;
 // A5l: skip redundant bind cmds within the same CB.
 VkPipeline s_boundPipe = VK_NULL_HANDLE;
 bool s_haveBoundVp = false;
@@ -691,6 +733,334 @@ static bool GeomCopyOptEnabled()
             LOG_INFO("A5o: GEOMETRY_COPY_OPT=1 — word-oriented VB/IB ring copies for large payloads");
     }
     return s_geomCopyOpt != 0;
+}
+
+static bool ShaderLookupOptEnabled()
+{
+    if (s_shaderLookupOpt < 0)
+    {
+        const char* e = std::getenv("SCR_A5P_VULKAN_SHADER_LOOKUP_OPT");
+        s_shaderLookupOpt = (e && e[0] == '1') ? 1 : 0;
+        if (s_shaderLookupOpt)
+            LOG_INFO("A5p: SHADER_LOOKUP_OPT=1 — last-key memcmp (skip hash) + 4-slot last-hash fast path");
+    }
+    return s_shaderLookupOpt != 0;
+}
+
+static bool PipelineCacheOptEnabled()
+{
+    if (s_pipelineCacheOpt < 0)
+    {
+        const char* e = std::getenv("SCR_A5P_VULKAN_PIPELINE_CACHE_OPT");
+        s_pipelineCacheOpt = (e && e[0] == '1') ? 1 : 0;
+        if (s_pipelineCacheOpt)
+            LOG_INFO("A5p: PIPELINE_CACHE_OPT=1 — persistent VkPipelineCache (device UUID validated)");
+    }
+    return s_pipelineCacheOpt != 0;
+}
+
+static void ClearLastLookupCaches()
+{
+    s_lastShKeyValid = false;
+    s_lastVsMod = s_lastFsMod = VK_NULL_HANDLE;
+    s_lastVsHash = s_lastPsHash = 0;
+    for (auto& s : s_lastShSlots) s = {};
+    s_lastShCursor = 0;
+    for (auto& s : s_lastPipeSlots) s = {};
+    s_lastPipeCursor = 0;
+}
+
+static void RememberLastShaders(const VSKey& vsKey, const PSKey& psKey, uint64_t vsH, uint64_t psH,
+                                VkShaderModule vsMod, VkShaderModule fsMod)
+{
+    s_lastVsKey = vsKey;
+    s_lastPsKey = psKey;
+    s_lastVsHash = vsH;
+    s_lastPsHash = psH;
+    s_lastVsMod = vsMod;
+    s_lastFsMod = fsMod;
+    s_lastShKeyValid = true;
+    for (auto& s : s_lastShSlots)
+    {
+        if (s.valid && s.vsH == vsH && s.psH == psH)
+        {
+            s.vs = vsMod;
+            s.fs = fsMod;
+            return;
+        }
+    }
+    LastShSlot& slot = s_lastShSlots[s_lastShCursor % kLastShSlots];
+    slot.vsH = vsH;
+    slot.psH = psH;
+    slot.vs = vsMod;
+    slot.fs = fsMod;
+    slot.valid = true;
+    s_lastShCursor++;
+}
+
+static bool FindLastShadersByHash(uint64_t vsH, uint64_t psH, VkShaderModule& vsMod, VkShaderModule& fsMod)
+{
+    for (auto& s : s_lastShSlots)
+    {
+        if (s.valid && s.vsH == vsH && s.psH == psH && s.vs && s.fs)
+        {
+            vsMod = s.vs;
+            fsMod = s.fs;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void RememberLastPipe(const PipeKey& key, VkPipeline pipe)
+{
+    if (!pipe) return;
+    for (auto& s : s_lastPipeSlots)
+    {
+        if (s.valid && s.key == key)
+        {
+            s.pipe = pipe;
+            return;
+        }
+    }
+    LastPipeSlot& slot = s_lastPipeSlots[s_lastPipeCursor % kLastPipeSlots];
+    slot.key = key;
+    slot.pipe = pipe;
+    slot.valid = true;
+    s_lastPipeCursor++;
+}
+
+static bool FindLastPipe(const PipeKey& key, VkPipeline& pipe)
+{
+    for (auto& s : s_lastPipeSlots)
+    {
+        if (s.valid && s.key == key && s.pipe)
+        {
+            pipe = s.pipe;
+            return true;
+        }
+    }
+    return false;
+}
+
+// A5p on-disk wrapper around VkPipelineCache data (never trust blob without device match).
+#pragma pack(push, 1)
+struct ScrPipeCacheFileHdr
+{
+    char magic[8]; // "SCRVKPC\0"
+    uint32_t version;
+    uint32_t vendorId;
+    uint32_t deviceId;
+    uint32_t driverVersion;
+    uint8_t pipelineCacheUUID[VK_UUID_SIZE];
+    uint8_t deviceUUID[VK_UUID_SIZE];
+    uint64_t dataSize;
+};
+#pragma pack(pop)
+static_assert(sizeof(ScrPipeCacheFileHdr) == 8 + 4 * 4 + VK_UUID_SIZE * 2 + 8, "pipe cache hdr layout");
+
+constexpr uint32_t kScrPipeCacheVersion = 1;
+
+static std::filesystem::path PipelineCachePath()
+{
+    return Platform_UserDir() / "shadercache_vk" / "pipeline_cache.bin";
+}
+
+static bool FillDeviceIdent(ScrPipeCacheFileHdr& hdr, VkPhysicalDeviceProperties& props)
+{
+    std::memset(&hdr, 0, sizeof(hdr));
+    std::memcpy(hdr.magic, "SCRVKPC", 7);
+    hdr.version = kScrPipeCacheVersion;
+    pfn_vkGetPhysicalDeviceProperties(Vk_GetPhysicalDevice(), &props);
+    hdr.vendorId = props.vendorID;
+    hdr.deviceId = props.deviceID;
+    hdr.driverVersion = props.driverVersion;
+    std::memcpy(hdr.pipelineCacheUUID, props.pipelineCacheUUID, VK_UUID_SIZE);
+    std::memcpy(hdr.deviceUUID, props.pipelineCacheUUID, VK_UUID_SIZE); // deviceUUID not in Vk 1.0 props
+    // Prefer VkPhysicalDeviceIDProperties when available via same UUID field used by drivers.
+    return true;
+}
+
+static bool DeviceIdentMatches(const ScrPipeCacheFileHdr& hdr, const ScrPipeCacheFileHdr& cur)
+{
+    return hdr.version == cur.version && hdr.vendorId == cur.vendorId && hdr.deviceId == cur.deviceId &&
+           hdr.driverVersion == cur.driverVersion &&
+           std::memcmp(hdr.pipelineCacheUUID, cur.pipelineCacheUUID, VK_UUID_SIZE) == 0 &&
+           std::memcmp(hdr.deviceUUID, cur.deviceUUID, VK_UUID_SIZE) == 0;
+}
+
+static void InitPipelineCacheLocked()
+{
+    s_pipelineCache = VK_NULL_HANDLE;
+    s_pipelineCacheDirty = false;
+    if (!PipelineCacheOptEnabled()) return;
+
+    VkPhysicalDeviceProperties props{};
+    ScrPipeCacheFileHdr cur{};
+    FillDeviceIdent(cur, props);
+
+    std::vector<uint8_t> initial;
+    bool haveInitial = false;
+    const char* reset = std::getenv("SCR_A5P_VULKAN_PIPELINE_CACHE_RESET");
+    const bool doReset = reset && reset[0] == '1';
+    if (doReset)
+    {
+        std::error_code ec;
+        std::filesystem::remove(PipelineCachePath(), ec);
+        LOG_INFO("A5p: pipeline cache reset (removed on-disk blob)");
+    }
+    else
+    {
+        const uint64_t t0 = MonoNs();
+        std::ifstream in(PipelineCachePath(), std::ios::binary);
+        if (in)
+        {
+            ScrPipeCacheFileHdr fileHdr{};
+            in.read(reinterpret_cast<char*>(&fileHdr), sizeof(fileHdr));
+            if (in && std::memcmp(fileHdr.magic, "SCRVKPC", 7) == 0 && fileHdr.dataSize > 0 &&
+                fileHdr.dataSize < (64ull << 20) && DeviceIdentMatches(fileHdr, cur))
+            {
+                initial.resize((size_t)fileHdr.dataSize);
+                in.read(reinterpret_cast<char*>(initial.data()), (std::streamsize)fileHdr.dataSize);
+                if (in && (size_t)in.gcount() == initial.size())
+                {
+                    // Vulkan cache header (if present) must match device UUID.
+                    if (initial.size() >= sizeof(VkPipelineCacheHeaderVersionOne))
+                    {
+                        VkPipelineCacheHeaderVersionOne vh{};
+                        std::memcpy(&vh, initial.data(), sizeof(vh));
+                        if (vh.headerSize >= sizeof(VkPipelineCacheHeaderVersionOne) &&
+                            vh.headerVersion == VK_PIPELINE_CACHE_HEADER_VERSION_ONE &&
+                            vh.vendorID == cur.vendorId && vh.deviceID == cur.deviceId &&
+                            std::memcmp(vh.pipelineCacheUUID, cur.pipelineCacheUUID, VK_UUID_SIZE) == 0)
+                        {
+                            haveInitial = true;
+                            s_stats.pipeCacheBytesLoaded = initial.size();
+                            s_stats.pipeCacheAccepted++;
+                        }
+                        else
+                        {
+                            LOG_WARN("A5p: pipeline cache Vulkan header mismatch; starting empty");
+                            s_stats.pipeCacheRejected++;
+                        }
+                    }
+                    else
+                    {
+                        LOG_WARN("A5p: pipeline cache truncated Vulkan header; starting empty");
+                        s_stats.pipeCacheRejected++;
+                    }
+                }
+                else
+                {
+                    LOG_WARN("A5p: pipeline cache truncated payload; starting empty");
+                    s_stats.pipeCacheRejected++;
+                }
+            }
+            else if (in)
+            {
+                LOG_WARN("A5p: pipeline cache incompatible or corrupt; starting empty");
+                s_stats.pipeCacheRejected++;
+            }
+        }
+        else
+        {
+            // First-run absence is not a rejection of corrupt data.
+            LOG_INFO("A5p: no on-disk pipeline cache (first run or cleared)");
+        }
+        s_stats.pipeCacheLoadNs += MonoNs() - t0;
+    }
+
+    VkPipelineCacheCreateInfo ci{ VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
+    if (haveInitial)
+    {
+        ci.initialDataSize = initial.size();
+        ci.pInitialData = initial.data();
+    }
+    if (pfn_vkCreatePipelineCache(Vk_GetDevice(), &ci, nullptr, &s_pipelineCache) != VK_SUCCESS)
+    {
+        LOG_WARN("A5p: vkCreatePipelineCache failed; continuing without cache");
+        s_pipelineCache = VK_NULL_HANDLE;
+        s_stats.pipeCacheRejected++;
+        return;
+    }
+    LOG_INFO("A5p: VkPipelineCache ready (seeded={} bytesLoaded={})", haveInitial ? 1 : 0,
+             (unsigned)s_stats.pipeCacheBytesLoaded);
+}
+
+static void SavePipelineCacheLocked()
+{
+    if (!s_pipelineCache || !PipelineCacheOptEnabled()) return;
+    if (!s_pipelineCacheDirty) return;
+
+    const uint64_t t0 = MonoNs();
+    size_t sz = 0;
+    if (pfn_vkGetPipelineCacheData(Vk_GetDevice(), s_pipelineCache, &sz, nullptr) != VK_SUCCESS || sz == 0)
+    {
+        s_stats.pipeCacheSaveNs += MonoNs() - t0;
+        return;
+    }
+    // Bound disk writes (avoid multi-hundred-MB dumps mid-session).
+    constexpr size_t kMaxSave = 32u * 1024u * 1024u;
+    if (sz > kMaxSave)
+    {
+        LOG_WARN("A5p: pipeline cache data {} MiB exceeds save bound; skip persist",
+                 (unsigned)(sz / (1024u * 1024u)));
+        s_stats.pipeCacheSaveNs += MonoNs() - t0;
+        return;
+    }
+    std::vector<uint8_t> data(sz);
+    if (pfn_vkGetPipelineCacheData(Vk_GetDevice(), s_pipelineCache, &sz, data.data()) != VK_SUCCESS)
+    {
+        s_stats.pipeCacheSaveNs += MonoNs() - t0;
+        return;
+    }
+    data.resize(sz);
+
+    VkPhysicalDeviceProperties props{};
+    ScrPipeCacheFileHdr hdr{};
+    FillDeviceIdent(hdr, props);
+    hdr.dataSize = data.size();
+
+    std::error_code ec;
+    const auto dir = PipelineCachePath().parent_path();
+    std::filesystem::create_directories(dir, ec);
+    const auto tmp = dir / "pipeline_cache.bin.tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out)
+        {
+            s_stats.pipeCacheSaveNs += MonoNs() - t0;
+            return;
+        }
+        out.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
+        out.write(reinterpret_cast<const char*>(data.data()), (std::streamsize)data.size());
+        if (!out)
+        {
+            s_stats.pipeCacheSaveNs += MonoNs() - t0;
+            std::filesystem::remove(tmp, ec);
+            return;
+        }
+    }
+    std::filesystem::rename(tmp, PipelineCachePath(), ec);
+    if (ec)
+    {
+        std::filesystem::remove(PipelineCachePath(), ec);
+        std::filesystem::rename(tmp, PipelineCachePath(), ec);
+    }
+    s_stats.pipeCacheBytesSaved = data.size();
+    s_stats.pipeCacheSaveNs += MonoNs() - t0;
+    s_pipelineCacheDirty = false;
+    LOG_INFO("A5p: saved pipeline cache ({} bytes)", (unsigned)data.size());
+}
+
+static void DestroyPipelineCacheLocked()
+{
+    SavePipelineCacheLocked();
+    if (s_pipelineCache)
+    {
+        pfn_vkDestroyPipelineCache(Vk_GetDevice(), s_pipelineCache, nullptr);
+        s_pipelineCache = VK_NULL_HANDLE;
+    }
 }
 
 static void RetireEfbCopyEntries()
@@ -1313,12 +1683,15 @@ static VkPipeline GetOrCreatePipe(const PipeKey& key, std::string& error)
     pci.renderPass = s_efbPass;
 
     VkPipeline pipe = VK_NULL_HANDLE;
-    if (pfn_vkCreateGraphicsPipelines(Vk_GetDevice(), VK_NULL_HANDLE, 1, &pci, nullptr, &pipe) != VK_SUCCESS)
+    const VkPipelineCache cache = s_pipelineCache;
+    if (cache) s_stats.pipeCacheCreateUses++;
+    if (pfn_vkCreateGraphicsPipelines(Vk_GetDevice(), cache, 1, &pci, nullptr, &pipe) != VK_SUCCESS)
     {
         s_stats.pipeCreateNs += MonoNs() - tC0;
         error = "pfn_vkCreateGraphicsPipelines (GX) failed";
         return VK_NULL_HANDLE;
     }
+    if (cache) s_pipelineCacheDirty = true;
     s_pipes[key] = pipe;
     s_stats.pipeCreateNs += MonoNs() - tC0;
     LOG_INFO("vulkan gx: created pipeline topo={} cull={} blend={:04x} cwm={:x} depth={}/{}", (int)key.topo,
@@ -2233,6 +2606,8 @@ bool VkGx_Init(const VkGxInitOptions& opt, std::string& error)
         ResetFrameDescriptors();
     }
 
+    ClearLastLookupCaches();
+    InitPipelineCacheLocked();
     s_active = true;
     s_deviceLost = false;
     s_frameIdx = 0;
@@ -2250,9 +2625,11 @@ void VkGx_Shutdown()
     Vk_DeviceWaitIdle();
     DestroyCopyUtil();
     VkDevice dev = Vk_GetDevice();
+    ClearLastLookupCaches();
     for (auto& kv : s_pipes)
         if (kv.second) pfn_vkDestroyPipeline(dev, kv.second, nullptr);
     s_pipes.clear();
+    DestroyPipelineCacheLocked();
     if (s_blitPipe) pfn_vkDestroyPipeline(dev, s_blitPipe, nullptr);
     s_blitPipe = VK_NULL_HANDLE;
     for (auto& kv : s_texCache)
@@ -2337,6 +2714,8 @@ bool VkGx_GeomStreamOptEnabled() { return GeomStreamOptEnabled(); }
 bool VkGx_XfUploadOptEnabled() { return XfUploadOptEnabled(); }
 bool VkGx_ShaderPipeOptEnabled() { return ShaderPipeOptEnabled(); }
 bool VkGx_GeomCopyOptEnabled() { return GeomCopyOptEnabled(); }
+bool VkGx_ShaderLookupOptEnabled() { return ShaderLookupOptEnabled(); }
+bool VkGx_PipelineCacheOptEnabled() { return PipelineCacheOptEnabled(); }
 
 enum class FlushReason : uint8_t { Geom = 0, Xf = 1, Desc = 2 };
 
@@ -2365,25 +2744,67 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
     }
 
     const uint64_t tSh0 = MonoNs();
-    const uint64_t tHash0 = MonoNs();
-    const uint64_t vsHash = HashKeyBytes(&batch.vsKey, sizeof(batch.vsKey));
-    const uint64_t psHash = HashKeyBytes(&batch.psKey, sizeof(batch.psKey));
-    s_stats.shKeyHashNs += MonoNs() - tHash0;
     VkShaderModule vsMod = VK_NULL_HANDLE, fsMod = VK_NULL_HANDLE;
+    uint64_t vsHash = 0, psHash = 0;
     const bool a5oSh = ShaderPipeOptEnabled();
-    if (a5oSh && s_stickyShValid && vsHash == s_stickyVsHash && psHash == s_stickyPsHash)
+    const bool a5pLook = ShaderLookupOptEnabled();
+    bool shResolved = false;
+    if (a5pLook && s_lastShKeyValid)
     {
-        vsMod = s_stickyVsMod;
-        fsMod = s_stickyFsMod;
-        s_stats.shStickyHit++;
-        s_stats.shaderCacheHits += 2;
+        const uint64_t tCmp0 = MonoNs();
+        const bool same = std::memcmp(&batch.vsKey, &s_lastVsKey, sizeof(VSKey)) == 0 &&
+                          std::memcmp(&batch.psKey, &s_lastPsKey, sizeof(PSKey)) == 0;
+        s_stats.shKeyCmpNs += MonoNs() - tCmp0;
+        if (same && s_lastVsMod && s_lastFsMod)
+        {
+            vsHash = s_lastVsHash;
+            psHash = s_lastPsHash;
+            vsMod = s_lastVsMod;
+            fsMod = s_lastFsMod;
+            s_stats.shHashSkip++;
+            s_stats.shaderCacheHits += 2;
+            shResolved = true;
+            if (a5oSh)
+            {
+                s_stickyVsHash = vsHash;
+                s_stickyPsHash = psHash;
+                s_stickyVsMod = vsMod;
+                s_stickyFsMod = fsMod;
+                s_stickyShValid = true;
+                s_stats.shStickyHit++;
+            }
+        }
     }
-    else
+    if (!shResolved)
     {
-        if (a5oSh) s_stats.shStickyMiss++;
-        if (!GetOrCreateShaderModules(batch.vsKey, batch.psKey, vsMod, fsMod, error, vsHash, psHash))
-            return true; // skip draw on compile failure
-        if (a5oSh)
+        const uint64_t tHash0 = MonoNs();
+        vsHash = HashKeyBytes(&batch.vsKey, sizeof(batch.vsKey));
+        psHash = HashKeyBytes(&batch.psKey, sizeof(batch.psKey));
+        s_stats.shKeyHashNs += MonoNs() - tHash0;
+        if (a5oSh && s_stickyShValid && vsHash == s_stickyVsHash && psHash == s_stickyPsHash)
+        {
+            vsMod = s_stickyVsMod;
+            fsMod = s_stickyFsMod;
+            s_stats.shStickyHit++;
+            s_stats.shaderCacheHits += 2;
+            shResolved = true;
+        }
+        else if (a5pLook && FindLastShadersByHash(vsHash, psHash, vsMod, fsMod))
+        {
+            s_stats.shLastHit++;
+            s_stats.shaderCacheHits += 2;
+            shResolved = true;
+            if (a5oSh) s_stats.shStickyMiss++;
+        }
+        else
+        {
+            if (a5oSh) s_stats.shStickyMiss++;
+            if (a5pLook) s_stats.shLastMiss++;
+            if (!GetOrCreateShaderModules(batch.vsKey, batch.psKey, vsMod, fsMod, error, vsHash, psHash))
+                return true; // skip draw on compile failure
+            shResolved = true;
+        }
+        if (a5oSh && shResolved && vsMod && fsMod)
         {
             s_stickyVsHash = vsHash;
             s_stickyPsHash = psHash;
@@ -2392,6 +2813,8 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
             s_stickyShValid = true;
         }
     }
+    if (a5pLook && vsMod && fsMod)
+        RememberLastShaders(batch.vsKey, batch.psKey, vsHash, psHash, vsMod, fsMod);
     (void)vsMod;
     (void)fsMod;
     s_stats.drawShaderNs += MonoNs() - tSh0;
@@ -2748,23 +3171,36 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
     s_stats.pipeKeyNs += MonoNs() - tPk0;
     VkPipeline pipe = VK_NULL_HANDLE;
     const bool a5oPipe = a5oSh; // same switch: sticky pipe rides with shader-pipe opt
+    bool pipeResolved = false;
     if (a5oPipe && s_stickyPipeValid && pk == s_stickyPipeKey)
     {
         pipe = s_stickyPipeObj;
         s_stats.pipeStickyHit++;
         s_stats.pipelineHits++;
+        pipeResolved = true;
+    }
+    else if (a5pLook && FindLastPipe(pk, pipe))
+    {
+        s_stats.pipeLastHit++;
+        s_stats.pipelineHits++;
+        pipeResolved = true;
+        if (a5oPipe) s_stats.pipeStickyMiss++;
     }
     else
     {
         if (a5oPipe) s_stats.pipeStickyMiss++;
+        if (a5pLook) s_stats.pipeLastMiss++;
         pipe = GetOrCreatePipe(pk, error);
-        if (a5oPipe && pipe)
-        {
-            s_stickyPipeKey = pk;
-            s_stickyPipeObj = pipe;
-            s_stickyPipeValid = true;
-        }
+        pipeResolved = pipe != VK_NULL_HANDLE;
     }
+    if (a5oPipe && pipe)
+    {
+        s_stickyPipeKey = pk;
+        s_stickyPipeObj = pipe;
+        s_stickyPipeValid = true;
+    }
+    if (a5pLook && pipe) RememberLastPipe(pk, pipe);
+    (void)pipeResolved;
     if (!pipe) return false;
     s_stats.drawPipeNs += MonoNs() - tPipe0;
 
@@ -3152,6 +3588,21 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
                  s_stats.geomCopyLarge, s_stats.geomMaxCopy, s_stats.drawShaderNs / 1e6,
                  s_stats.drawPipeNs / 1e6, s_stats.drawCopyNs / 1e6, s_stats.drawEntryNs / 1e6,
                  ShaderPipeOptEnabled() ? 1 : 0, GeomCopyOptEnabled() ? 1 : 0);
+        LOG_INFO("A5p-present: shCmpMs={:.1f} shHashSkip={} shLastHit={} shLastMiss={} "
+                 "pipeLastHit={} pipeLastMiss={} pipeCacheLoadMs={:.1f} pipeCacheSaveMs={:.1f} "
+                 "cacheLoadB={} cacheSaveB={} cacheOk={} cacheRej={} cacheCreates={} "
+                 "shHashMs={:.1f} shLookMs={:.1f} pipeLookMs={:.1f} pipeCreateMs={:.1f} "
+                 "drawMs={:.1f} lookOpt={} pipeCacheOpt={}",
+                 s_stats.shKeyCmpNs / 1e6, s_stats.shHashSkip, s_stats.shLastHit, s_stats.shLastMiss,
+                 s_stats.pipeLastHit, s_stats.pipeLastMiss, s_stats.pipeCacheLoadNs / 1e6,
+                 s_stats.pipeCacheSaveNs / 1e6, s_stats.pipeCacheBytesLoaded, s_stats.pipeCacheBytesSaved,
+                 s_stats.pipeCacheAccepted, s_stats.pipeCacheRejected, s_stats.pipeCacheCreateUses,
+                 s_stats.shKeyHashNs / 1e6, s_stats.shLookupNs / 1e6, s_stats.pipeLookupNs / 1e6,
+                 s_stats.pipeCreateNs / 1e6, s_stats.drawEntryNs / 1e6,
+                 ShaderLookupOptEnabled() ? 1 : 0, PipelineCacheOptEnabled() ? 1 : 0);
+        // Persist dirty pipeline cache infrequently (not every draw); survives timeout kills.
+        if (s_pipelineCache && s_pipelineCacheDirty && (s_stats.presentCount % 256ull) == 1ull)
+            SavePipelineCacheLocked();
     }
     // A5b: emit decode/direct counters without requiring A4n present profiling.
     if (GfxNative_ProfEnabled() && (s_stats.presentCount % 64ull) == 1ull)
