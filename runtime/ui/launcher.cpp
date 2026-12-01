@@ -1,5 +1,5 @@
 // Launcher shown on every start: game data status (install / repair from the disc image,
-// full file check), settings, and Play. Its own small window and D3D11 device; both are
+// full file check), settings, and Play. Its own small window and SDL_Renderer; both are
 // gone before the game creates its window.
 #include "settings_ui.h"
 #include "music_ui.h"
@@ -20,11 +20,12 @@
 #include "../version.h"
 
 #include <imgui.h>
-#include <imgui_impl_dx11.h>
+#include <imgui_impl_sdl3.h>
+#include <imgui_impl_sdlrenderer3.h>
+
+#include <SDL3/SDL.h>
 
 #include <atomic>
-#include <d3d11.h>
-#include <dxgi.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -70,8 +71,8 @@ void ShotKeys()
     // one key every 200 ms, held for 50 ms
     static size_t next = 0;
     static bool down = false;
-    static ULONGLONG at = 0;
-    ULONGLONG now = Platform_TickMs();
+    static uint64_t at = 0;
+    uint64_t now = Platform_TickMs();
     if (next >= keys.size() || now < at) return;
     io.AddKeyEvent(keys[next], !down);
     if (down) next++;
@@ -79,51 +80,29 @@ void ShotKeys()
     down = !down;
 }
 
-ID3D11Device* s_dev = nullptr;
-ID3D11DeviceContext* s_ctx = nullptr;
-IDXGISwapChain* s_swap = nullptr;
-ID3D11RenderTargetView* s_rtv = nullptr;
+SDL_Window* s_window = nullptr;
+SDL_Renderer* s_renderer = nullptr;
 bool s_quit = false;
 
-void CreateRTV()
-{
-    ID3D11Texture2D* bb = nullptr;
-    s_swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb);
-    s_dev->CreateRenderTargetView(bb, nullptr, &s_rtv);
-    bb->Release();
-}
-
-bool SwapchainPixelSize(uint32_t& outW, uint32_t& outH)
+bool RendererPixelSize(uint32_t& outW, uint32_t& outH)
 {
     outW = outH = 0;
-    if (!s_swap) return false;
-    ID3D11Texture2D* bb = nullptr;
-    if (FAILED(s_swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) || !bb)
-        return false;
-    D3D11_TEXTURE2D_DESC d{};
-    bb->GetDesc(&d);
-    bb->Release();
-    outW = d.Width;
-    outH = d.Height;
-    return outW > 0 && outH > 0;
+    if (!s_renderer) return false;
+    int w = 0, h = 0;
+    if (!SDL_GetRenderOutputSize(s_renderer, &w, &h) || w <= 0 || h <= 0) return false;
+    outW = (uint32_t)w;
+    outH = (uint32_t)h;
+    return true;
 }
 
-// Keep the DXGI backbuffer in lock-step with the window's drawable pixels.
-// Missing this on Wayland/high-DPI leaves ImGui rendering at a stale resolution while
-// the compositor stretches the previous buffer → persistent blur after resize.
-void SyncSwapchainToWindow(uint32_t wantW, uint32_t wantH)
+void SyncRendererToWindow(uint32_t wantW, uint32_t wantH)
 {
-    if (!s_swap || wantW == 0 || wantH == 0) return;
+    if (!s_renderer || wantW == 0 || wantH == 0) return;
     uint32_t curW = 0, curH = 0;
-    if (SwapchainPixelSize(curW, curH) && curW == wantW && curH == wantH)
+    if (RendererPixelSize(curW, curH) && curW == wantW && curH == wantH)
         return;
-    if (s_rtv) { s_rtv->Release(); s_rtv = nullptr; }
-    // Passing explicit pixel size (not 0,0) so DXVK/SDL high-DPI surfaces match ImGui's
-    // DisplaySize * DisplayFramebufferScale framebuffer.
-    HRESULT hr = s_swap->ResizeBuffers(0, wantW, wantH, DXGI_FORMAT_UNKNOWN, 0);
-    if (FAILED(hr))
-        LOG_WARN("launcher: ResizeBuffers {}x{} failed {:08x}", wantW, wantH, (uint32_t)hr);
-    CreateRTV();
+    SDL_SetRenderLogicalPresentation(s_renderer, (int)wantW, (int)wantH,
+                                     SDL_LOGICAL_PRESENTATION_DISABLED);
 }
 
 struct State
@@ -563,8 +542,8 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     const int launchW = std::clamp(g_config.launcherWidth, 800, 3840);
     const int launchH = std::clamp(g_config.launcherHeight, 560, 2160);
     const std::string launchTitle = std::format("Sonic Colors - Recompiled ({})", std::string_view{g_version});
-    HWND hwnd = (HWND)UiWindow_Create(launchTitle.c_str(), launchW, launchH);
-    if (!hwnd)
+    s_window = (SDL_Window*)UiWindow_Create(launchTitle.c_str(), launchW, launchH);
+    if (!s_window)
     {
         // UI screenshot / automated GUI tests must not fall through into the game.
         if (EnvHas("SCR_UI_SHOT", "BKR_UI_SHOT"))
@@ -575,28 +554,21 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         LOG_WARN("launcher: no window, starting the game directly");
         return true;
     }
-    DXGI_SWAP_CHAIN_DESC sd{};
-    sd.BufferCount = 2;
-    sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    sd.OutputWindow = hwnd;
-    sd.SampleDesc.Count = 1;
-    sd.Windowed = TRUE;
-    sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    if (FAILED(D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &sd,
-                                             &s_swap, &s_dev, nullptr, &s_ctx)))
+    s_renderer = SDL_CreateRenderer(s_window, nullptr);
+    if (!s_renderer)
     {
         if (EnvHas("SCR_UI_SHOT", "BKR_UI_SHOT"))
         {
-            LOG_WARN("launcher: no D3D11 (SCR_UI_SHOT) — aborting without starting the game");
+            LOG_WARN("launcher: no SDL_Renderer (SCR_UI_SHOT) — aborting without starting the game");
             UiWindow_Destroy();
+            s_window = nullptr;
             return false;
         }
-        LOG_WARN("launcher: no D3D11 device, starting the game directly");
+        LOG_WARN("launcher: no SDL_Renderer ({}), starting the game directly", SDL_GetError());
         UiWindow_Destroy();
+        s_window = nullptr;
         return true;
     }
-    CreateRTV();
     UiWindow_Show();
 
     IMGUI_CHECKVERSION();
@@ -608,9 +580,9 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     if (!font.empty()) io.Fonts->AddFontFromFileTTF(font.c_str(), 18.0f);
     SettingsUI_AddFallbackFonts();
     SettingsUI_ApplyStyle();
-    UiBackend_Init(hwnd);
-    ImGui_ImplDX11_Init(s_dev, s_ctx);
-    UiImage_SetDevice(s_dev);
+    ImGui_ImplSDL3_InitForSDLRenderer(s_window, s_renderer);
+    ImGui_ImplSDLRenderer3_Init(s_renderer);
+    UiImage_SetRenderer(s_renderer);
 
     State st;
     st.data = dataDir.empty() ? installDest : fs::path(dataDir);
@@ -619,7 +591,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     // (SCR_UI_SHOT_TAB=settings|mods|music) and quits; SCR_UI_SHOT_WAIT=<seconds> waits first
     const char* shot = EnvGet("SCR_UI_SHOT", "BKR_UI_SHOT");
     const char* shotWait = EnvGet("SCR_UI_SHOT_WAIT", "BKR_UI_SHOT_WAIT");
-    ULONGLONG shotAt = Platform_TickMs() + (shotWait ? atoi(shotWait) : 0) * 1000ull;
+    uint64_t shotAt = Platform_TickMs() + (shotWait ? atoi(shotWait) : 0) * 1000ull;
     const char* shotTab = EnvGet("SCR_UI_SHOT_TAB", "BKR_UI_SHOT_TAB");
     st.promptInstall = st.status != DataStatus::Ok && !shot;
 
@@ -640,7 +612,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         if (s_quit) break;
         // Sync every frame (Pump now reports current pixel size continuously).
         if (resizeW && resizeH)
-            SyncSwapchainToWindow(resizeW, resizeH);
+            SyncRendererToWindow(resizeW, resizeH);
         // first start, deleted or damaged data: ask for the disc image once the window is up
         if (st.promptInstall && frames++ > 2)
         {
@@ -650,8 +622,8 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             Check(st);
         }
 
-        ImGui_ImplDX11_NewFrame();
-        UiBackend_NewFrame();
+        ImGui_ImplSDLRenderer3_NewFrame();
+        ImGui_ImplSDL3_NewFrame();
         Ui_FeedGamepadFromPads();
         // Match font raster density to the drawable scale so text stays sharp after DPI/resize.
         {
@@ -663,14 +635,14 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             uint32_t drawW = (uint32_t)std::lround(io.DisplaySize.x * io.DisplayFramebufferScale.x);
             uint32_t drawH = (uint32_t)std::lround(io.DisplaySize.y * io.DisplayFramebufferScale.y);
             if (drawW > 0 && drawH > 0)
-                SyncSwapchainToWindow(drawW, drawH);
+                SyncRendererToWindow(drawW, drawH);
         }
         if (shot) ShotKeys();
         if (shot)
         {
             // screenshots run minimized (no client area): lay out for the back buffer
             uint32_t bw = 0, bh = 0;
-            if (SwapchainPixelSize(bw, bh))
+            if (RendererPixelSize(bw, bh))
             {
                 io.DisplaySize = ImVec2((float)bw, (float)bh);
                 io.DisplayFramebufferScale = ImVec2(1.f, 1.f);
@@ -769,17 +741,16 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         ImGui::End();
 
         ImGui::Render();
-        const float clear[4] = { 0.06f, 0.06f, 0.05f, 1 };
-        s_ctx->OMSetRenderTargets(1, &s_rtv, nullptr);
-        s_ctx->ClearRenderTargetView(s_rtv, clear);
-        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        SDL_SetRenderDrawColor(s_renderer, 15, 15, 13, 255);
+        SDL_RenderClear(s_renderer);
+        ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), s_renderer);
         if (shot && ++frames > 5 && Platform_TickMs() >= shotAt)
         {
-            UI_SaveBoundTarget(s_dev, s_ctx, shot);
+            UI_SaveRendererTarget(s_renderer, shot);
             LOG_INFO("launcher: SCR_UI_SHOT saved to {} — quitting without starting the game", shot);
             s_quit = true;
         }
-        s_swap->Present(1, 0);
+        SDL_RenderPresent(s_renderer);
     }
 
     st.verify.cancel = true;
@@ -796,20 +767,13 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             Config_Save();
         }
     }
-    UiImage_SetDevice(nullptr);
-    ImGui_ImplDX11_Shutdown();
-    UiBackend_Shutdown();
+    UiImage_SetRenderer(nullptr);
+    ImGui_ImplSDLRenderer3_Shutdown();
+    ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext(imgui);
-    if (s_ctx)
-    {
-        s_ctx->ClearState();
-        s_ctx->Flush();
-    }
-    if (s_rtv) { s_rtv->Release(); s_rtv = nullptr; }
+    if (s_renderer) { SDL_DestroyRenderer(s_renderer); s_renderer = nullptr; }
     UiWindow_Destroy();
-    if (s_swap) { s_swap->Release(); s_swap = nullptr; }
-    if (s_ctx) { s_ctx->Release(); s_ctx = nullptr; }
-    if (s_dev) { s_dev->Release(); s_dev = nullptr; }
+    s_window = nullptr;
     if (play) dataDir = st.data.string();
     LOG_INFO("launcher: {}", play ? "play" : "quit");
     return play;

@@ -24,8 +24,8 @@ struct Config
     int anisotropy = 1;          // forced anisotropic filtering (1 = as the game sets it)
     bool asyncShaders = true;    // compile new shaders in the background (no hitches)
     bool gpuThread = true;       // GX processing/rendering on its own thread
-    std::string renderer = "vulkan"; // A6e default; "d3d11" only when explicitly chosen
-    std::string gpuAdapter;      // DXGI adapter LUID ("luid:HIGH:LOW") or empty = automatic
+    std::string renderer = "vulkan"; // A7v: always vulkan (legacy d3d11 migrates on load)
+    std::string gpuAdapter;      // optional Vulkan device-name substring; empty = automatic
     bool texturePack = true;     // load Dolphin-format custom textures if present
     std::string texturePackDir;  // empty: <exe>/textures, game/textures, Dolphin's Load/Textures
     // [System]

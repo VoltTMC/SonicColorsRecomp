@@ -3,14 +3,11 @@
 
 #include <string>
 
-struct ID3D11Device;
+struct SDL_Renderer;
 
 // Web images for the mod browser (GameBanana thumbnails and screenshots): downloaded and
-// decoded on a worker thread, turned into textures of the current UI's D3D11 device.
+// decoded on a worker thread, uploaded as SDL_Texture for the launcher SDL_Renderer.
 
-// The device of the window the settings are drawn in (launcher or game); nullptr releases
-// every texture (before that device goes away).
-void UiImage_SetDevice(ID3D11Device* device);
-// The image's texture once it is loaded (starts loading it), else a null id. size gets its
-// pixel size.
+// The renderer of the launcher UI; nullptr releases every texture (before that renderer goes away).
+void UiImage_SetRenderer(SDL_Renderer* renderer);
 ImTextureID UiImage_Get(const std::string& url, ImVec2* size = nullptr);

@@ -1,7 +1,5 @@
 #include "overlay.h"
 #include "settings_ui.h"
-#include "ui_image.h"
-#include "ui_shot.h"
 #include "../config.h"
 #include "../env.h"
 #include "../gx/video.h"
@@ -37,7 +35,6 @@
 #include "../tas/tas.h"
 
 #include <imgui.h>
-#include <imgui_impl_dx11.h>
 #include <backends/imgui_impl_vulkan.h>
 #include "overlay_vk.h"
 
@@ -55,9 +52,7 @@ void Gamepad_StopRumble();
 
 namespace
 {
-ID3D11Device* s_dev = nullptr;
-ID3D11DeviceContext* s_ctx = nullptr;
-bool s_vulkan = false;
+bool s_vulkan = true;
 std::atomic<bool> s_ready{ false };
 std::atomic<bool> s_open{ false };
 std::atomic<bool> s_homePress{ false };
@@ -183,27 +178,12 @@ static void CommonInit(void* window)
     UiBackend_Init(window);
 }
 
-void Overlay_Init(void* window, ID3D11Device* device, ID3D11DeviceContext* ctx)
-{
-    if (Tas_Active() && !EnvGet("SCR_UI_SHOT_OVERLAY", "BKR_UI_SHOT_OVERLAY")) return;
-    CommonInit(window);
-    if (!ImGui::GetCurrentContext()) return;
-    s_dev = device;
-    s_ctx = ctx;
-    s_vulkan = false;
-    ImGui_ImplDX11_Init(device, ctx);
-    UiImage_SetDevice(device);
-    s_ready = true;
-}
-
 void Overlay_InitVulkan(void* window)
 {
     if (Tas_Active() && !EnvGet("SCR_UI_SHOT_OVERLAY", "BKR_UI_SHOT_OVERLAY")) return;
     CommonInit(window);
     if (!ImGui::GetCurrentContext()) return;
     s_vulkan = true;
-    s_dev = nullptr;
-    s_ctx = nullptr;
     if (!OverlayVk_Init(window))
     {
         LOG_ERROR("overlay: Vulkan ImGui init failed — settings/FPS overlay unavailable");
@@ -217,14 +197,11 @@ void Overlay_InitVulkan(void* window)
 void Overlay_Shutdown()
 {
     if (!s_ready) return;
-    if (s_vulkan) OverlayVk_Shutdown();
-    else ImGui_ImplDX11_Shutdown();
+    OverlayVk_Shutdown();
     UiBackend_Shutdown();
     ImGui::DestroyContext();
     s_ready = false;
     s_vulkan = false;
-    s_dev = nullptr;
-    s_ctx = nullptr;
 }
 
 bool Overlay_Ready() { return s_ready; }
@@ -269,8 +246,7 @@ void Overlay_BuildFrame(float w, float h)
     if (!s_open && toastMsg.empty() && !showFps && !showHints)
     {
         // Still need a NewFrame/Render pair for backends that expect it — skip draw data.
-        if (s_vulkan) ImGui_ImplVulkan_NewFrame();
-        else ImGui_ImplDX11_NewFrame();
+        ImGui_ImplVulkan_NewFrame();
         UiBackend_NewFrame();
         ImGui::GetIO().DisplaySize = ImVec2(w, h);
         ImGui::NewFrame();
@@ -278,8 +254,7 @@ void Overlay_BuildFrame(float w, float h)
         return;
     }
 
-    if (s_vulkan) ImGui_ImplVulkan_NewFrame();
-    else ImGui_ImplDX11_NewFrame();
+    ImGui_ImplVulkan_NewFrame();
     UiBackend_NewFrame();
     // The settings overlay is the only ImGui surface that navigates with a gamepad.
     // The FPS/hints/toast HUD is read-only; feeding SDL pad state every Present would
@@ -672,16 +647,3 @@ void Overlay_BuildFrame(float w, float h)
     ImGui::Render();
 }
 
-void Overlay_Render(float w, float h)
-{
-    if (!s_ready || s_vulkan) return; // Vulkan submits via OverlayVk_Record
-    Overlay_BuildFrame(w, h);
-    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-    if (s_shotPath && s_shotOpenAt && s_dev && s_ctx && Platform_TickMs() >= s_shotOpenAt + s_shotHold)
-    {
-        UI_SaveBoundTarget(s_dev, s_ctx, s_shotPath);
-        LOG_INFO("settings overlay screenshot saved to {}", s_shotPath);
-        s_shotOpenAt = 0;
-        s_open = false;
-    }
-}

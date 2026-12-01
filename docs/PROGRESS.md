@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-01 — A7v: Vulkan-only renderer / D3D11 retirement
+
+**Direct `main`.** Removes D3D11/DXGI/DXVK/vkd3d from the app; `Flush` is Vulkan-only; launcher uses SDL3 Renderer ImGui; A5l–A5p opts default on; `scr_a7v_*` tests. Linux A7a–A7v + Wine A7v PASS; RTX 3080 `--vk-smoke` + ~70s `--skip-launcher` gameplay: device RTX 3080, swapchain 1280×720 mailbox, `unsup=0`, A5l–A5p logged on, overlay=ok — no FPS claim. A5q outdoor visuals still unsigned-off.
+
 ## 2026-12-01 — A7u: separate native Vulkan backend from GX compatibility
 
 **Direct `main`.** Moves Vulkan execution to `runtime/render/vulkan/` (`vulkan_backend.*`, device/SPV). GX staging adapters remain in `runtime/gx/vk/vk_gx_compat.cpp`. EFB copies take `NativeEfbCopyRequest`; `vulkan_backend.h` excludes `gfx_draw` / private GX protocol headers. Ops types in `native_operations.h`. `scr_a7u_vulkan_backend_boundary_test` enforces include/`g_gx` rules. Linux A7a–A7u + Wine A7u/A7t/A7s/A7r PASS; RTX 3080 `--vk-smoke` OK; ~55s gameplay ~3001 XFB `a7tAttPub=2` `a7tAttLook=524364/524364` `a7tAttMiss=0` `a7rFrmFail=0/0` `a7sRtFail=0` `unsup=0` — no FPS claim. A5q outdoor visuals still unsigned-off.

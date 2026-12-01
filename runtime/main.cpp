@@ -164,10 +164,10 @@ static void PrintUsage()
         "  SCR_SHADER_COLLECT_AREA=  Optional area tag (title, menu, tr1, …)\n"
         "\n"
         "Renderer (A6e — Vulkan default):\n"
-        "  --renderer vulkan|d3d11   Host API (default vulkan; d3d11 is explicit opt-in only)\n"
+        "  --renderer vulkan         Host API (A7v: Vulkan only; other values ignored)\n"
         "  --list-vulkan-devices     Enumerate Vulkan GPUs and exit\n"
         "  --vk-smoke [N]            Native Vulkan clear+present smoke (default N=60)\n"
-        "  SCR_RENDERER=             Same as --renderer (overrides config.ini)\n"
+        "  SCR_RENDERER=             Legacy; ignored (Vulkan only)\n"
         "\n"
         "Config and saves live under the user/data directory; F1 opens in-game settings,\n"
         "F11 toggles fullscreen. F12 saves a screenshot. See docs/ for music modding and compatibility notes.\n",

@@ -1,6 +1,5 @@
 // Custom texture packs in Dolphin's format (see hires.h).
 #include "hires.h"
-#include "video.h"
 #include "texture_decode.h"
 #include "../log.h"
 #include "../region.h"
@@ -22,12 +21,6 @@ namespace fs = std::filesystem;
 
 // File-scope so HiRes_TickEvict / HiRes_LoadedCount can manage VRAM across long sessions.
 static std::unordered_map<std::string, fs::path> s_files;   // lowercase name -> file
-struct LoadedTex
-{
-    ID3D11ShaderResourceView* srv = nullptr;   // nullptr = failed load (negative cache)
-    uint32_t lastFrame = 0;
-};
-static std::unordered_map<std::string, LoadedTex> s_loaded;
 static uint32_t s_hiresFrame = 1;
 
 namespace
@@ -91,127 +84,40 @@ void Scan(const fs::path& dir)
     }
 }
 
-ID3D11ShaderResourceView* MakeTexture(uint32_t w, uint32_t h, DXGI_FORMAT fmt, const std::vector<std::vector<uint8_t>>& levels,
-                                      const std::vector<uint32_t>& pitches, bool genMips)
+static void MakeNames(const uint8_t* data, uint32_t dataSize, const uint8_t* tlut, uint32_t tlutSize, uint32_t fmt, uint32_t w, uint32_t h,
+                      bool mipmapped, std::string names[2])
 {
-    D3D11_TEXTURE2D_DESC td{};
-    td.Width = w;
-    td.Height = h;
-    td.MipLevels = genMips ? 0 : (UINT)levels.size();
-    td.ArraySize = 1;
-    td.Format = fmt;
-    td.SampleDesc.Count = 1;
-    td.Usage = D3D11_USAGE_DEFAULT;
-    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | (genMips ? D3D11_BIND_RENDER_TARGET : 0);
-    td.MiscFlags = genMips ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0;
-    ID3D11Texture2D* tex = nullptr;
-    if (genMips)
+    uint32_t palSize = fmt == TF_C4 ? 32 : fmt == TF_C8 ? 512 : fmt == TF_C14X2 ? 32768 : 0;
+    uint64_t tlutHash = 0;
+    if (palSize)
     {
-        if (FAILED(g_device->CreateTexture2D(&td, nullptr, &tex))) return nullptr;
-        g_ctx->UpdateSubresource(tex, 0, nullptr, levels[0].data(), pitches[0], 0);
+        uint32_t mn = 0xFFFF, mx = 0;
+        if (fmt == TF_C4)
+            for (uint32_t i = 0; i < dataSize; i++) { mn = std::min({ mn, data[i] & 15u, (uint32_t)data[i] >> 4 }); mx = std::max({ mx, data[i] & 15u, (uint32_t)data[i] >> 4 }); }
+        else if (fmt == TF_C8)
+            for (uint32_t i = 0; i < dataSize; i++) { mn = std::min(mn, (uint32_t)data[i]); mx = std::max(mx, (uint32_t)data[i]); }
+        else
+            for (uint32_t i = 0; i < dataSize; i += 2) { uint32_t v = _byteswap_ushort(data[i]) & 0x3FFF; mn = std::min(mn, v); mx = std::max(mx, v); }
+        uint32_t used = 2 * (mx + 1 - mn);
+        if (2 * mn + used > tlutSize) return;
+        tlutHash = XXH64(tlut + 2 * mn, used);
+    }
+    std::string base = std::format("tex1_{}x{}{}_{:016x}", w, h, mipmapped ? "_m" : "", XXH64(data, dataSize));
+    if (palSize)
+    {
+        names[0] = std::format("{}_{:016x}_{}", base, tlutHash, fmt);
+        names[1] = std::format("{}_$_{}", base, fmt);
     }
     else
-    {
-        std::vector<D3D11_SUBRESOURCE_DATA> init(levels.size());
-        for (size_t i = 0; i < levels.size(); i++) init[i] = { levels[i].data(), pitches[i], 0 };
-        if (FAILED(g_device->CreateTexture2D(&td, init.data(), &tex))) return nullptr;
-    }
-    ID3D11ShaderResourceView* srv = nullptr;
-    g_device->CreateShaderResourceView(tex, nullptr, &srv);
-    tex->Release();
-    if (genMips && srv) g_ctx->GenerateMips(srv);
-    return srv;
+        names[0] = std::format("{}_{}", base, fmt);
 }
+} // namespace
 
-ID3D11ShaderResourceView* LoadPNG(const fs::path& path, bool mipmapped)
-{
-    uint32_t w = 0, h = 0;
-    std::vector<std::vector<uint8_t>> lv(1);
-    if (!Image_LoadPNG(path, w, h, lv[0])) return nullptr;
-    return MakeTexture(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, lv, { w * 4 }, mipmapped);
-}
+// A7v: D3D11 texture upload removed; pack scan + dump remain.
 
-// Minimal DDS reader: BC1/BC2/BC3/BC7 (FourCC or DX10 header) and RGBA8, with mips.
-ID3D11ShaderResourceView* LoadDDS(const fs::path& path)
-{
-    std::ifstream f(path, std::ios::binary);
-    std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    if (d.size() < 128 || memcmp(d.data(), "DDS ", 4) != 0) return nullptr;
-    auto u32 = [&](size_t o) { return Rd32(d.data() + o); };
-    uint32_t h = u32(12), w = u32(16), mips = std::max(1u, u32(28));
-    uint32_t pfFlags = u32(80), fourcc = u32(84), bpp = u32(88);
-    size_t off = 128;
-    DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
-    if (pfFlags & 4)
-    {
-        if (fourcc == FOURCC('D', 'X', 'T', '1')) fmt = DXGI_FORMAT_BC1_UNORM;
-        else if (fourcc == FOURCC('D', 'X', 'T', '3')) fmt = DXGI_FORMAT_BC2_UNORM;
-        else if (fourcc == FOURCC('D', 'X', 'T', '5')) fmt = DXGI_FORMAT_BC3_UNORM;
-        else if (fourcc == FOURCC('D', 'X', '1', '0') && d.size() >= 148)
-        {
-            fmt = (DXGI_FORMAT)u32(128);
-            off = 148;
-        }
-    }
-    else if ((pfFlags & 0x40) && bpp == 32)
-        fmt = u32(92) == 0xFF ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM;
-    bool bc = false;
-    uint32_t blockBytes = 0;
-    switch (fmt)
-    {
-    case DXGI_FORMAT_BC1_UNORM: case DXGI_FORMAT_BC1_UNORM_SRGB: bc = true; blockBytes = 8; break;
-    case DXGI_FORMAT_BC2_UNORM: case DXGI_FORMAT_BC3_UNORM: case DXGI_FORMAT_BC7_UNORM: case DXGI_FORMAT_BC7_UNORM_SRGB:
-    case DXGI_FORMAT_BC2_UNORM_SRGB: case DXGI_FORMAT_BC3_UNORM_SRGB: bc = true; blockBytes = 16; break;
-    case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_B8G8R8A8_UNORM: case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: break;
-    default: return nullptr;
-    }
-    std::vector<std::vector<uint8_t>> lv;
-    std::vector<uint32_t> pitches;
-    uint32_t lw = w, lh = h;
-    for (uint32_t i = 0; i < mips; i++)
-    {
-        uint32_t pitch = bc ? std::max(1u, (lw + 3) / 4) * blockBytes : lw * 4;
-        uint32_t rows = bc ? std::max(1u, (lh + 3) / 4) : lh;
-        size_t size = (size_t)pitch * rows;
-        if (off + size > d.size()) break;
-        lv.emplace_back(d.begin() + off, d.begin() + off + size);
-        pitches.push_back(pitch);
-        off += size;
-        lw = std::max(1u, lw / 2);
-        lh = std::max(1u, lh / 2);
-    }
-    if (lv.empty()) return nullptr;
-    return MakeTexture(w, h, fmt, lv, pitches, false);
-}
-}   // namespace
+size_t HiRes_LoadedCount() { return 0; }
 
-size_t HiRes_LoadedCount() { return s_loaded.size(); }
-
-void HiRes_TickEvict(uint32_t frame)
-{
-    s_hiresFrame = frame ? frame : 1;
-    if ((frame % 300u) != 0u) return;
-    constexpr uint32_t kAge = 1200;       // unused for ~20s at 60 XFB/s
-    constexpr size_t kHardCap = 512;
-    for (auto it = s_loaded.begin(); it != s_loaded.end();)
-    {
-        if (s_hiresFrame - it->second.lastFrame > kAge)
-        {
-            if (it->second.srv) it->second.srv->Release();
-            it = s_loaded.erase(it);
-        }
-        else
-            ++it;
-    }
-    while (s_loaded.size() > kHardCap)
-    {
-        auto oldest = s_loaded.begin();
-        for (auto it = s_loaded.begin(); it != s_loaded.end(); ++it)
-            if (it->second.lastFrame < oldest->second.lastFrame) oldest = it;
-        if (oldest->second.srv) oldest->second.srv->Release();
-        s_loaded.erase(oldest);
-    }
-}
+void HiRes_TickEvict(uint32_t frame) { s_hiresFrame = frame ? frame : s_hiresFrame; }
 
 void HiRes_Init(const std::string& configuredDir)
 {
@@ -242,66 +148,6 @@ void HiRes_Init(const std::string& configuredDir)
 }
 
 bool HiRes_Enabled() { return !s_files.empty(); }
-
-// Dolphin's texture names for this texture: [0] exact, [1] palette wildcard (CI only).
-static void MakeNames(const uint8_t* data, uint32_t dataSize, const uint8_t* tlut, uint32_t tlutSize, uint32_t fmt, uint32_t w, uint32_t h,
-                      bool mipmapped, std::string names[2])
-{
-    // Palette range actually referenced, exactly as Dolphin computes it (including its
-    // byte-swap quirk for C14X2).
-    uint32_t palSize = fmt == TF_C4 ? 32 : fmt == TF_C8 ? 512 : fmt == TF_C14X2 ? 32768 : 0;
-    uint64_t tlutHash = 0;
-    if (palSize)
-    {
-        uint32_t mn = 0xFFFF, mx = 0;
-        if (fmt == TF_C4)
-            for (uint32_t i = 0; i < dataSize; i++) { mn = std::min({ mn, data[i] & 15u, (uint32_t)data[i] >> 4 }); mx = std::max({ mx, data[i] & 15u, (uint32_t)data[i] >> 4 }); }
-        else if (fmt == TF_C8)
-            for (uint32_t i = 0; i < dataSize; i++) { mn = std::min(mn, (uint32_t)data[i]); mx = std::max(mx, (uint32_t)data[i]); }
-        else
-            for (uint32_t i = 0; i < dataSize; i += 2) { uint32_t v = _byteswap_ushort(data[i]) & 0x3FFF; mn = std::min(mn, v); mx = std::max(mx, v); }
-        uint32_t used = 2 * (mx + 1 - mn);
-        if (2 * mn + used > tlutSize) return;
-        tlutHash = XXH64(tlut + 2 * mn, used);
-    }
-    std::string base = std::format("tex1_{}x{}{}_{:016x}", w, h, mipmapped ? "_m" : "", XXH64(data, dataSize));
-    if (palSize)
-    {
-        names[0] = std::format("{}_{:016x}_{}", base, tlutHash, fmt);
-        names[1] = std::format("{}_$_{}", base, fmt);
-    }
-    else
-        names[0] = std::format("{}_{}", base, fmt);
-}
-
-ID3D11ShaderResourceView* HiRes_Find(const uint8_t* data, uint32_t dataSize, const uint8_t* tlut, uint32_t tlutSize,
-                                     uint32_t fmt, uint32_t w, uint32_t h, bool mipmapped)
-{
-    std::string names[2];
-    MakeNames(data, dataSize, tlut, tlutSize, fmt, w, h, mipmapped, names);
-    for (auto& n : names)
-    {
-        if (n.empty()) continue;
-        auto f = s_files.find(n);
-        if (f == s_files.end()) continue;
-        auto l = s_loaded.find(n);
-        ID3D11ShaderResourceView* srv;
-        if (l != s_loaded.end())
-            srv = l->second.srv;
-        else
-        {
-            bool dds = Lower(f->second.extension().string()) == ".dds";
-            srv = dds ? LoadDDS(f->second) : LoadPNG(f->second, mipmapped);
-            if (!srv) LOG_WARN("texture pack: failed to load {}", f->second.string());
-            l = s_loaded.emplace(n, LoadedTex{ srv, s_hiresFrame }).first;
-        }
-        l->second.lastFrame = s_hiresFrame;
-        if (srv) srv->AddRef();
-        return srv;
-    }
-    return nullptr;
-}
-
 bool g_dumpTextures = false;
 
 void HiRes_Dump(const uint8_t* data, uint32_t dataSize, const uint8_t* tlut, uint32_t tlutSize, uint32_t fmt, uint32_t w, uint32_t h,

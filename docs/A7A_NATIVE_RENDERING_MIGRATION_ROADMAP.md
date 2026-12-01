@@ -55,3 +55,7 @@ IR-keyed module cache / D3D HLSL migration; deeper host present — after A5q ou
 ## Performance note
 
 A7a adds one `memcpy` of up to `0x680` floats (~6.5 KiB) per sealed draw when XF is dirty. Measure against the pre-seal Vulkan path on the same TR1 workload; do not invent speedups. Dedup (`xfAlreadySealed`) avoids repeat copies when the snapshot is already bound and clean.
+
+## A7v
+
+Vulkan is the sole host GPU backend; D3D11 paths are retired. See `docs/A7V_VULKAN_ONLY_RENDERER.md`.

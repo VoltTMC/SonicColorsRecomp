@@ -694,7 +694,7 @@ static bool DrawOptEnabled()
     if (s_drawOpt < 0)
     {
         const char* e = std::getenv("SCR_A5L_VULKAN_DRAW_OPT");
-        s_drawOpt = (e && e[0] == '1') ? 1 : 0;
+        s_drawOpt = (e && e[0] == '0') ? 0 : 1;
         if (s_drawOpt)
             LOG_INFO("A5l: VULKAN_DRAW_OPT=1 — sticky in-CB desc reuse + bind skip");
     }
@@ -706,7 +706,7 @@ static bool GeomStreamOptEnabled()
     if (s_geomStreamOpt < 0)
     {
         const char* e = std::getenv("SCR_A5M_VULKAN_GEOMETRY_STREAM_OPT");
-        s_geomStreamOpt = (e && e[0] == '1') ? 1 : 0;
+        s_geomStreamOpt = (e && e[0] == '0') ? 0 : 1;
         if (s_geomStreamOpt)
             LOG_INFO("A5m: GEOMETRY_STREAM_OPT=1 — geom-only mid-frame reclaim + {} MiB rings",
                      (unsigned)(kArenaBytesA5m / (1024u * 1024u)));
@@ -719,7 +719,7 @@ static bool XfUploadOptEnabled()
     if (s_xfUploadOpt < 0)
     {
         const char* e = std::getenv("SCR_A5N_VULKAN_XF_UPLOAD_OPT");
-        s_xfUploadOpt = (e && e[0] == '1') ? 1 : 0;
+        s_xfUploadOpt = (e && e[0] == '0') ? 0 : 1;
         if (s_xfUploadOpt)
             LOG_INFO("A5n: XF_UPLOAD_OPT=1 — dirty-range fast-reject + full exact memcmp; no hot-path hash");
     }
@@ -731,7 +731,7 @@ static bool ShaderPipeOptEnabled()
     if (s_shaderPipeOpt < 0)
     {
         const char* e = std::getenv("SCR_A5O_VULKAN_SHADER_PIPE_OPT");
-        s_shaderPipeOpt = (e && e[0] == '1') ? 1 : 0;
+        s_shaderPipeOpt = (e && e[0] == '0') ? 0 : 1;
         if (s_shaderPipeOpt)
             LOG_INFO("A5o: SHADER_PIPE_OPT=1 — single key-hash + sticky in-CB module/pipeline reuse");
     }
@@ -743,7 +743,7 @@ static bool GeomCopyOptEnabled()
     if (s_geomCopyOpt < 0)
     {
         const char* e = std::getenv("SCR_A5O_VULKAN_GEOMETRY_COPY_OPT");
-        s_geomCopyOpt = (e && e[0] == '1') ? 1 : 0;
+        s_geomCopyOpt = (e && e[0] == '0') ? 0 : 1;
         if (s_geomCopyOpt)
             LOG_INFO("A5o: GEOMETRY_COPY_OPT=1 — word-oriented VB/IB ring copies for large payloads");
     }
@@ -755,7 +755,7 @@ static bool ShaderLookupOptEnabled()
     if (s_shaderLookupOpt < 0)
     {
         const char* e = std::getenv("SCR_A5P_VULKAN_SHADER_LOOKUP_OPT");
-        s_shaderLookupOpt = (e && e[0] == '1') ? 1 : 0;
+        s_shaderLookupOpt = (e && e[0] == '0') ? 0 : 1;
         if (s_shaderLookupOpt)
             LOG_INFO("A5p: SHADER_LOOKUP_OPT=1 — last-key memcmp (skip hash) + 4-slot last-hash fast path");
     }
@@ -767,7 +767,7 @@ static bool PipelineCacheOptEnabled()
     if (s_pipelineCacheOpt < 0)
     {
         const char* e = std::getenv("SCR_A5P_VULKAN_PIPELINE_CACHE_OPT");
-        s_pipelineCacheOpt = (e && e[0] == '1') ? 1 : 0;
+        s_pipelineCacheOpt = (e && e[0] == '0') ? 0 : 1;
         if (s_pipelineCacheOpt)
             LOG_INFO("A5p: PIPELINE_CACHE_OPT=1 — persistent VkPipelineCache (device UUID validated)");
     }

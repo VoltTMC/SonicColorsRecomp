@@ -116,3 +116,7 @@ A7a does **not** claim a speedup vs pre-seal Vulkan. Seal cost is one XF snapsho
 ## A7u
 
 Native Vulkan backend lives under `runtime/render/vulkan/`. GX compatibility translates into sealed native requests; see `A7U_NATIVE_VULKAN_BACKEND.md`.
+
+## A7v
+
+Vulkan is the sole host GPU backend; D3D11 paths are retired. See `docs/A7V_VULKAN_ONLY_RENDERER.md`.

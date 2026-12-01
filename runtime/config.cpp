@@ -65,10 +65,10 @@ std::string Config_Text(const Config& c)
     s += std::format("anisotropy = {}\n", c.anisotropy);
     s += "; process graphics on a second CPU core (like Dolphin's dual core)\n";
     s += std::format("gpu_thread = {}\n", Bool(c.gpuThread));
-    s += "; host GPU API: vulkan (default) or d3d11 (diagnostic / explicit opt-in only)\n";
+    s += "; host GPU API (A7v: vulkan only; legacy d3d11 values migrate to vulkan)\n";
     s += std::format("renderer = {}\n", c.renderer.empty() ? "vulkan" : c.renderer);
-    s += "; D3D11 adapter LUID (luid:HIGH:LOW) when renderer=d3d11. Empty = automatic / OS default.\n";
-    s += "; For Vulkan prefer SCR_VK_DEVICE= (substring of device name) instead.\n";
+    s += "; optional Vulkan device-name substring (or use SCR_VK_DEVICE=). Empty = automatic.\n";
+    s += "; Legacy DXGI LUID values (luid:...) are ignored and cleared on load.\n";
     s += std::format("gpu_adapter = {}\n", c.gpuAdapter);
     s += "; compile new shaders in the background: no hitches, objects may appear a frame late\n";
     s += std::format("async_shaders = {}\n", Bool(c.asyncShaders));
@@ -550,11 +550,15 @@ bool Config_ApplyVideoProfileText(const std::string& text, Config& c)
         else if (key == "gpu_thread") c.gpuThread = ParseBool(val);
         else if (key == "renderer")
         {
-            // Canonicalise; unknown → vulkan (A6e).
-            const char* n = Gfx_BackendName(Gfx_ParseBackend(val.c_str()));
-            c.renderer = n;
+            // A7v: always vulkan (legacy d3d11 migrates).
+            c.renderer = "vulkan";
         }
-        else if (key == "gpu_adapter") c.gpuAdapter = val;
+        else if (key == "gpu_adapter")
+        {
+            // Drop legacy DXGI LUID selections; keep free-text Vulkan name hints.
+            if (val.rfind("luid:", 0) == 0) c.gpuAdapter.clear();
+            else c.gpuAdapter = val;
+        }
         else if (key == "async_shaders") c.asyncShaders = ParseBool(val);
         else if (key == "texture_pack") c.texturePack = ParseBool(val);
     }
@@ -708,8 +712,12 @@ void Config_Load(const std::string& path)
             else if (key == "texture_pack") c.texturePack = ParseBool(val);
             else if (key == "gpu_thread") c.gpuThread = ParseBool(val);
             else if (key == "renderer")
-                c.renderer = Gfx_BackendName(Gfx_ParseBackend(val.c_str()));
-            else if (key == "gpu_adapter") c.gpuAdapter = val;
+                c.renderer = "vulkan";
+            else if (key == "gpu_adapter")
+            {
+                if (val.rfind("luid:", 0) == 0) c.gpuAdapter.clear();
+                else c.gpuAdapter = val;
+            }
             else if (key == "async_shaders") c.asyncShaders = ParseBool(val);
             else if (key == "anisotropy") c.anisotropy = std::clamp(atoi(val.c_str()), 1, 16);
             else if (key == "texture_pack_dir") c.texturePackDir = val;

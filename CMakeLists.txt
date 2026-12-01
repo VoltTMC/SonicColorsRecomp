@@ -7,12 +7,12 @@ endif()
 # Build with the presets in CMakePresets.json: clang-cl + Ninja on Windows (MSVC also
 # works), clang + Ninja on Linux, MinGW-w64 cross from Linux (windows-mingw). The runtime
 # keeps its platform code in runtime/platform: Win32, Direct3D 11, XInput and XAudio2 on
-# Windows; SDL3, dxvk-native (Direct3D 11 on Vulkan) and vkd3d-shader on Linux
+# Windows/Linux; SDL3 + Vulkan (A7v: no DXVK/D3D11/vkd3d-shader app deps)
 # (docs/linux.md, docs/windows-cross.md).
 project(SonicColorsRecomp LANGUAGES CXX)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(LINUX ON)
-    enable_language(C)   # the libraries built from source (SDL3, vkd3d, libarchive, ...)
+    enable_language(C)   # the libraries built from source (SDL3, libarchive, ...)
 elseif(MINGW)
     enable_language(C)   # ExternalProject zlib/xz/libarchive for the MinGW target
 endif()
@@ -980,6 +980,37 @@ if(WIN32 OR LINUX)
                                                                          RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
                                                                          RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
 
+    # A7v: Vulkan-only renderer / D3D11 retirement (no GPU).
+    foreach(a7v_t scr_a7v_vulkan_only_renderer_test scr_a7v_renderer_configuration_migration_test
+                  scr_a7v_launcher_vulkan_settings_test scr_a7v_no_legacy_backend_test)
+        if(a7v_t STREQUAL "scr_a7v_vulkan_only_renderer_test")
+            set(a7v_src tools/a7v_vulkan_only_renderer_test/main.cpp runtime/gx/gfx_backend.cpp)
+        elseif(a7v_t STREQUAL "scr_a7v_renderer_configuration_migration_test")
+            set(a7v_src tools/a7v_renderer_configuration_migration_test/main.cpp runtime/gx/gfx_backend.cpp)
+        elseif(a7v_t STREQUAL "scr_a7v_launcher_vulkan_settings_test")
+            set(a7v_src tools/a7v_launcher_vulkan_settings_test/main.cpp)
+        else()
+            set(a7v_src tools/a7v_no_legacy_backend_test/main.cpp)
+        endif()
+        add_executable(${a7v_t} EXCLUDE_FROM_ALL ${a7v_src})
+        target_include_directories(${a7v_t} PRIVATE runtime)
+        target_compile_definitions(${a7v_t} PRIVATE SCR_REPO_ROOT=\"${CMAKE_SOURCE_DIR}\")
+        if(LINUX)
+            target_compile_options(${a7v_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a7v_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_compile_options(${a7v_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a7v_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MSVC_FRONTEND)
+            target_compile_options(${a7v_t} PRIVATE /EHsc /utf-8)
+        endif()
+        set_target_properties(${a7v_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A7u: native Vulkan backend boundary (include rules + sealed contracts; no GPU).
     add_executable(scr_a7u_vulkan_backend_boundary_test EXCLUDE_FROM_ALL
                    tools/a7u_vulkan_backend_boundary_test/main.cpp
@@ -1460,7 +1491,7 @@ endif()
 # next to the executable (out/ / out-windows/) and into the AppImage (tools/package_linux.sh).
 #   SDL3 (https://libsdl.org, zlib): Linux window/input/audio; Windows/Wine gamepads (HIDAPI
 #     DualShock/DualSense + XInput Xbox). Win32 windowing stays native.
-#   dxvk-native / vkd3d-shader: Linux only.
+#   A7v: DXVK / vkd3d-shader removed from the app.
 # A4b: Vulkan headers on Linux + Windows (loader comes from the GPU driver / SDL).
 if(LINUX OR WIN32)
     FetchContent_Declare(vulkan_headers
@@ -1505,41 +1536,7 @@ if(LINUX OR WIN32)
 endif()
 
 if(LINUX)
-    FetchContent_Declare(dxvk_native
-        URL https://github.com/doitsujin/dxvk/releases/download/v3.1.1/dxvk-native-3.1.1-steamrt-sniper.tar.gz
-        URL_HASH SHA256=506fa1ea5bb6ce9a89e11436f7ab5191bc0196e8a577e0cf0b16a45bbc9991b7
-        DOWNLOAD_EXTRACT_TIMESTAMP FALSE)
-    FetchContent_MakeAvailable(dxvk_native)   # the archive's usr/ becomes the source dir
-    set(DXVK_LIBS ${dxvk_native_SOURCE_DIR}/lib/libdxvk_d3d11.so.0 ${dxvk_native_SOURCE_DIR}/lib/libdxvk_dxgi.so.0)
-    add_library(dxvk INTERFACE)
-    target_include_directories(dxvk SYSTEM INTERFACE ${dxvk_native_SOURCE_DIR}/include/dxvk)
-    target_link_libraries(dxvk INTERFACE ${DXVK_LIBS})
 
-    # SPIR-V headers for vkd3d-shader (Khronos, Apache-2.0/MIT, headers only).
-    FetchContent_Declare(spirv_headers
-        URL https://github.com/KhronosGroup/SPIRV-Headers/archive/refs/tags/vulkan-sdk-1.4.341.0.tar.gz
-        URL_HASH SHA256=cab0a654c4917e16367483296b44cdb1d614e3120c721beafcd37e3a8580486c
-        DOWNLOAD_EXTRACT_TIMESTAMP FALSE
-        SOURCE_SUBDIR none)
-    FetchContent_MakeAvailable(spirv_headers)
-    include(ExternalProject)
-    ExternalProject_Add(vkd3d_build
-        URL https://dl.winehq.org/vkd3d/source/vkd3d-1.19.tar.xz
-        URL_HASH SHA256=034613605baab8ba84674f8d272cf22b5e86bc6bc03fc5728ef9bce07308baa6
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE   # the archive's times: else make reruns autotools
-        CONFIGURE_COMMAND <SOURCE_DIR>/configure --disable-tests --disable-demos --disable-doxygen-doc --enable-static
-                          --without-ncurses --without-opengl --without-xcb --with-spirv-tools=no
-                          CC=${CMAKE_C_COMPILER} "CFLAGS=-O2 -fPIC -fno-lto"
-                          "CPPFLAGS=-I${vulkan_headers_SOURCE_DIR}/include -I${spirv_headers_SOURCE_DIR}/include"
-        BUILD_COMMAND make -j8
-        INSTALL_COMMAND ""
-        BUILD_BYPRODUCTS <BINARY_DIR>/.libs/libvkd3d-shader.a)
-    ExternalProject_Get_Property(vkd3d_build SOURCE_DIR BINARY_DIR)
-    file(MAKE_DIRECTORY ${SOURCE_DIR}/include)
-    add_library(vkd3d_shader INTERFACE)
-    add_dependencies(vkd3d_shader vkd3d_build)
-    target_include_directories(vkd3d_shader SYSTEM INTERFACE ${SOURCE_DIR}/include)
-    target_link_libraries(vkd3d_shader INTERFACE ${BINARY_DIR}/.libs/libvkd3d-shader.a m pthread)
 endif()
 
 # ---------------------------------------------------------------- Dear ImGui (launcher, settings overlay)
@@ -1552,7 +1549,7 @@ if(WIN32 OR LINUX)
     FetchContent_MakeAvailable(imgui)
     add_library(imgui STATIC ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp
                              ${imgui_SOURCE_DIR}/imgui_tables.cpp ${imgui_SOURCE_DIR}/imgui_widgets.cpp
-                             ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp
+                             ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp
                              ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp)
     target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
     target_compile_definitions(imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS
@@ -1561,14 +1558,16 @@ if(WIN32 OR LINUX)
         target_include_directories(imgui PRIVATE ${vulkan_headers_SOURCE_DIR}/include)
     endif()
     if(WIN32)
-        target_sources(imgui PRIVATE ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp)
+        target_sources(imgui PRIVATE ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp
+                                     ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp)
         # Gamepad nav comes from Ui_FeedGamepadFromPads() (packed XInput slots). Disable
         # ImGui's built-in user-0-only XInput poll to avoid duplicate button events.
         target_compile_definitions(imgui PRIVATE IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
     else()
         target_sources(imgui PRIVATE ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp)
-        target_link_libraries(imgui PUBLIC SDL3::SDL3 dxvk)
     endif()
+    # A7v: SDL3 platform + SDL_Renderer backends on both hosts.
+    target_link_libraries(imgui PUBLIC SDL3::SDL3)
 endif()
 
 if(NOT EXISTS ${CMAKE_SOURCE_DIR}/generated/sources.cmake)
@@ -1619,6 +1618,8 @@ else()
     file(GLOB PLATFORM_SOURCES CONFIGURE_DEPENDS runtime/platform/linux/*.cpp)
 endif()
 list(FILTER PLATFORM_SOURCES EXCLUDE REGEX "/sha1[.]cpp$")   # in scr_installer
+list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/dxbc_fixup[.]cpp$")  # A7v: HLSL/DXBC retired
+list(FILTER PLATFORM_SOURCES EXCLUDE REGEX "/d3dcompiler[.]cpp$")  # A7v
 list(APPEND RUNTIME_SOURCES ${PLATFORM_SOURCES})
 list(APPEND RUNTIME_SOURCES runtime/platform/run_process.cpp)
 list(APPEND RUNTIME_SOURCES runtime/platform/sdl_gamepad.cpp)
@@ -1646,10 +1647,10 @@ if(WIN32)
     # SDL3 provides gamepads (HIDAPI DualShock/DualSense + XInput Xbox). No hard XInput link.
     # zlib via scr_archive (SCR_ZLIB_LIB); host_inflate uses the same headers/libs.
     target_link_libraries(SonicColorsRecomp PRIVATE scr_installer imgui scr_archive scr_json SDL3::SDL3
-                          winhttp windowscodecs bcrypt d3d11 dxgi d3dcompiler winmm ole32 uuid shell32
+                          winhttp windowscodecs bcrypt winmm ole32 uuid shell32
                           psapi ${SCR_XAUDIO_LIB} dbghelp dwmapi)
 else()
-    target_link_libraries(SonicColorsRecomp PRIVATE scr_installer imgui scr_archive scr_json SDL3::SDL3 dxvk vkd3d_shader pthread dl)
+    target_link_libraries(SonicColorsRecomp PRIVATE scr_installer imgui scr_archive scr_json SDL3::SDL3 pthread dl)
 endif()
 # Linux/native Windows: out/. Cross MinGW: out-windows/ (SCR_OUT_DIR).
 set_target_properties(SonicColorsRecomp PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
@@ -1732,7 +1733,7 @@ if(LINUX)
                            -fno-strict-aliasing -Wno-unused-function -Wno-unused-variable)
     # the C++ runtime inside the exe: it runs on distributions with an older libstdc++
     target_link_options(SonicColorsRecomp PRIVATE -static-libstdc++ -static-libgcc)
-    # finds libSDL3 and dxvk next to itself (out/ and the AppImage)
+    # finds libSDL3 next to itself (out/ and the AppImage)
     set_target_properties(SonicColorsRecomp PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
     add_custom_command(TARGET SonicColorsRecomp POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_SONAME_FILE:SDL3-shared> ${DXVK_LIBS} $<TARGET_FILE_DIR:SonicColorsRecomp>

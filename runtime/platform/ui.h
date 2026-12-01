@@ -1,6 +1,6 @@
 #pragma once
 // What the launcher, the settings overlay and the installer need from the platform: the
-// ImGui platform backend (Win32 or SDL3; rendering is ImGui's D3D11 backend everywhere),
+// ImGui platform backend (Win32 for in-game overlay on Windows; SDL3 elsewhere),
 // the launcher's window, and the installer's file and progress dialogs.
 #include <cstdint>
 #include <filesystem>

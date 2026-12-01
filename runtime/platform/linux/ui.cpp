@@ -24,7 +24,11 @@
 // ---------------------------------------------------------------- ImGui platform backend
 void UiBackend_Init(void* window)
 {
-    ImGui_ImplSDL3_InitForD3D((SDL_Window*)window);
+    // Game overlay → Vulkan; launcher initialises ImGui_ImplSDL3 itself for SDL_Renderer.
+    if (window == Window_Handle())
+        ImGui_ImplSDL3_InitForVulkan((SDL_Window*)window);
+    else
+        ImGui_ImplSDL3_InitForOther((SDL_Window*)window);
     // in game the event loop shows and hides the cursor (platform/linux/window.cpp)
     if (window == Window_Handle()) ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
 }
@@ -128,7 +132,8 @@ void* UiWindow_Create(const char* title, int w, int h)
         w = std::min(w, usable.w * 9 / 10);
         h = std::min(h, usable.h * 9 / 10);
     }
-    s_launcher = SDL_CreateWindow(title, w, h, SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    // A7v: launcher uses SDL_Renderer (no Vulkan surface on this window).
+    s_launcher = SDL_CreateWindow(title, w, h, SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if (!s_launcher) LOG_WARN("launcher: SDL_CreateWindow failed ({})", SDL_GetError());
     else
     {
