@@ -7,6 +7,8 @@
 #include "../audio/audio_out.h"
 #include "../env.h"
 #include "../gx/video.h"
+#include "../gx/vk/vk_device.h"
+#include "../gx/vk/vk_gx.h"
 #include "../perf.h"
 #include "../input/gamepad.h"
 #include "../ios/nand_paths.h"
@@ -56,7 +58,13 @@ void ApplyLive()
     // Re-apply fullscreen so exclusive↔borderless mode changes take effect live.
     Video_SetFullscreen(g_config.fullscreen);
     Video_SetWindowSize(g_config.windowWidth, g_config.windowHeight);
-    Renderer_ResetSamplers();      // anisotropy
+    Renderer_ResetSamplers();      // anisotropy (D3D11 + Vulkan)
+    if (VkGx_IsActive())
+    {
+        std::string err;
+        if (!Vk_SetPresentVsync(g_config.vsync, err))
+            LOG_WARN("vulkan: live vsync apply failed: {}", err);
+    }
     Gamepad_ReloadBindings();
     AudioOut_ApplyVolumes(g_config.masterVolume, g_config.speakerVolume);
     AudioOut_SetDevice(g_config.audioDevice);

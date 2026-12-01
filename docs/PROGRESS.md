@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-01 — A6f: Vulkan launcher settings
+
+**Direct `main`.** Root cause: Vulkan `Renderer_Init` skipped `Video_Init`/`Overlay_Init` and present/samplers ignored `g_config`. Shared `Present_ComputeLetterbox`; AF via `samplerAnisotropy` + `VkGx_ResetSamplers`; ImGui `overlay_vk` on present CB; live vsync recreate; `scr_a6f_launcher_settings_test`. HD texture packs remain D3D11-only. Docs `A6F_*`. A5q outdoor visuals still unsigned-off.
+
 ## 2026-12-01 — A6e: Vulkan as default renderer
 
 **Direct `main`.** `Gfx_DefaultBackend` / fresh `config.ini` / missing `renderer=` → **vulkan**; explicit `d3d11` preserved; invalid → vulkan. Precedence CLI > `SCR_RENDERER` > config > default. Settings Renderer combo; FATAL Vulkan init with no silent D3D11 fallback. `scr_a6e_renderer_default_test`; docs `A6E_*`. A5q TR1 outdoor character/HUD **still not visually signed off**. No GX rewrite / no new opt-in for the default.

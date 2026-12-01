@@ -61,6 +61,12 @@ uint64_t Vk_PresentSerial();
 
 // Recreate swapchain after resize (or out-of-date). Safe no-op if not ready.
 bool Vk_RecreateSwapchain(std::string& error);
+// Called after a successful swapchain recreate (overlay framebuffers, etc.).
+void Vk_SetSwapchainRecreateHook(void (*fn)());
+// Live vsync/present-mode change (recreates swapchain). A6f launcher ApplyLive.
+bool Vk_SetPresentVsync(bool vsync, std::string& error);
+bool Vk_SamplerAnisotropyEnabled();
+float Vk_MaxSamplerAnisotropy();
 
 // Clear to rgba and present one frame. Handles acquire / submit / present.
 // Returns false on fatal error; out-of-date triggers recreate + retry once.

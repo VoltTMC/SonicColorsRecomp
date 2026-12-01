@@ -15,6 +15,8 @@ struct VkGxInitOptions
 bool VkGx_Init(const VkGxInitOptions& opt, std::string& error);
 void VkGx_Shutdown();
 bool VkGx_IsActive();
+// A6f: drop sampler cache so launcher anisotropy changes apply on next bind.
+void VkGx_ResetSamplers();
 
 // Record one GX Flush batch into the current EFB command buffer (no per-draw submit).
 bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error);

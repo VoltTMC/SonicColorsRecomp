@@ -4,10 +4,16 @@
 #include "vk_spv_embed.h"
 #include "vk_spv_compile.h"
 
+#include "../../config.h"
 #include "../../log.h"
 #include "../../kernel/memory.h"
 #include "../../platform/platform.h"
+#include "../../ios/nand_autosave.h"
+#include "../../ui/overlay.h"
+#include "../../ui/overlay_vk.h"
 #include "../gfx_native.h"
+#include "../present_layout.h"
+#include "../video.h"
 #include "../shadergen.h"
 #include "../shadergen_glsl.h"
 #include "../vertex_loader.h"
@@ -56,7 +62,7 @@ L(vkAllocateCommandBuffers); L(vkBeginCommandBuffer); L(vkEndCommandBuffer); L(v
 L(vkCmdBeginRenderPass); L(vkCmdEndRenderPass);
 L(vkCmdBindPipeline); L(vkCmdBindVertexBuffers); L(vkCmdBindIndexBuffer);
 L(vkCmdBindDescriptorSets); L(vkCmdSetViewport); L(vkCmdSetScissor);
-L(vkCmdDrawIndexed); L(vkCmdClearAttachments);
+L(vkCmdDrawIndexed); L(vkCmdClearAttachments); L(vkCmdClearColorImage);
 L(vkCmdPipelineBarrier); L(vkCmdCopyBuffer); L(vkCmdCopyBufferToImage); L(vkCmdCopyImageToBuffer);
 L(vkCmdCopyImage); L(vkCmdBlitImage); L(vkCmdDraw); L(vkCmdPushConstants);
 L(vkCreateFence); L(vkDestroyFence); L(vkWaitForFences); L(vkResetFences);
@@ -99,7 +105,7 @@ static bool LoadFns()
     LD(vkCmdBeginRenderPass); LD(vkCmdEndRenderPass);
     LD(vkCmdBindPipeline); LD(vkCmdBindVertexBuffers); LD(vkCmdBindIndexBuffer);
     LD(vkCmdBindDescriptorSets); LD(vkCmdSetViewport); LD(vkCmdSetScissor);
-    LD(vkCmdDrawIndexed); LD(vkCmdClearAttachments);
+    LD(vkCmdDrawIndexed); LD(vkCmdClearAttachments); LD(vkCmdClearColorImage);
     LD(vkCmdPipelineBarrier); LD(vkCmdCopyBuffer); LD(vkCmdCopyBufferToImage); LD(vkCmdCopyImageToBuffer);
     LD(vkCmdCopyImage); LD(vkCmdBlitImage); LD(vkCmdDraw); LD(vkCmdPushConstants);
     LD(vkCreateFence); LD(vkDestroyFence); LD(vkWaitForFences); LD(vkResetFences);
@@ -1290,11 +1296,24 @@ static VkSamplerAddressMode WrapToVk(uint8_t wrap)
     }
 }
 
+static uint32_t UserAnisotropyLevel()
+{
+    // Mirror D3D11 GetSampler: launcher override, only meaningful with mips + linear filters.
+    int a = ::g_config.anisotropy;
+    if (a < 1) a = 1;
+    if (a > 16) a = 16;
+    return (uint32_t)a;
+}
+
 static VkSampler GetOrCreateSampler(const GfxTexBind& t)
 {
+    const uint32_t userAniso = UserAnisotropyLevel();
+    const bool wantAniso = userAniso > 1 && t.levels > 1 && t.minLinear && t.magLinear &&
+                           Vk_SamplerAnisotropyEnabled();
+    const uint32_t anisoKey = wantAniso ? userAniso : 1u;
     const uint32_t key = (uint32_t)t.wrapU | ((uint32_t)t.wrapV << 2) | ((uint32_t)t.magLinear << 4) |
                          ((uint32_t)t.minLinear << 5) | ((uint32_t)t.mipFilter << 6) |
-                         ((uint32_t)(t.levels > 1 ? 1 : 0) << 7);
+                         ((uint32_t)(t.levels > 1 ? 1 : 0) << 7) | (anisoKey << 8);
     auto it = s_samplerCache.find(key);
     if (it != s_samplerCache.end()) return it->second;
     VkSamplerCreateInfo si{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
@@ -1314,6 +1333,11 @@ static VkSampler GetOrCreateSampler(const GfxTexBind& t)
     {
         si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
         si.maxLod = 0.0f;
+    }
+    if (wantAniso)
+    {
+        si.anisotropyEnable = VK_TRUE;
+        si.maxAnisotropy = std::min((float)userAniso, Vk_MaxSamplerAnisotropy());
     }
     VkSampler samp = VK_NULL_HANDLE;
     if (pfn_vkCreateSampler(Vk_GetDevice(), &si, nullptr, &samp) != VK_SUCCESS)
@@ -2303,6 +2327,14 @@ static bool EnsureEfbCopyDest(EfbCopyCacheEntry& e, uint32_t rw, uint32_t rh, ui
 }
 
 } // namespace
+
+void VkGx_ResetSamplers()
+{
+    std::lock_guard lk(s_mu);
+    for (auto& kv : s_samplerCache)
+        if (kv.second) pfn_vkDestroySampler(Vk_GetDevice(), kv.second, nullptr);
+    s_samplerCache.clear();
+}
 
 bool VkGx_Init(const VkGxInitOptions& opt, std::string& error)
 {
@@ -3565,23 +3597,25 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
     blit.srcOffsets[1] = { (sx + sw) * s_scale, (sy + sh) * s_scale, 1 };
     blit.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     blit.dstSubresource.layerCount = 1;
-    const float srcAspect = (float)sw / (float)std::max(1, sh);
-    const float dstAspect = (float)ext.width / (float)std::max(1u, ext.height);
-    int32_t dx0 = 0, dy0 = 0, dx1 = (int32_t)ext.width, dy1 = (int32_t)ext.height;
-    if (srcAspect > dstAspect)
-    {
-        int32_t h = (int32_t)((float)ext.width / srcAspect);
-        dy0 = ((int32_t)ext.height - h) / 2;
-        dy1 = dy0 + h;
-    }
-    else
-    {
-        int32_t w = (int32_t)((float)ext.height * srcAspect);
-        dx0 = ((int32_t)ext.width - w) / 2;
-        dx1 = dx0 + w;
-    }
+    // A6f: launcher widescreen + integer_scale (same math as D3D11 Video_Present).
+    extern VideoConfig g_videoConfig;
+    const PresentLetterbox lb = Present_ComputeLetterbox((float)ext.width, (float)ext.height,
+                                                         g_videoConfig.widescreen, g_videoConfig.integerScale);
+    int32_t dx0 = (int32_t)lb.x, dy0 = (int32_t)lb.y;
+    int32_t dx1 = (int32_t)(lb.x + lb.w), dy1 = (int32_t)(lb.y + lb.h);
+    if (dx1 <= dx0) dx1 = dx0 + 1;
+    if (dy1 <= dy0) dy1 = dy0 + 1;
     blit.dstOffsets[0] = { dx0, dy0, 0 };
     blit.dstOffsets[1] = { dx1, dy1, 1 };
+    // Clear letterbox bars (blit alone leaves stale edge pixels).
+    {
+        VkClearColorValue black{};
+        VkImageSubresourceRange rng{};
+        rng.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        rng.levelCount = 1;
+        rng.layerCount = 1;
+        pfn_vkCmdClearColorImage(s_presentCmd, swapImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &rng);
+    }
     auto clampi = [](int v, int lo, int hi) { return std::max(lo, std::min(v, hi)); };
     blit.srcOffsets[0].x = clampi(blit.srcOffsets[0].x, 0, (int)s_efbW);
     blit.srcOffsets[0].y = clampi(blit.srcOffsets[0].y, 0, (int)s_efbH);
@@ -3595,20 +3629,31 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
     TsEnd(s_presentCmd, presentTs);
 
-    Barrier(s_presentCmd, swapImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-            VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-            VK_ACCESS_TRANSFER_WRITE_BIT, 0);
     Barrier(s_presentCmd, s_efbColor.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
             VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+
+    // A6f: settings / FPS / toast overlay (ImGui → Vulkan). Leaves swapchain in PRESENT_SRC.
+    bool overlayDrawn = false;
+    if (Overlay_Ready())
+        overlayDrawn = OverlayVk_Record(s_presentCmd, imageIndex, (float)ext.width, (float)ext.height);
+    if (!overlayDrawn)
+    {
+        Barrier(s_presentCmd, swapImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                VK_ACCESS_TRANSFER_WRITE_BIT, 0);
+    }
+
+    // Overlay render pass ends in PRESENT; present wait stage must allow color attachment.
+    const VkPipelineStageFlags presentWait =
+        overlayDrawn ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT : VK_PIPELINE_STAGE_TRANSFER_BIT;
 
     pfn_vkEndCommandBuffer(s_presentCmd);
 
     std::string subErr;
     VkSemaphore extraWait = (drawSignaledSem && s_efbReadySemPending) ? s_efbReadySem : VK_NULL_HANDLE;
     setStage("submit_present");
-    const bool presentOk =
-        Vk_SubmitPresent(s_presentCmd, imageIndex, subErr, VK_PIPELINE_STAGE_TRANSFER_BIT, extraWait);
+    const bool presentOk = Vk_SubmitPresent(s_presentCmd, imageIndex, subErr, presentWait, extraWait);
     if (extraWait != VK_NULL_HANDLE)
     {
         if (Vk_LastSubmitWaitedExtraSem())
@@ -3628,6 +3673,7 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
     ResolveGpuTimestamps();
     s_stats.presentWaitNs += Vk_LastPresentWaitNs();
     s_stats.presentCount++;
+    NandAutosave_Tick();
     setStage("retire");
     if (s_a4mProf && (s_stats.presentCount % 64ull) == 1ull)
     {

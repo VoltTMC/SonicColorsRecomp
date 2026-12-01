@@ -362,6 +362,25 @@ if(WIN32 OR LINUX)
                                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
                                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
 
+    # A6f: launcher settings → Vulkan present/aniso plumbing (no GPU).
+    add_executable(scr_a6f_launcher_settings_test EXCLUDE_FROM_ALL
+                   tools/a6f_launcher_settings_test/main.cpp)
+    target_include_directories(scr_a6f_launcher_settings_test PRIVATE runtime)
+    if(LINUX)
+        target_compile_options(scr_a6f_launcher_settings_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(scr_a6f_launcher_settings_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    if(MINGW)
+        target_compile_options(scr_a6f_launcher_settings_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(scr_a6f_launcher_settings_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    if(MSVC_FRONTEND)
+        target_compile_options(scr_a6f_launcher_settings_test PRIVATE /EHsc /utf-8)
+    endif()
+    set_target_properties(scr_a6f_launcher_settings_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+
     # Header-only nand_paths backup/restore (tests use rootOverride; no IOS/platform link)
     add_executable(scr_nand_backup_test EXCLUDE_FROM_ALL tools/nand_backup_test/main.cpp)
     target_include_directories(scr_nand_backup_test PRIVATE runtime)
@@ -861,9 +880,14 @@ if(WIN32 OR LINUX)
     FetchContent_MakeAvailable(imgui)
     add_library(imgui STATIC ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp
                              ${imgui_SOURCE_DIR}/imgui_tables.cpp ${imgui_SOURCE_DIR}/imgui_widgets.cpp
-                             ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp)
+                             ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp
+                             ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp)
     target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
-    target_compile_definitions(imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
+    target_compile_definitions(imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS
+                                            IMGUI_IMPL_VULKAN_NO_PROTOTYPES)
+    if(TARGET vulkan_headers OR DEFINED vulkan_headers_SOURCE_DIR)
+        target_include_directories(imgui PRIVATE ${vulkan_headers_SOURCE_DIR}/include)
+    endif()
     if(WIN32)
         target_sources(imgui PRIVATE ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp)
         # Gamepad nav comes from Ui_FeedGamepadFromPads() (packed XInput slots). Disable

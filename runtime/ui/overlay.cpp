@@ -38,6 +38,8 @@
 
 #include <imgui.h>
 #include <imgui_impl_dx11.h>
+#include <backends/imgui_impl_vulkan.h>
+#include "overlay_vk.h"
 
 #include <algorithm>
 #include <atomic>
@@ -55,6 +57,7 @@ namespace
 {
 ID3D11Device* s_dev = nullptr;
 ID3D11DeviceContext* s_ctx = nullptr;
+bool s_vulkan = false;
 std::atomic<bool> s_ready{ false };
 std::atomic<bool> s_open{ false };
 std::atomic<bool> s_homePress{ false };
@@ -157,7 +160,7 @@ void HintRow(const char* action, const char* pad, const char* keys)
 }
 }   // namespace
 
-void Overlay_Init(void* window, ID3D11Device* device, ID3D11DeviceContext* ctx)
+static void CommonInit(void* window)
 {
     s_shotPath = EnvGet("SCR_UI_SHOT_OVERLAY", "BKR_UI_SHOT_OVERLAY");
     if (Tas_Active() && !s_shotPath) return;   // scripted runs drive the game; no overlay
@@ -168,8 +171,6 @@ void Overlay_Init(void* window, ID3D11Device* device, ID3D11DeviceContext* ctx)
         if (const char* hold = EnvGet("SCR_UI_SHOT_HOLD", "BKR_UI_SHOT_HOLD"))
             s_shotHold = atoi(hold) * 1000ull;
     }
-    s_dev = device;
-    s_ctx = ctx;
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -180,9 +181,50 @@ void Overlay_Init(void* window, ID3D11Device* device, ID3D11DeviceContext* ctx)
     SettingsUI_AddFallbackFonts();
     SettingsUI_ApplyStyle();
     UiBackend_Init(window);
+}
+
+void Overlay_Init(void* window, ID3D11Device* device, ID3D11DeviceContext* ctx)
+{
+    if (Tas_Active() && !EnvGet("SCR_UI_SHOT_OVERLAY", "BKR_UI_SHOT_OVERLAY")) return;
+    CommonInit(window);
+    if (!ImGui::GetCurrentContext()) return;
+    s_dev = device;
+    s_ctx = ctx;
+    s_vulkan = false;
     ImGui_ImplDX11_Init(device, ctx);
     UiImage_SetDevice(device);
     s_ready = true;
+}
+
+void Overlay_InitVulkan(void* window)
+{
+    if (Tas_Active() && !EnvGet("SCR_UI_SHOT_OVERLAY", "BKR_UI_SHOT_OVERLAY")) return;
+    CommonInit(window);
+    if (!ImGui::GetCurrentContext()) return;
+    s_vulkan = true;
+    s_dev = nullptr;
+    s_ctx = nullptr;
+    if (!OverlayVk_Init(window))
+    {
+        LOG_ERROR("overlay: Vulkan ImGui init failed — settings/FPS overlay unavailable");
+        UiBackend_Shutdown();
+        ImGui::DestroyContext();
+        return;
+    }
+    s_ready = true;
+}
+
+void Overlay_Shutdown()
+{
+    if (!s_ready) return;
+    if (s_vulkan) OverlayVk_Shutdown();
+    else ImGui_ImplDX11_Shutdown();
+    UiBackend_Shutdown();
+    ImGui::DestroyContext();
+    s_ready = false;
+    s_vulkan = false;
+    s_dev = nullptr;
+    s_ctx = nullptr;
 }
 
 bool Overlay_Ready() { return s_ready; }
@@ -208,7 +250,7 @@ void Overlay_Toast(const char* msg, uint32_t durationMs)
 
 bool Overlay_ShotPending() { return s_shotPath && s_shotOpenAt && Platform_TickMs() >= s_shotOpenAt; }
 
-void Overlay_Render(float w, float h)
+void Overlay_BuildFrame(float w, float h)
 {
     if (!s_ready) return;
     UiBackend_ReplayInput();
@@ -224,9 +266,20 @@ void Overlay_Render(float w, float h)
     }
     const bool showFps = g_config.showFpsOverlay;
     const bool showHints = g_config.showInputHints;
-    if (!s_open && toastMsg.empty() && !showFps && !showHints) return;
+    if (!s_open && toastMsg.empty() && !showFps && !showHints)
+    {
+        // Still need a NewFrame/Render pair for backends that expect it — skip draw data.
+        if (s_vulkan) ImGui_ImplVulkan_NewFrame();
+        else ImGui_ImplDX11_NewFrame();
+        UiBackend_NewFrame();
+        ImGui::GetIO().DisplaySize = ImVec2(w, h);
+        ImGui::NewFrame();
+        ImGui::Render();
+        return;
+    }
 
-    ImGui_ImplDX11_NewFrame();
+    if (s_vulkan) ImGui_ImplVulkan_NewFrame();
+    else ImGui_ImplDX11_NewFrame();
     UiBackend_NewFrame();
     // The settings overlay is the only ImGui surface that navigates with a gamepad.
     // The FPS/hints/toast HUD is read-only; feeding SDL pad state every Present would
@@ -617,8 +670,14 @@ void Overlay_Render(float w, float h)
     }
 
     ImGui::Render();
+}
+
+void Overlay_Render(float w, float h)
+{
+    if (!s_ready || s_vulkan) return; // Vulkan submits via OverlayVk_Record
+    Overlay_BuildFrame(w, h);
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-    if (s_shotPath && s_shotOpenAt && Platform_TickMs() >= s_shotOpenAt + s_shotHold)
+    if (s_shotPath && s_shotOpenAt && s_dev && s_ctx && Platform_TickMs() >= s_shotOpenAt + s_shotHold)
     {
         UI_SaveBoundTarget(s_dev, s_ctx, s_shotPath);
         LOG_INFO("settings overlay screenshot saved to {}", s_shotPath);

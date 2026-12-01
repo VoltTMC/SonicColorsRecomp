@@ -85,6 +85,8 @@ A6d (async asset I/O): `docs/A6D_ASYNC_ASSET_IO_ARCHITECTURE.md`, `docs/A6D_WORK
 
 A6e (Vulkan default renderer): `docs/A6E_VULKAN_DEFAULT_RENDERER.md`, `docs/A6E_RENDERER_CONFIGURATION_MIGRATION.md`, `docs/A6E_VULKAN_STARTUP_AND_FAILURE_HANDLING.md` — Vulkan is the default host GPU API; D3D11 explicit opt-in only; no silent fallback. A5q TR1 outdoor visual sign-off still open.
 
+A6f (Vulkan launcher settings): `docs/A6F_VULKAN_LAUNCHER_SETTINGS.md` — resolution/letterbox, anisotropy, ImGui overlay, vsync, and related launcher options wired into the Vulkan path.
+
 ## Known gaps (post-boot)
 
 1. HOME menu RSO still not recompiled (optional polish).

@@ -1,6 +1,7 @@
 // D3D11 device and presentation (the window itself is the platform's, platform/window.h).
 #include "video.h"
 #include "gx_state.h"
+#include "present_layout.h"
 #include "../config.h"
 #include "../log.h"
 #include "../platform/platform.h"
@@ -371,20 +372,10 @@ void Video_Present(ID3D11ShaderResourceView* srv, float u0, float v0, float u1, 
     D3D11_VIEWPORT vp{ 0, 0, w, h, 0, 1 };
     g_ctx->RSSetViewports(1, &vp);
     g_ctx->OMSetRenderTargets(1, &target, nullptr);
-    // letterbox to target aspect (optional integer scale keeps sharp pixels)
-    float aspect = g_videoConfig.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
-    float dw = w, dh = h;
-    if (w / h > aspect) dw = h * aspect;
-    else dh = w / aspect;
-    if (g_videoConfig.integerScale)
-    {
-        const float baseW = 640.0f;
-        const float baseH = baseW / aspect;
-        const int scale = std::max(1, (int)std::floor(std::min(dw / baseW, dh / baseH)));
-        dw = baseW * (float)scale;
-        dh = baseH * (float)scale;
-    }
-    const float x0 = (w - dw) / 2, y0 = (h - dh) / 2;
+    // letterbox to target aspect (optional integer scale keeps sharp pixels) — shared with Vulkan.
+    const PresentLetterbox lb =
+        Present_ComputeLetterbox(w, h, g_videoConfig.widescreen, g_videoConfig.integerScale);
+    const float dw = lb.w, dh = lb.h, x0 = lb.x, y0 = lb.y;
     // A4a: skip full-window Clear when the blit covers every pixel (no letterbox bars).
     const bool letterbox = !srv || x0 > 0.5f || y0 > 0.5f || (x0 + dw) < w - 0.5f || (y0 + dh) < h - 0.5f;
     if (letterbox)

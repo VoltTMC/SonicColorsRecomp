@@ -62,6 +62,9 @@ uint32_t s_preferredImageCount = 3;
 bool s_vsync = false;
 bool s_allowTearing = true;
 bool s_swapTransferDst = false;
+bool s_samplerAnisotropy = false;
+float s_maxSamplerAnisotropy = 1.0f;
+void (*s_swapchainRecreateHook)() = nullptr;
 bool s_validationWanted = false;
 bool s_validationEnabled = false;
 VkDebugUtilsMessengerEXT s_debugMessenger = VK_NULL_HANDLE;
@@ -83,6 +86,7 @@ VK_LOAD_I(vkCreateInstance);
 VK_LOAD_I(vkDestroyInstance);
 VK_LOAD_I(vkEnumeratePhysicalDevices);
 VK_LOAD_I(vkGetPhysicalDeviceProperties);
+VK_LOAD_I(vkGetPhysicalDeviceFeatures);
 VK_LOAD_I(vkGetPhysicalDeviceQueueFamilyProperties);
 VK_LOAD_I(vkEnumerateDeviceExtensionProperties);
 VK_LOAD_I(vkGetPhysicalDeviceSurfaceSupportKHR);
@@ -177,6 +181,7 @@ static void LoadInstanceFns()
     pfn_vkDestroyInstance = LoadInst<PFN_vkDestroyInstance>(s_instance, "vkDestroyInstance");
     pfn_vkEnumeratePhysicalDevices = LoadInst<PFN_vkEnumeratePhysicalDevices>(s_instance, "vkEnumeratePhysicalDevices");
     pfn_vkGetPhysicalDeviceProperties = LoadInst<PFN_vkGetPhysicalDeviceProperties>(s_instance, "vkGetPhysicalDeviceProperties");
+    pfn_vkGetPhysicalDeviceFeatures = LoadInst<PFN_vkGetPhysicalDeviceFeatures>(s_instance, "vkGetPhysicalDeviceFeatures");
     pfn_vkGetPhysicalDeviceQueueFamilyProperties = LoadInst<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(s_instance, "vkGetPhysicalDeviceQueueFamilyProperties");
     pfn_vkEnumerateDeviceExtensionProperties = LoadInst<PFN_vkEnumerateDeviceExtensionProperties>(s_instance, "vkEnumerateDeviceExtensionProperties");
     pfn_vkGetPhysicalDeviceSurfaceSupportKHR = LoadInst<PFN_vkGetPhysicalDeviceSurfaceSupportKHR>(s_instance, "vkGetPhysicalDeviceSurfaceSupportKHR");
@@ -732,12 +737,31 @@ bool Vk_Init(const VkInitOptions& opt, std::string& error)
     qci.queueCount = 1;
     qci.pQueuePriorities = &prio;
     const char* dexts[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
+    // A6f: enable samplerAnisotropy when the GPU supports it (launcher anisotropic filtering).
+    VkPhysicalDeviceFeatures availFeat{};
+    pfn_vkGetPhysicalDeviceFeatures(s_phys, &availFeat);
+    VkPhysicalDeviceFeatures enFeat{};
+    if (availFeat.samplerAnisotropy)
+    {
+        enFeat.samplerAnisotropy = VK_TRUE;
+        s_samplerAnisotropy = true;
+        VkPhysicalDeviceProperties props{};
+        pfn_vkGetPhysicalDeviceProperties(s_phys, &props);
+        s_maxSamplerAnisotropy = props.limits.maxSamplerAnisotropy;
+    }
+    else
+    {
+        s_samplerAnisotropy = false;
+        s_maxSamplerAnisotropy = 1.0f;
+        LOG_WARN("vulkan: samplerAnisotropy unavailable — launcher AF ignored");
+    }
     VkDeviceCreateInfo dci{};
     dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
     dci.enabledExtensionCount = 1;
     dci.ppEnabledExtensionNames = dexts;
+    dci.pEnabledFeatures = &enFeat;
     if (pfn_vkCreateDevice(s_phys, &dci, nullptr, &s_device) != VK_SUCCESS)
     {
         error = "vkCreateDevice failed";
@@ -902,7 +926,27 @@ bool Vk_RecreateSwapchain(std::string& error)
     std::lock_guard lk(s_mu);
     if (!s_device) return false;
     DestroySwapchainObjects();
-    return CreateSwapchainObjects(error);
+    if (!CreateSwapchainObjects(error)) return false;
+    if (s_swapchainRecreateHook) s_swapchainRecreateHook();
+    return true;
+}
+
+void Vk_SetSwapchainRecreateHook(void (*fn)()) { s_swapchainRecreateHook = fn; }
+
+bool Vk_SamplerAnisotropyEnabled() { return s_samplerAnisotropy; }
+float Vk_MaxSamplerAnisotropy() { return s_maxSamplerAnisotropy; }
+
+bool Vk_SetPresentVsync(bool vsync, std::string& error)
+{
+    if (!s_device)
+    {
+        error = "Vulkan not ready";
+        return false;
+    }
+    if (s_vsync == vsync) return true;
+    s_vsync = vsync;
+    s_allowTearing = !vsync;
+    return Vk_RecreateSwapchain(error);
 }
 
 bool Vk_PresentClear(float r, float g, float b, float a, std::string& error)

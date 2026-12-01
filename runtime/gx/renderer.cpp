@@ -730,6 +730,8 @@ void Renderer_Init()
         vopt.allowTearing = !g_videoConfig.vsync;
         if (const char* pref = std::getenv("SCR_VK_DEVICE"))
             vopt.preferDevice = pref;
+        else if (!g_config.gpuAdapter.empty() && g_config.gpuAdapter.rfind("luid:", 0) != 0)
+            vopt.preferDevice = g_config.gpuAdapter; // non-LUID name substring (A6f)
         if (const char* v = std::getenv("SCR_VK_VALIDATION"))
             if (v[0] && v[0] != '0') vopt.enableValidation = true;
         std::string err;
@@ -740,9 +742,13 @@ void Renderer_Init()
         if (!VkGx_Init(gopt, err))
             FATAL("renderer=vulkan: VkGx_Init failed (no D3D11 fallback): {}", err);
         s_scale = g_videoConfig.internalScale;
+        // A6f: wire launcher settings — overlay, texture-pack scan (decode still D3D-only).
+        Overlay_InitVulkan(Window_Handle());
+        if (g_config.texturePack) HiRes_Init(g_config.texturePackDir);
+        g_asyncShaders = g_config.asyncShaders;
         s_ready = true;
-        LOG_INFO("renderer=vulkan: GX path active on '{}' (D3D11 not initialised)",
-                 Vk_SelectedDeviceName());
+        LOG_INFO("renderer=vulkan: GX path active on '{}' (D3D11 not initialised; overlay={})",
+                 Vk_SelectedDeviceName(), Overlay_Ready() ? "ok" : "off");
         return;
     }
     if (!Video_Init()) FATAL("renderer=d3d11: video init failed");
@@ -1525,6 +1531,11 @@ static ID3D11RasterizerState* GetRasterState(uint32_t cull)
 // Settings changed (anisotropy): samplers are recreated on next use. Render thread only.
 void Renderer_ResetSamplers()
 {
+    if (VkGx_IsActive())
+    {
+        VkGx_ResetSamplers();
+        return;
+    }
     for (auto& kv : s_samplerCache)
         if (kv.second) kv.second->Release();
     s_samplerCache.clear();

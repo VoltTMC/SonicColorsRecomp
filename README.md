@@ -49,7 +49,7 @@ Vulkan (**A6e default** on Linux and Windows): normal launches use Vulkan withou
 | Area | State |
 |---|---|
 | Recompilation | **Done** — Broadway/Gekko → native x86-64 |
-| Runtime | OS / IOS / GX / AX / WPAD / PAD HLE (A6e **Vulkan default**; A6b–A6d host I/O/audio/async DI) |
+| Runtime | OS / IOS / GX / AX / WPAD / PAD HLE (A6e **Vulkan default**; A6f launcher settings on Vulkan; A6b–A6d host I/O/audio/async DI) |
 | Boot → title → Tropical Resort Act 1 | **Verified** (Linux) |
 | Windows | Cross-build + Wine smoke; **native** Windows play still checklist-open |
 | Music Library (launcher) | Catalog, preview, WAV export, file-based replacement prep |
