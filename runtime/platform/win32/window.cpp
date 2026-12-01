@@ -239,6 +239,14 @@ void Window_ClientSize(int& width, int& height)
     height = rc.bottom - rc.top;
 }
 
+void Window_AuditLog(const char* tag)
+{
+    RECT rc{};
+    if (s_hwnd) GetClientRect(s_hwnd, &rc);
+    LOG_INFO("window-audit[{}]: hwnd={} client={}x{}", tag ? tag : "?", (void*)s_hwnd, rc.right - rc.left,
+             rc.bottom - rc.top);
+}
+
 bool Window_TakeResized() { return s_resized.exchange(false); }
 
 void Window_SetFullscreen(bool on) { if (s_hwnd) PostMessageW(s_hwnd, WM_APP_FULLSCREEN, on ? 1 : 0, 0); }

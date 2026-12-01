@@ -202,6 +202,26 @@ void Window_ClientSize(int& width, int& height)
     height = s_pixelH;
 }
 
+// A7x: dump every live SDL window in this process (title/size/flags/pos).
+void Window_AuditLog(const char* tag)
+{
+    int n = 0;
+    SDL_Window** wins = SDL_GetWindows(&n);
+    LOG_INFO("window-audit[{}]: live_sdl_windows={} video_driver={}", tag ? tag : "?", n,
+             SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "?");
+    for (int i = 0; i < n; i++)
+    {
+        int lw = 0, lh = 0, pw = 0, ph = 0, x = 0, y = 0;
+        SDL_GetWindowSize(wins[i], &lw, &lh);
+        SDL_GetWindowSizeInPixels(wins[i], &pw, &ph);
+        SDL_GetWindowPosition(wins[i], &x, &y);
+        const bool isGame = (wins[i] == s_window);
+        LOG_INFO("window-audit[{}]: [{}] id={} title='{}' pos={},{} logical={}x{} pixel={}x{} flags=0x{:x}{}",
+                 tag ? tag : "?", i, (unsigned)SDL_GetWindowID(wins[i]), SDL_GetWindowTitle(wins[i]), x, y, lw, lh, pw,
+                 ph, (unsigned)SDL_GetWindowFlags(wins[i]), isGame ? " [game]" : "");
+    }
+}
+
 bool Window_TakeResized() { return s_resized.exchange(false); }
 
 static void SetFullscreenOnMain(void* on)

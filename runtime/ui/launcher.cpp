@@ -420,10 +420,17 @@ void DrawHome(State& st, bool& play, const std::string& isoPath, const fs::path&
 
     bool ready = st.status == DataStatus::Ok && st.releaseError.empty() && !st.verifying;
     ImGui::BeginDisabled(!ready);
-    if (ImGui::Button("  Play  ", ImVec2(ImGui::GetFontSize() * 10, ImGui::GetFontSize() * 2.4f)))
+    // A7x: SCR_A7X_AUTO_PLAY presses Play after a few frames once data is ready.
+    static int s_autoPlayFrames = 0;
+    const bool autoPlay = EnvHas("SCR_A7X_AUTO_PLAY", "SCR_A7X_AUTO_PLAY");
+    if (autoPlay && ready) s_autoPlayFrames++;
+    else s_autoPlayFrames = 0;
+    if (ImGui::Button("  Play  ", ImVec2(ImGui::GetFontSize() * 10, ImGui::GetFontSize() * 2.4f)) ||
+        (autoPlay && ready && s_autoPlayFrames > 8))
     {
         Config_StampLastPlayed();
         play = true;
+        if (autoPlay) LOG_INFO("launcher: SCR_A7X_AUTO_PLAY → Play");
     }
     ImGui::EndDisabled();
     if (!ready && st.status != DataStatus::Ok && !st.verifying)

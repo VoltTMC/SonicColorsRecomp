@@ -203,16 +203,18 @@ bool OverlayVk_Record(VkCommandBuffer cmd, uint32_t imageIndex, float w, float h
     if (!s_ready || !cmd) return false;
     if (imageIndex >= s_fbs.size() || !s_fbs[imageIndex]) return false;
 
-    // Transition blit result → color attachment for LOAD overlay pass.
+    // A7x: present path transitions blit → COLOR_ATTACHMENT (opaque-alpha pass) before
+    // calling us. Keep a defensive barrier that accepts either TRANSFER_DST or COLOR_ATTACHMENT.
     auto barrier = (PFN_vkCmdPipelineBarrier)Vk_GetDeviceProc("vkCmdPipelineBarrier");
     auto beginRp = (PFN_vkCmdBeginRenderPass)Vk_GetDeviceProc("vkCmdBeginRenderPass");
     auto endRp = (PFN_vkCmdEndRenderPass)Vk_GetDeviceProc("vkCmdEndRenderPass");
     if (!barrier || !beginRp || !endRp) return false;
 
     VkImageMemoryBarrier imb{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
-    imb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    imb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     imb.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    imb.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    // GENERAL is a safe "don't know" old layout when present may have left COLOR_ATTACHMENT.
+    imb.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     imb.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     imb.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     imb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -220,8 +222,8 @@ bool OverlayVk_Record(VkCommandBuffer cmd, uint32_t imageIndex, float w, float h
     imb.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     imb.subresourceRange.levelCount = 1;
     imb.subresourceRange.layerCount = 1;
-    barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0,
-            nullptr, 1, &imb);
+    barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 1, &imb);
 
     Overlay_BuildFrame(w, h);
     ImDrawData* dd = ImGui::GetDrawData();

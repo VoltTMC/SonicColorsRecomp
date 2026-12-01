@@ -1011,6 +1011,33 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A7x: duplicate-window / Wayland opaque present / colour-space contracts.
+    foreach(a7x_t scr_a7x_duplicate_top_level_window_test scr_a7x_launcher_handoff_visibility_test
+                  scr_a7x_vulkan_surface_window_ownership_test scr_a7x_fullscreen_render_submission_test
+                  scr_a7x_pipeline_state_completeness_test scr_a7x_render_target_content_test
+                  scr_a7x_efb_xfb_content_preservation_test scr_a7x_colour_space_output_test)
+        string(REPLACE "scr_" "" a7x_dir "${a7x_t}")
+        set(a7x_libs "")
+        if(a7x_t STREQUAL "scr_a7x_duplicate_top_level_window_test" OR
+           a7x_t STREQUAL "scr_a7x_launcher_handoff_visibility_test" OR
+           a7x_t STREQUAL "scr_a7x_vulkan_surface_window_ownership_test")
+            set(a7x_libs SDL3::SDL3)
+        endif()
+        add_executable(${a7x_t} EXCLUDE_FROM_ALL tools/${a7x_dir}/main.cpp)
+        target_include_directories(${a7x_t} PRIVATE runtime)
+        if(a7x_libs)
+            target_link_libraries(${a7x_t} PRIVATE ${a7x_libs})
+        endif()
+        if(LINUX)
+            target_compile_options(${a7x_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a7x_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a7x_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A7w: window handoff + swapchain / present correctness (mostly no GPU; SDL where noted).
     foreach(a7w_t scr_a7w_swapchain_extent_test scr_a7w_fullscreen_resize_test
                   scr_a7w_single_game_window_test scr_a7w_launcher_game_handoff_test

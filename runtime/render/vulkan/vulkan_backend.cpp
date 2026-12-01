@@ -6,6 +6,7 @@
 
 #include "../../config.h"
 #include "../../log.h"
+#include "../../perf.h"
 #include "../../platform/platform.h"
 #include "../../platform/window.h"
 #include "../../ios/nand_autosave.h"
@@ -260,6 +261,17 @@ VkSampler s_sampNearest = VK_NULL_HANDLE;
 VkSampler s_sampLinear = VK_NULL_HANDLE;
 
 VkShaderModule s_blitVs = VK_NULL_HANDLE, s_blitFs = VK_NULL_HANDLE;
+// A7x: after XFB blit, force swapchain alpha=1 (GX EFB alpha is often 0). Without this,
+// Wayland compositors that ignore/mishandle OPAQUE composite alpha blend the game away
+// and leave only the ImGui overlay — the “640×480 inset on a black fullscreen” symptom.
+VkShaderModule s_opaqueVs = VK_NULL_HANDLE, s_opaqueFs = VK_NULL_HANDLE;
+VkPipeline s_opaquePipe = VK_NULL_HANDLE;
+VkPipelineLayout s_opaqueLayout = VK_NULL_HANDLE;
+VkRenderPass s_opaquePass = VK_NULL_HANDLE;
+std::vector<VkImageView> s_opaqueViews;
+std::vector<VkFramebuffer> s_opaqueFbs;
+uint32_t s_opaqueFbW = 0, s_opaqueFbH = 0;
+VkFormat s_opaqueFbFmt = VK_FORMAT_UNDEFINED;
 std::unordered_map<uint64_t, VkShaderModule> s_vsModuleCache;
 std::unordered_map<uint64_t, VkShaderModule> s_fsModuleCache;
 std::unordered_map<uint32_t, VkSampler> s_samplerCache;
@@ -2929,6 +2941,207 @@ bool VkGx_Init(const VkGxInitOptions& opt, std::string& error)
     return true;
 }
 
+static void DestroyOpaqueAlphaPass()
+{
+    VkDevice dev = Vk_GetDevice();
+    if (!dev) return;
+    for (auto fb : s_opaqueFbs)
+        if (fb) pfn_vkDestroyFramebuffer(dev, fb, nullptr);
+    for (auto v : s_opaqueViews)
+        if (v) pfn_vkDestroyImageView(dev, v, nullptr);
+    s_opaqueFbs.clear();
+    s_opaqueViews.clear();
+    s_opaqueFbW = s_opaqueFbH = 0;
+    s_opaqueFbFmt = VK_FORMAT_UNDEFINED;
+    if (s_opaquePipe) pfn_vkDestroyPipeline(dev, s_opaquePipe, nullptr);
+    s_opaquePipe = VK_NULL_HANDLE;
+    if (s_opaqueLayout) pfn_vkDestroyPipelineLayout(dev, s_opaqueLayout, nullptr);
+    s_opaqueLayout = VK_NULL_HANDLE;
+    if (s_opaquePass) pfn_vkDestroyRenderPass(dev, s_opaquePass, nullptr);
+    s_opaquePass = VK_NULL_HANDLE;
+    if (s_opaqueVs) pfn_vkDestroyShaderModule(dev, s_opaqueVs, nullptr);
+    if (s_opaqueFs) pfn_vkDestroyShaderModule(dev, s_opaqueFs, nullptr);
+    s_opaqueVs = s_opaqueFs = VK_NULL_HANDLE;
+}
+
+static bool EnsureOpaqueAlphaPass(std::string& error)
+{
+    VkDevice dev = Vk_GetDevice();
+    if (!dev) return false;
+    const VkExtent2D ext = Vk_GetSwapchainExtent();
+    const VkFormat fmt = Vk_GetSwapchainFormat();
+    if (s_opaquePipe && s_opaquePass && s_opaqueFbs.size() == Vk_GetSwapchainImageCount() &&
+        s_opaqueFbW == ext.width && s_opaqueFbH == ext.height && s_opaqueFbFmt == fmt)
+        return true;
+
+    DestroyOpaqueAlphaPass();
+
+    static const char* kOpaqueVert = R"(#version 450
+void main() {
+    vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
+    static const char* kOpaqueFrag = R"(#version 450
+layout(location=0) out vec4 outColor;
+void main() { outColor = vec4(0.0, 0.0, 0.0, 1.0); }
+)";
+    std::vector<uint32_t> vspv, fspv;
+    if (!VkSpv_CompileGlsl(kOpaqueVert, "vert", vspv, error) ||
+        !VkSpv_CompileGlsl(kOpaqueFrag, "frag", fspv, error))
+    {
+        error = "opaque-alpha SPIR-V compile failed: " + error;
+        return false;
+    }
+    s_opaqueVs = MakeModule(vspv.data(), (uint32_t)vspv.size());
+    s_opaqueFs = MakeModule(fspv.data(), (uint32_t)fspv.size());
+    if (!s_opaqueVs || !s_opaqueFs)
+    {
+        error = "opaque-alpha shader modules failed";
+        return false;
+    }
+
+    VkAttachmentDescription att{};
+    att.format = fmt;
+    att.samples = VK_SAMPLE_COUNT_1_BIT;
+    att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    att.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    att.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    VkAttachmentReference cref{ 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+    VkSubpassDescription sub{};
+    sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    sub.colorAttachmentCount = 1;
+    sub.pColorAttachments = &cref;
+    VkRenderPassCreateInfo rpci{ VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
+    rpci.attachmentCount = 1;
+    rpci.pAttachments = &att;
+    rpci.subpassCount = 1;
+    rpci.pSubpasses = &sub;
+    if (pfn_vkCreateRenderPass(dev, &rpci, nullptr, &s_opaquePass) != VK_SUCCESS)
+    {
+        error = "opaque-alpha render pass failed";
+        return false;
+    }
+    VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+    if (pfn_vkCreatePipelineLayout(dev, &plci, nullptr, &s_opaqueLayout) != VK_SUCCESS)
+    {
+        error = "opaque-alpha pipeline layout failed";
+        return false;
+    }
+
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    stages[0].module = s_opaqueVs;
+    stages[0].pName = "main";
+    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    stages[1].module = s_opaqueFs;
+    stages[1].pName = "main";
+    VkPipelineVertexInputStateCreateInfo vi{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+    VkPipelineInputAssemblyStateCreateInfo ia{ VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo vp{ VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
+    vp.viewportCount = 1;
+    vp.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo rs{ VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
+    rs.polygonMode = VK_POLYGON_MODE_FILL;
+    rs.cullMode = VK_CULL_MODE_NONE;
+    rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    rs.lineWidth = 1.f;
+    VkPipelineMultisampleStateCreateInfo ms{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineColorBlendAttachmentState ba{};
+    // Write alpha only — preserve RGB from the XFB blit.
+    ba.colorWriteMask = VK_COLOR_COMPONENT_A_BIT;
+    ba.blendEnable = VK_FALSE;
+    VkPipelineColorBlendStateCreateInfo cb{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
+    cb.attachmentCount = 1;
+    cb.pAttachments = &ba;
+    VkDynamicState dynStates[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+    VkPipelineDynamicStateCreateInfo dyn{ VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
+    dyn.dynamicStateCount = 2;
+    dyn.pDynamicStates = dynStates;
+    VkGraphicsPipelineCreateInfo gp{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+    gp.stageCount = 2;
+    gp.pStages = stages;
+    gp.pVertexInputState = &vi;
+    gp.pInputAssemblyState = &ia;
+    gp.pViewportState = &vp;
+    gp.pRasterizationState = &rs;
+    gp.pMultisampleState = &ms;
+    gp.pColorBlendState = &cb;
+    gp.pDynamicState = &dyn;
+    gp.layout = s_opaqueLayout;
+    gp.renderPass = s_opaquePass;
+    if (pfn_vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &gp, nullptr, &s_opaquePipe) != VK_SUCCESS)
+    {
+        error = "opaque-alpha pipeline failed";
+        return false;
+    }
+
+    const uint32_t n = Vk_GetSwapchainImageCount();
+    s_opaqueViews.resize(n);
+    s_opaqueFbs.resize(n);
+    for (uint32_t i = 0; i < n; i++)
+    {
+        VkImageViewCreateInfo vi2{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+        vi2.image = Vk_GetSwapchainImage(i);
+        vi2.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi2.format = fmt;
+        vi2.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        vi2.subresourceRange.levelCount = 1;
+        vi2.subresourceRange.layerCount = 1;
+        if (pfn_vkCreateImageView(dev, &vi2, nullptr, &s_opaqueViews[i]) != VK_SUCCESS)
+        {
+            error = "opaque-alpha image view failed";
+            return false;
+        }
+        VkFramebufferCreateInfo fi{ VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
+        fi.renderPass = s_opaquePass;
+        fi.attachmentCount = 1;
+        fi.pAttachments = &s_opaqueViews[i];
+        fi.width = ext.width;
+        fi.height = ext.height;
+        fi.layers = 1;
+        if (pfn_vkCreateFramebuffer(dev, &fi, nullptr, &s_opaqueFbs[i]) != VK_SUCCESS)
+        {
+            error = "opaque-alpha framebuffer failed";
+            return false;
+        }
+    }
+    s_opaqueFbW = ext.width;
+    s_opaqueFbH = ext.height;
+    s_opaqueFbFmt = fmt;
+    LOG_INFO("vulkan: A7x opaque-alpha present pass ready ({}x{}, format={})", ext.width, ext.height,
+             (int)fmt);
+    return true;
+}
+
+static void RecordOpaqueAlpha(VkCommandBuffer cmd, uint32_t imageIndex, uint32_t w, uint32_t h)
+{
+    if (!s_opaquePipe || imageIndex >= s_opaqueFbs.size() || !s_opaqueFbs[imageIndex]) return;
+    VkRenderPassBeginInfo rpbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+    rpbi.renderPass = s_opaquePass;
+    rpbi.framebuffer = s_opaqueFbs[imageIndex];
+    rpbi.renderArea.extent = { w, h };
+    pfn_vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+    pfn_vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_opaquePipe);
+    VkViewport vp{};
+    vp.width = (float)w;
+    vp.height = (float)h;
+    vp.minDepth = 0.f;
+    vp.maxDepth = 1.f;
+    VkRect2D sc{ { 0, 0 }, { w, h } };
+    pfn_vkCmdSetViewport(cmd, 0, 1, &vp);
+    pfn_vkCmdSetScissor(cmd, 0, 1, &sc);
+    pfn_vkCmdDraw(cmd, 3, 1, 0, 0);
+    pfn_vkCmdEndRenderPass(cmd);
+}
+
 void VkGx_Shutdown()
 {
     std::lock_guard lk(s_mu);
@@ -2946,6 +3159,7 @@ void VkGx_Shutdown()
     DestroyPipelineCacheLocked();
     if (s_blitPipe) pfn_vkDestroyPipeline(dev, s_blitPipe, nullptr);
     s_blitPipe = VK_NULL_HANDLE;
+    DestroyOpaqueAlphaPass();
     for (auto& kv : s_texCache)
         DestroyImg(kv.second.img);
     s_texCache.clear();
@@ -3807,6 +4021,12 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
     // ("GX: running on a separate thread"); unlocking around acquire/submit let Draw
     // mutate the same command buffer / frame slot concurrently → RADV DEVICE_LOST.
     std::lock_guard lk(s_mu);
+    struct PresentPerfGuard
+    {
+        ~PresentPerfGuard() { Perf_OnPresentEnd(); }
+    } presentPerfGuard;
+    Perf_OnPresentBegin();
+    static uint64_t s_drawsAtLastPresent = 0;
     if (!s_active) return true;
     if (s_deviceLost)
     {
@@ -3988,25 +4208,38 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
     int32_t dx1 = (int32_t)(lb.x + lb.w), dy1 = (int32_t)(lb.y + lb.h);
     if (dx1 <= dx0) dx1 = dx0 + 1;
     if (dy1 <= dy0) dy1 = dy0 + 1;
-    // A7w: one-shot present geometry log (window vs swapchain vs letterbox).
+    // A7w/A7x: present geometry + optional recurring window audit.
     {
         static bool s_loggedPresentGeom = false;
-        if (!s_loggedPresentGeom)
+        static int s_auditEvery = -1;
+        if (s_auditEvery < 0)
         {
-            s_loggedPresentGeom = true;
+            const char* e = std::getenv("SCR_A7X_WINDOW_AUDIT");
+            s_auditEvery = (e && e[0] && e[0] != '0') ? std::max(1, atoi(e)) : 0;
+        }
+        if (!s_loggedPresentGeom || (s_auditEvery > 0 && (s_stats.presentCount % (uint64_t)s_auditEvery) == 0))
+        {
             int cw = 0, ch = 0;
             Window_ClientSize(cw, ch);
             LOG_INFO("vulkan present: window={}x{} swapchain={}x{} xfb={}x{}@{},{} letterbox=({},{}){}x{} "
-                     "widescreen={} integerScale={}",
+                     "widescreen={} integerScale={} serial={}",
                      cw, ch, ext.width, ext.height, sw, sh, sx, sy, dx0, dy0, dx1 - dx0, dy1 - dy0,
-                     g_videoConfig.widescreen ? 1 : 0, g_videoConfig.integerScale ? 1 : 0);
+                     g_videoConfig.widescreen ? 1 : 0, g_videoConfig.integerScale ? 1 : 0, Vk_PresentSerial());
+            if (!s_loggedPresentGeom || s_auditEvery > 0)
+                Window_AuditLog(s_loggedPresentGeom ? "present_periodic" : "present_first");
+            s_loggedPresentGeom = true;
         }
     }
     blit.dstOffsets[0] = { dx0, dy0, 0 };
     blit.dstOffsets[1] = { dx1, dy1, 1 };
-    // Clear letterbox bars (blit alone leaves stale edge pixels).
+    // Clear letterbox bars (blit alone leaves stale edge pixels). A7x: alpha=1 so
+    // bars stay opaque even when composite-alpha falls back to pre/post-multiplied.
     {
         VkClearColorValue black{};
+        black.float32[0] = 0.f;
+        black.float32[1] = 0.f;
+        black.float32[2] = 0.f;
+        black.float32[3] = 1.f;
         VkImageSubresourceRange rng{};
         rng.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         rng.levelCount = 1;
@@ -4030,20 +4263,34 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
             VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
             VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
 
+    // Always reach COLOR_ATTACHMENT before opaque-alpha / overlay.
+    Barrier(s_presentCmd, swapImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+    // A7x: blit copies EFB alpha (often 0). Force A=1 before compositing/overlay.
+    {
+        std::string opaqueErr;
+        if (!EnsureOpaqueAlphaPass(opaqueErr))
+            LOG_WARN("vulkan: opaque-alpha pass unavailable ({})", opaqueErr);
+        else
+            RecordOpaqueAlpha(s_presentCmd, imageIndex, ext.width, ext.height);
+    }
+
     // A6f: settings / FPS / toast overlay (ImGui → Vulkan). Leaves swapchain in PRESENT_SRC.
     bool overlayDrawn = false;
     if (Overlay_Ready())
         overlayDrawn = OverlayVk_Record(s_presentCmd, imageIndex, (float)ext.width, (float)ext.height);
     if (!overlayDrawn)
     {
-        Barrier(s_presentCmd, swapImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                VK_ACCESS_TRANSFER_WRITE_BIT, 0);
+        Barrier(s_presentCmd, swapImg, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0);
     }
 
-    // Overlay render pass ends in PRESENT; present wait stage must allow color attachment.
-    const VkPipelineStageFlags presentWait =
-        overlayDrawn ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT : VK_PIPELINE_STAGE_TRANSFER_BIT;
+    const VkPipelineStageFlags presentWait = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
 
     pfn_vkEndCommandBuffer(s_presentCmd);
 
@@ -4174,6 +4421,13 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
     if (!s_texRetire.empty() || !s_efbCopyRetire.empty())
         WaitAllFrameFences();
     RetireEfbCopyEntries();
+    {
+        const uint64_t drawsNow = s_stats.draws;
+        const uint32_t delta =
+            drawsNow >= s_drawsAtLastPresent ? (uint32_t)(drawsNow - s_drawsAtLastPresent) : 0u;
+        s_drawsAtLastPresent = drawsNow;
+        Perf_NoteXfbDraws(delta);
+    }
     s_frameIdx = (s_frameIdx + 1) % kFrames;
     return true;
 }

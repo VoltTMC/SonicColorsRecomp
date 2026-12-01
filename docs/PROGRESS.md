@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-01 — A7x: Wayland opaque present (real duplicate-window / dark FS)
+
+**Direct `main`.** Reproduced on RTX 3080 KWin Wayland with full-desktop captures: one top-level game window; “640×480 inset” was the FPS overlay on a compositor-black fullscreen. EFB/ActiveWindow had correct RGB while desktop mean ≈1–4 because XFB blit preserved EFB **alpha=0** and letterbox clear used a=0 — Wayland blended the game away. Fix: prefer BGRA UNORM, select OPAQUE composite alpha, opaque letterbox clear, post-blit **opaque-alpha** pass (A-only write 1.0), wire `Perf_OnPresent*`. Docs `A7X_WAYLAND_PRESENT_AND_DUPLICATE_WINDOW.md`; `scr_a7x_*` tests. After: desktop mean matches ActiveWindow; no 640×480 luminance boundary; `present_calls`/`draws/xfb` live. A5q outdoor still open — no FPS claim.
+
 ## 2026-12-01 — A7w: duplicate windows + Vulkan fullscreen presentation
 
 **Direct `main`.** Root causes: (1) launcher handoff could leave a mapped SDL surface; hide+destroy + event drain. (2) Vulkan never polled `Window_TakeResized` (D3D11 did), and Wayland fullscreen settle raced the first swapchain — a stale small extent under a fullscreen shell looked like a second 640×480 top-left surface on a dark/empty display. Fix: pump settle in `Window_Create`, `Vk_SyncSwapchainToWindow` on acquire, `Scr_ChooseSwapchainExtent`. Docs `A7W_WINDOW_AND_PRESENTATION.md`; `scr_a7w_*` tests. Linux+Wine A7w PASS; RTX 3080 fullscreen 1920×1080 window=swapchain, letterbox fill 1920×1080; windowed 1912×1040 matched; EFB shots show menus/cutscenes with normal brightness (`out/a7w_shots/`). A5q outdoor visuals still unsigned-off — no FPS claim.

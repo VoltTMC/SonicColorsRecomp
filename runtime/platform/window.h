@@ -10,6 +10,8 @@ bool Window_Create(int width, int height, bool fullscreen);
 void* Window_Handle();
 // Size of the area the swap chain covers, in pixels.
 void Window_ClientSize(int& width, int& height);
+// A7x: log every live SDL window in-process (for compositor cross-check).
+void Window_AuditLog(const char* tag);
 // The client area changed size since the last call (the swap chain needs resizing).
 bool Window_TakeResized();
 // Settings changed while the game runs; safe from any thread.

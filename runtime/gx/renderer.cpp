@@ -313,6 +313,7 @@ void Renderer_Init()
         const VkExtent2D ext = Vk_GetSwapchainExtent();
         LOG_INFO("renderer=vulkan: GX path active on '{}' (overlay={}) window={}x{} swapchain={}x{}",
                  Vk_SelectedDeviceName(), Overlay_Ready() ? "ok" : "off", cw, ch, ext.width, ext.height);
+        Window_AuditLog("renderer_init");
     }
 }
 

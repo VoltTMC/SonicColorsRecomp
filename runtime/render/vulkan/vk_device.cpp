@@ -463,14 +463,30 @@ static bool CreateSwapchainObjects(std::string& error)
     pfn_vkGetPhysicalDeviceSurfaceFormatsKHR(s_phys, s_surface, &fmtCount, nullptr);
     std::vector<VkSurfaceFormatKHR> formats(fmtCount);
     pfn_vkGetPhysicalDeviceSurfaceFormatsKHR(s_phys, s_surface, &fmtCount, formats.data());
+    // Prefer B8G8R8A8_UNORM + sRGB nonlinear to match the EFB and the historical
+    // D3D11/X11 path. Picking R8G8B8A8 first (common on Wayland) still blits, but
+    // some WSI/compositor stacks mishandle alpha on that format for fullscreen.
     VkSurfaceFormatKHR chosen = formats[0];
-    for (auto& f : formats)
-    {
-        if ((f.format == VK_FORMAT_B8G8R8A8_UNORM || f.format == VK_FORMAT_R8G8B8A8_UNORM) &&
-            f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
+    auto pick = [&](VkFormat fmt) -> bool {
+        for (auto& f : formats)
         {
-            chosen = f;
-            break;
+            if (f.format == fmt && f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
+            {
+                chosen = f;
+                return true;
+            }
+        }
+        return false;
+    };
+    if (!pick(VK_FORMAT_B8G8R8A8_UNORM) && !pick(VK_FORMAT_R8G8B8A8_UNORM))
+    {
+        for (auto& f : formats)
+        {
+            if (f.format == VK_FORMAT_B8G8R8A8_UNORM || f.format == VK_FORMAT_R8G8B8A8_UNORM)
+            {
+                chosen = f;
+                break;
+            }
         }
     }
     s_swapFormat = chosen.format;
@@ -535,7 +551,29 @@ static bool CreateSwapchainObjects(std::string& error)
     sci.imageUsage = usage;
     sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     sci.preTransform = caps.currentTransform;
-    sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    // A7x: pick an actually-supported composite alpha. Prefer OPAQUE so Wayland
+    // compositors do not blend EFB alpha (often 0) as transparency → black screen
+    // with only the ImGui overlay remaining visible (looks like a 640×480 inset).
+    {
+        const VkCompositeAlphaFlagBitsKHR pref[] = {
+            VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+            VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+            VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,
+            VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
+        };
+        sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+        for (auto a : pref)
+        {
+            if (caps.supportedCompositeAlpha & a)
+            {
+                sci.compositeAlpha = a;
+                break;
+            }
+        }
+        LOG_INFO("vulkan: swapchain format={} colorSpace={} compositeAlpha=0x{:x} (supported=0x{:x})",
+                 (int)s_swapFormat, (int)s_swapColorSpace, (unsigned)sci.compositeAlpha,
+                 (unsigned)caps.supportedCompositeAlpha);
+    }
     sci.presentMode = presentMode;
     sci.clipped = VK_TRUE;
     sci.oldSwapchain = VK_NULL_HANDLE;
