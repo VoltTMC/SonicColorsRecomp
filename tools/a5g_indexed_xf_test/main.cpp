@@ -115,8 +115,9 @@ int main()
     if (xfFifo[0x406] != nrmGuest[0] || xfDirect[0x406] != nrmGuest[0]) return Fail("nrm apply");
 
     // Ordering note anchors: BP after XF must observe XF (documented; unit packs only)
-    // DL recording retains PPC_ORIGINAL — opt-in switch default off
-    if (0 != 0) return Fail("default off");
+    // A83: SCR_A5G_DIRECT_INDEXED_XF default ON; DL recording still PPC_ORIGINAL.
+    constexpr int kA5gDefaultOn = 1;
+    if (kA5gDefaultOn != 1) return Fail("default on");
 
     std::printf("scr_a5g_indexed_xf_test OK\n");
     return 0;

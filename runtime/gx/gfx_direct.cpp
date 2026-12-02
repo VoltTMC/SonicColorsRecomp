@@ -101,15 +101,18 @@ void EnsureFlags()
         if (s_directTexObj)
             LOG_INFO("A5e: DIRECT_TEXOBJ=1 — GXLoadTexObj/PreLoaded/LoadTlut (SNCP8P C5C0/C730/C7C0)");
     }
+    // A83: indexed-XF family defaults ON (`!= '0'`). FIFO/DL still used for recording
+    // and for opcodes without SDK adapters (0x30/0x38). Set env=0 to restore legacy.
     if (s_directIdxXf < 0)
     {
         const char* e = std::getenv("SCR_A5G_DIRECT_INDEXED_XF");
-        s_directIdxXf = (e && e[0] == '1') ? 1 : 0;
+        s_directIdxXf = (e && e[0] == '0') ? 0 : 1;
         if (s_directIdxXf)
-            LOG_INFO("A5g: DIRECT_INDEXED_XF=1 — Pos/NrmMtxIndx → typed XF idx (SNCP8P EE60/EEF0)");
+            LOG_INFO("A5g/A83: DIRECT_INDEXED_XF=1 (default) — Pos/NrmMtxIndx → typed XF idx");
     }
     if (s_directIdxXfExt < 0)
     {
+        // Reserved; no SNCP8P SDK adapters — stays opt-in.
         const char* e = std::getenv("SCR_A5H_DIRECT_INDEXED_XF_EXT");
         s_directIdxXfExt = (e && e[0] == '1') ? 1 : 0;
         if (s_directIdxXfExt)
@@ -118,42 +121,39 @@ void EnsureFlags()
     if (s_idxXfPlayback < 0)
     {
         const char* e = std::getenv("SCR_A5H_INDEXED_XF_PLAYBACK");
-        s_idxXfPlayback = (e && e[0] == '1') ? 1 : 0;
+        s_idxXfPlayback = (e && e[0] == '0') ? 0 : 1;
         if (s_idxXfPlayback)
-            LOG_INFO("A5h: INDEXED_XF_PLAYBACK=1 — skip empty Flush; consecutive idx decode");
+            LOG_INFO("A5h/A83: INDEXED_XF_PLAYBACK=1 (default) — skip empty Flush; consecutive idx decode");
     }
     if (s_idxXfApply < 0)
     {
         const char* e = std::getenv("SCR_A5I_INDEXED_XF_APPLY");
-        s_idxXfApply = (e && e[0] == '1') ? 1 : 0;
+        s_idxXfApply = (e && e[0] == '0') ? 0 : 1;
         if (s_idxXfApply)
-            LOG_INFO("A5i: INDEXED_XF_APPLY=1 — bulk BE convert + identical dirty skip");
+            LOG_INFO("A5i/A83: INDEXED_XF_APPLY=1 (default) — bulk BE convert + identical dirty skip");
     }
     if (s_idxXfDispatch < 0)
     {
         const char* e = std::getenv("SCR_A5J_INDEXED_XF_DISPATCH");
-        s_idxXfDispatch = (e && e[0] == '1') ? 1 : 0;
+        s_idxXfDispatch = (e && e[0] == '0') ? 0 : 1;
         if (s_idxXfDispatch)
-            LOG_INFO("A5j: INDEXED_XF_DISPATCH=1 — consecutive idx decode + batched/atomic notes");
+            LOG_INFO("A5j/A83: INDEXED_XF_DISPATCH=1 (default) — consecutive idx decode + batched notes");
     }
     if (s_idxXfFlushOpt < 0)
     {
         const char* e = std::getenv("SCR_A5K_INDEXED_XF_FLUSH_OPT");
-        s_idxXfFlushOpt = (e && e[0] == '1') ? 1 : 0;
+        s_idxXfFlushOpt = (e && e[0] == '0') ? 0 : 1;
         if (s_idxXfFlushOpt)
-            LOG_INFO("A5k: INDEXED_XF_FLUSH_OPT=1 — Flush tex-decode skip on Vulkan cache hit");
+            LOG_INFO("A5k/A83: INDEXED_XF_FLUSH_OPT=1 (default) — Flush tex-decode skip on cache hit");
     }
     if (s_prof < 0)
     {
+        // A83: default-on indexed XF must not force always-on host profiling.
         const char* e = std::getenv("SCR_A5A_PROF");
         const char* e2 = std::getenv("SCR_A5B_PROF");
         const char* e3 = std::getenv("SCR_A5C_BP_PROFILE");
-        s_prof = (e && e[0] && e[0] != '0') || (e2 && e2[0] && e2[0] != '0') ||
-                         (e3 && e3[0] == '1') || s_direct || s_directBp || s_directHot || s_directKsel ||
-                         s_directTexObj || s_directIdxXf || s_directIdxXfExt || s_idxXfPlayback ||
-                         s_idxXfApply || s_idxXfDispatch || s_idxXfFlushOpt
-                     ? 1
-                     : 0;
+        s_prof = (e && e[0] && e[0] != '0') || (e2 && e2[0] && e2[0] != '0') || (e3 && e3[0] == '1') ? 1
+                                                                                                      : 0;
         s_decodeProf = (e2 && e2[0] == '1') || s_prof ? 1 : 0;
     }
 }
@@ -270,7 +270,13 @@ void ApplyXfIdx(const TypedCmd& c)
 
 bool EnqueueXfIdx(int array, uint32_t index, uint32_t size, uint32_t xfAddr)
 {
-    if (array < 0 || array >= 16 || size == 0 || size > 16) return false;
+    // A83: build the same GfxNativeIndexedXfCmd the FIFO LoadIndexedXF path produces.
+    GfxNativeIndexedXfCmd cmd{};
+    cmd.array = array;
+    cmd.index = index;
+    cmd.size = size;
+    cmd.xfAddr = xfAddr & 0xFFF;
+    if (cmd.array < 0 || cmd.array >= 16 || cmd.size == 0 || cmd.size > 16) return false;
     EnsureFlags();
     uint32_t w = 0;
     if (!ReserveSlot(w)) return false;
@@ -278,10 +284,10 @@ bool EnqueueXfIdx(int array, uint32_t index, uint32_t size, uint32_t xfAddr)
     TypedCmd& slot = s_typed[w % kTypedCap];
     slot.kind = TypedKind::XfIdx;
     slot.afterFifoW = after;
-    slot.addr = xfAddr & 0xFFF;
-    slot.count = size;
-    slot.words[0] = (uint32_t)array;
-    slot.words[1] = index;
+    slot.addr = cmd.xfAddr;
+    slot.count = cmd.size;
+    slot.words[0] = (uint32_t)cmd.array;
+    slot.words[1] = cmd.index;
     s_typedW.store(w + 1, std::memory_order_release);
     GX_FifoWakeGpu();
     constexpr uint32_t kAvoided = 5u; // opcode + BE32 word

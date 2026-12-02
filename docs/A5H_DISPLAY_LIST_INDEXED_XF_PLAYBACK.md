@@ -8,7 +8,7 @@ After A5g, top-level Pos/Nrm Indx SDK calls bypass FIFO encode/decode, but **dis
 
 `SCR_A5H_INDEXED_XF_PLAYBACK=1` (default **off**).
 
-Does not change A5g (`SCR_A5G_DIRECT_INDEXED_XF`) semantics or defaults.
+A83: `SCR_A5H_INDEXED_XF_PLAYBACK` and `SCR_A5G_DIRECT_INDEXED_XF` default **ON** (`=0` disables). EXT remains opt-in.
 
 ## Implemented optimisations
 

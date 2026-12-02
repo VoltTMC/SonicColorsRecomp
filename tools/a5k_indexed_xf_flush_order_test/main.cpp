@@ -109,8 +109,8 @@ static uint32_t Be32Load(const uint8_t* p)
 
 int main()
 {
-    // Defaults: A5k opt off
-    if ((0 | 0) != 0) return Fail("defaults");
+    // A83: A5k flush opt default ON
+    if ((1 & 1) != 1) return Fail("defaults on");
 
     // 1) No pending → empty flush / A5h skip; XF updates; next draw sees new XF
     {

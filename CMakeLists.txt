@@ -1120,6 +1120,20 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A83: native GX front-end — indexed XF direct↔FIFO convergence.
+    add_executable(scr_a83_native_indexed_xf_path_test EXCLUDE_FROM_ALL
+                   tools/a83_native_indexed_xf_path_test/main.cpp)
+    if(LINUX)
+        target_compile_options(scr_a83_native_indexed_xf_path_test PRIVATE
+                               -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(scr_a83_native_indexed_xf_path_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(scr_a83_native_indexed_xf_path_test PROPERTIES
+                          RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                          RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                          RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                          RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+
     # A7w: window handoff + swapchain / present correctness (mostly no GPU; SDL where noted).
     foreach(a7w_t scr_a7w_swapchain_extent_test scr_a7w_fullscreen_resize_test
                   scr_a7w_single_game_window_test scr_a7w_launcher_game_handoff_test

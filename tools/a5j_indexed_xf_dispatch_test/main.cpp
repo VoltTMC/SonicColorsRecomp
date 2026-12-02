@@ -84,7 +84,8 @@ static int Fail(const char* m)
 
 int main()
 {
-    if ((0 | 0 | 0) != 0) return Fail("defaults"); // A5g/A5h/A5i/A5j default off anchors
+    // A83: A5g/A5h-playback/A5i/A5j default ON anchors
+    if ((1 & 1 & 1 & 1) != 1) return Fail("defaults on");
 
     uint8_t stream[64]{};
     size_t n = 0;

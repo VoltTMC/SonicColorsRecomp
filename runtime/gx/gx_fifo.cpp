@@ -373,10 +373,13 @@ void GX_ApplyIndexedXf(int array, uint32_t index, uint32_t size, uint32_t addr)
 
 static void LoadIndexedXF(int array, uint32_t word)
 {
-    const uint32_t index = word >> 16;
-    const uint32_t size = ((word >> 12) & 0xF) + 1;
-    const uint32_t addr = word & 0xFFF;
-    GX_ApplyIndexedXf(array, index, size, addr);
+    // A83: same logical command as GfxNative IndexedXf / EnqueueXfIdx (direct SDK path).
+    GfxNativeIndexedXfCmd cmd{};
+    cmd.array = array;
+    cmd.index = word >> 16;
+    cmd.size = ((word >> 12) & 0xF) + 1;
+    cmd.xfAddr = word & 0xFFF;
+    GX_ApplyIndexedXf(cmd.array, cmd.index, cmd.size, cmd.xfAddr);
 }
 
 static bool s_peSuppress = false;

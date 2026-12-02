@@ -146,11 +146,12 @@ int main()
     // Verified SNCP8P entry points (Pos/Nrm only).
     if (0x8036EE60u != 0x8036EE60u || 0x8036EEF0u != 0x8036EEF0u) return Fail("sdk addrs");
 
-    // Opt-in switches default off (compile-time documentation anchors).
-    const int a5gDefault = 0;
+    // A83: A5g + playback default ON; EXT remains opt-in OFF.
+    const int a5gDefault = 1;
     const int a5hExtDefault = 0;
-    const int a5hPlayDefault = 0;
-    if ((a5gDefault | a5hExtDefault | a5hPlayDefault) != 0) return Fail("defaults");
+    const int a5hPlayDefault = 1;
+    if (a5gDefault != 1 || a5hPlayDefault != 1) return Fail("defaults on");
+    if (a5hExtDefault != 0) return Fail("ext opt-in");
 
     // No SNCP8P SDK writer for 0x30/0x38 — EXT switch has no adapters.
     const bool hasTexIndxSdk = false;

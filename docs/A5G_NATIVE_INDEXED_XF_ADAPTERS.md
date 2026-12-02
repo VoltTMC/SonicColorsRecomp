@@ -4,7 +4,7 @@
 
 Migrate the highest-value indexed-XF SDK entry points from FIFO opcode transport to typed native adapters, preserving `GX_ApplyIndexedXf` semantics (including A3 pose/ownership hooks).
 
-Opt-in: `SCR_A5G_DIRECT_INDEXED_XF=1` (default **off**).
+**A83:** `SCR_A5G_DIRECT_INDEXED_XF` default **ON** (`=0` restores FIFO SDK path).
 
 ## Migrated SDK functions (SNCP8P)
 
@@ -26,7 +26,8 @@ Not migrated: TexMtx/Light indexed opcodes `0x30`/`0x38` — no matching simple 
 
 ## Fallbacks
 
-- `SCR_A5G_DIRECT_INDEXED_XF` unset/0 → original PPC.
+- `SCR_A5G_DIRECT_INDEXED_XF=0` → original PPC (legacy FIFO encode).
+- unset / any value other than `0` → direct typed path (A83 default).
 - `GX_FifoRecordingToRAM()` → `PPC_ORIGINAL` (DL record).
 - Typed ring full → original PPC (`directFallback++`).
 

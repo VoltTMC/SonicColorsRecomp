@@ -1,5 +1,17 @@
 # Progress log
 
+## 2026-12-02 — A83: native GX front-end (indexed XF default-on)
+
+**Direct `main`.** Audit selected indexed XF (A5g–A5k) as the highest-value remaining FIFO encode/decode hot path. Default-on: `SCR_A5G_DIRECT_INDEXED_XF`, `SCR_A5H_INDEXED_XF_PLAYBACK`, `SCR_A5I_INDEXED_XF_APPLY`, `SCR_A5J_INDEXED_XF_DISPATCH`, `SCR_A5K_INDEXED_XF_FLUSH_OPT` (`=0` disables). Canonical `GfxNativeIndexedXfCmd` shared by direct SDK and FIFO `LoadIndexedXF`. A5h-EXT / `0x30`/`0x38` stay FIFO. A5l–A5p default-on; A81 sticky + A82 A5q CLOSED preserved. Tests `scr_a83_native_indexed_xf_path_test` + A5g–A5k/A81. Docs `A83_NATIVE_GX_FRONTEND.md`. No whole-game FPS claim; Win Vulkan **UNVERIFIED**.
+
+## 2026-12-02 — A82: outdoor visual sign-off (A5q CLOSED)
+
+**Direct `main`.** RTX 3080 Tropical Resort Act 1 XFB-paced route; late outdoor A81 black-rect **0/316**; A5q outdoor **CLOSED**. See `docs/A82_OUTDOOR_VISUAL_SIGNOFF.md`.
+
+## 2026-12-02 — A81: A5l sticky invalidate after EFB-copy
+
+**Direct `main`.** Outdoor ~104×98 black rect over Sonic with A5l–A5p on: sticky pipe/vp/scissor not invalidated after silent EFB-copy rebind. Fix `InvalidateStickyDesc()`; A5l–A5p stay default-on. Tests `scr_a81_*`. See `docs/A81_OUTDOOR_BLACK_RECTANGLE.md`.
+
 ## 2026-12-01 — A80: GX/EFB dark-frame localisation + watchdog frame health
 
 **Direct `main`.** Correlated EFB↔swapchain dumps prove pure-black/sparse boot XFBs already exist in the guest EFB (faithful present). Added `a80_frame_health` (draws-since-clear classification; hold last-good on first clear-only after content; watchdog stall/recovery counters). A5l–A5p stay default-on. Outdoor `stg110` with defaults shows a black rectangle over Sonic in EFB (unopt outdoor does not) — A5q outdoor sign-off still open; no FPS claim. Tests `scr_a80_*`. Linux+MinGW build OK; RTX 3080 captures under `out/a80_repro/`.

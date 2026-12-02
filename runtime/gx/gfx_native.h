@@ -23,32 +23,41 @@ bool GfxNative_DirectKselEnabled();
 // Does not decode/upload textures; only replaces FIFO TX unit BP writes. Default off.
 bool GfxNative_DirectTexObjEnabled();
 
-// A5g opt-in: SCR_A5G_DIRECT_INDEXED_XF=1 — GXLoadPosMtxIndx / GXLoadNrmMtxIndx3x3 → typed
-// indexed XF (same GX_ApplyIndexedXf as FIFO 0x20/0x28). Default off. DL recording → FIFO.
+// A83 / A5g: SCR_A5G_DIRECT_INDEXED_XF — GXLoadPosMtxIndx / GXLoadNrmMtxIndx3x3 → typed
+// indexed XF (same GX_ApplyIndexedXf as FIFO 0x20/0x28). Default ON (`!= '0'`).
+// DL recording still falls back to FIFO (`PPC_ORIGINAL`).
 bool GfxNative_DirectIndexedXfEnabled();
 
 // A5h: SCR_A5H_DIRECT_INDEXED_XF_EXT=1 — reserved for additional SDK idx adapters (0x30/0x38).
-// Currently no justified adapters (opcodes unused by SNCP8P SDK); switch still enables
-// A5h profiling labels. Default off. Does not change A5g behaviour.
+// Currently no justified adapters (opcodes unused by SNCP8P SDK). Default OFF (opt-in).
 bool GfxNative_DirectIndexedXfExtEnabled();
 
-// A5h: SCR_A5H_INDEXED_XF_PLAYBACK=1 — skip empty Render_Flush inside GX_ApplyIndexedXf
-// and use a specialised consecutive indexed-XF decode path (FIFO/DL). Default off.
+// A83 / A5h: SCR_A5H_INDEXED_XF_PLAYBACK — skip empty Render_Flush inside GX_ApplyIndexedXf
+// and use a specialised consecutive indexed-XF decode path (FIFO/DL). Default ON.
 bool GfxNative_IndexedXfPlaybackOptEnabled();
 
-// A5i: SCR_A5I_INDEXED_XF_APPLY=1 — bulk BE→host endian convert + skip Render_OnXF /
-// MarkXfDirty when the indexed payload is byte-identical to current xfmem. Default off.
-// Does not change A5g/A5h switch behaviour. A3u/A3h hooks still run.
+// A83 / A5i: SCR_A5I_INDEXED_XF_APPLY — bulk BE→host endian convert + skip Render_OnXF /
+// MarkXfDirty when the indexed payload is byte-identical to current xfmem. Default ON.
 bool GfxNative_IndexedXfApplyOptEnabled();
 
-// A5j: SCR_A5J_INDEXED_XF_DISPATCH=1 — specialised consecutive indexed-XF FIFO/DL decode
-// with batched opcode notes (atomics). Does not change A5g/A5h/A5i semantics. Default off.
+// A83 / A5j: SCR_A5J_INDEXED_XF_DISPATCH — specialised consecutive indexed-XF FIFO/DL decode
+// with batched opcode notes (atomics). Default ON.
 bool GfxNative_IndexedXfDispatchOptEnabled();
 
-// A5k: SCR_A5K_INDEXED_XF_FLUSH_OPT=1 — optimise non-empty Render_Flush used by indexed XF
-// (Vulkan: skip redundant GXTex_Decode when the tex-cache key already hits). Does not skip
-// required geometry drains. Default off; A5j Flush path remains the fallback.
+// A83 / A5k: SCR_A5K_INDEXED_XF_FLUSH_OPT — optimise non-empty Render_Flush used by indexed XF
+// (Vulkan: skip redundant GXTex_Decode when the tex-cache key already hits). Default ON.
 bool GfxNative_IndexedXfFlushOptEnabled();
+
+// A83: canonical indexed-XF command both paths produce before GX_ApplyIndexedXf.
+// Direct SDK: EnqueueXfIdx fills these fields. FIFO 0x20/0x28: LoadIndexedXF unpacks the
+// opcode+word into the same logical fields, then calls GX_ApplyIndexedXf.
+struct GfxNativeIndexedXfCmd
+{
+    int array = 0;       // CP matrix array (12=pos, 13=nrm, …)
+    uint32_t index = 0;  // row index into guest matrix array
+    uint32_t size = 0;   // float words (12 pos / 9 nrm)
+    uint32_t xfAddr = 0; // destination in xfmem (0xFFF)
+};
 
 // Profiling: SCR_A5A_PROF=1 (or SCR_A5A_DIRECT / SCR_A5C_DIRECT_BP / A5d) accumulates host counters.
 // SCR_A5B_PROF=1 enables fine-grained RunCommands category self-times.

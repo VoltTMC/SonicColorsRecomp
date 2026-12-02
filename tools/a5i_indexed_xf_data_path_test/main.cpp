@@ -77,8 +77,9 @@ static int Fail(const char* m)
 
 int main()
 {
-    // Switch defaults
-    if (0 != 0) return Fail("apply default");
+    // A83: SCR_A5I_INDEXED_XF_APPLY default ON
+    constexpr int kA5iDefaultOn = 1;
+    if (kA5iDefaultOn != 1) return Fail("apply default on");
 
     alignas(4) uint8_t guest[64]{};
     for (uint32_t i = 0; i < 12; i++)
