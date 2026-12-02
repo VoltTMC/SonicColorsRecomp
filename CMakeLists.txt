@@ -1308,6 +1308,42 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A89: native cull / raster state (no GfxCullHwMode in Vulkan pipe setup).
+    foreach(a89_t scr_a89_cull_mode_translation_test
+                  scr_a89_cull_winding_semantics_test
+                  scr_a89_direct_fifo_cull_equivalence_test
+                  scr_a89_pipeline_fingerprint_cull_test
+                  scr_a89_cull_cache_identity_test
+                  scr_a89_draw_pipeline_cull_snapshot_isolation_test
+                  scr_a89_vulkan_no_gx_cull_dependency_test
+                  scr_a89_sticky_pipeline_cull_reuse_test
+                  scr_a89_a88_blend_depth_unchanged_test)
+        string(REPLACE "scr_" "" a89_dir "${a89_t}")
+        if(a89_t STREQUAL "scr_a89_vulkan_no_gx_cull_dependency_test")
+            set(a89_src tools/${a89_dir}/main.cpp)
+        elseif(a89_t STREQUAL "scr_a89_draw_pipeline_cull_snapshot_isolation_test")
+            set(a89_src tools/${a89_dir}/main.cpp ${SCR_A88_SEAL_SRCS})
+        elseif(a89_t STREQUAL "scr_a89_cull_winding_semantics_test")
+            set(a89_src tools/${a89_dir}/main.cpp ${SCR_A88_PIPE_SRCS})
+        else()
+            set(a89_src tools/${a89_dir}/main.cpp ${SCR_A88_PIPE_SRCS})
+        endif()
+        add_executable(${a89_t} EXCLUDE_FROM_ALL ${a89_src})
+        target_include_directories(${a89_t} PRIVATE runtime)
+        if(LINUX)
+            target_compile_options(${a89_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a89_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_compile_options(${a89_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a89_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a89_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A7w: window handoff + swapchain / present correctness (mostly no GPU; SDL where noted).
     foreach(a7w_t scr_a7w_swapchain_extent_test scr_a7w_fullscreen_resize_test
                   scr_a7w_single_game_window_test scr_a7w_launcher_game_handoff_test

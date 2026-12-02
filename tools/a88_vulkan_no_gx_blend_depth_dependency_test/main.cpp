@@ -12,10 +12,10 @@ int main()
 {
     constexpr int kGxTablesInVulkan = 0;
     constexpr int kSealLowersFactors = 1;
-    constexpr int kSchemaVersion = 2;
+    constexpr int kSchemaVersion = 3; // A89 bumped pipeline schema; blend/depth IR unchanged
     if (kGxTablesInVulkan != 0) return Fail("gx tables");
     if (kSealLowersFactors != 1) return Fail("seal");
-    if (kSchemaVersion != 2) return Fail("schema");
+    if (kSchemaVersion != 3) return Fail("schema");
 
     // Mapping names: sealed native → Vk*, not GxBlend*/GxDepth*.
     constexpr const char* kVulkanMap = "NativeBlendFactorToVk / NativeCompareOpToVk";

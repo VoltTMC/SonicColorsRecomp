@@ -78,7 +78,7 @@ int main()
     b.pixelFormat = 1;
 
     if (!NativeRender_SealDrawBatch(b)) return Fail("seal");
-    if (!b.nativePipeline || b.nativePipeline->schemaVersion != 2) return Fail("pipe");
+    if (!b.nativePipeline || b.nativePipeline->schemaVersion != 3) return Fail("pipe");
     const NativePipeline::Description snap = *b.nativePipeline;
     if (snap.srcColorFactor != NativePipeline::BlendFactor::SrcAlpha) return Fail("src");
 

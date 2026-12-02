@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-02 — A89: native cull / raster state for Vulkan
+
+**Direct `main`.** GX GEN_MODE / `GfxCull` lower to host `CullMode` at SealPipeline; Vulkan drops `GfxCullHwMode`. Schema v3. A88 blend/depth + A87 shader IR + A86–A81/A5l–A5p/A5q intact. Tests `scr_a89_*`. Docs `A89_NATIVE_RASTER_STATE_IR.md`. No whole-game FPS claim; Win Vulkan **UNVERIFIED**.
+
 ## 2026-12-02 — A88: native blend/depth pipeline state for Vulkan
 
 **Direct `main`.** GX CMODE0/ZMode lower to host `BlendFactor`/`CompareOp` at SealPipeline; Vulkan drops `GxBlend*ToVk`/`GxDepthCompareToVk`. Schema v2. Logic-op bits sealed for identity (Vk logic still off = pre-A88 behaviour). A87–A86/A5l–A5p/A81/A5q intact. Tests `scr_a88_*`. Docs `A88_NATIVE_PIPELINE_STATE_IR.md`. No whole-game FPS claim; Win Vulkan **UNVERIFIED**.

@@ -12,7 +12,7 @@ static int Fail(const char* m)
 int main()
 {
     NativePipeline::Description a{};
-    a.schemaVersion = 2;
+    a.schemaVersion = 3;
     a.blendEnable = 1;
     a.srcColorFactor = NativePipeline::BlendFactor::SrcAlpha;
     a.dstColorFactor = NativePipeline::BlendFactor::OneMinusSrcAlpha;

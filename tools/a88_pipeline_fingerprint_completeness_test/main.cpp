@@ -16,7 +16,7 @@ static void Expect(bool ok, const char* m)
 int main()
 {
     NativePipeline::Description base{};
-    base.schemaVersion = 2;
+    base.schemaVersion = 3;
     base.depthTest = 1;
     base.depthWrite = 1;
     base.depthCompare = NativePipeline::CompareOp::LessOrEqual;

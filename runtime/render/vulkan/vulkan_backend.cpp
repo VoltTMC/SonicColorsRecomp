@@ -176,7 +176,18 @@ static VkFormat HostFormatToVk(NativeVertex::HostFormat f)
     return VK_FORMAT_UNDEFINED;
 }
 
-// A88: map sealed NativePipeline blend/depth enums — no GX factor tables here.
+// A88/A89: map sealed NativePipeline blend/depth/cull enums — no GX tables here.
+static VkCullModeFlags NativeCullModeToVk(NativePipeline::CullMode c)
+{
+    switch (c)
+    {
+    case NativePipeline::CullMode::Front: return VK_CULL_MODE_FRONT_BIT;
+    case NativePipeline::CullMode::Back: return VK_CULL_MODE_BACK_BIT;
+    case NativePipeline::CullMode::None:
+    default: return VK_CULL_MODE_NONE;
+    }
+}
+
 static VkBlendFactor NativeBlendFactorToVk(NativePipeline::BlendFactor f)
 {
     using BF = NativePipeline::BlendFactor;
@@ -1393,7 +1404,8 @@ static bool GxShaderFallbackAllowed()
             LOG_INFO("A87: GX_SHADER_FALLBACK=1 — Vulkan may FromGxKeys (diagnostic)");
         else
             LOG_INFO("A87: sealed NativeShader::Program required (default; no GX-key compile)");
-            LOG_INFO("A88: native blend/depth factors required (no GX tables in Vulkan pipe setup)");
+        LOG_INFO("A88: native blend/depth factors required (no GX tables in Vulkan pipe setup)");
+        LOG_INFO("A89: native CullMode required (no GfxCullHwMode in Vulkan pipe setup)");
     }
     return s != 0;
 }
@@ -1866,13 +1878,8 @@ static VkPipeline GetOrCreatePipe(const PipeKey& key, std::string& error)
 
     VkPipelineRasterizationStateCreateInfo rs{ VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
     rs.polygonMode = VK_POLYGON_MODE_FILL;
-    // Match D3D11: CW fronts. See GfxCullHwMode.
-    {
-        const uint8_t hw = GfxCullHwMode(static_cast<GfxCull>(key.cull));
-        rs.cullMode = hw == 2   ? VK_CULL_MODE_BACK_BIT
-                      : hw == 1 ? VK_CULL_MODE_FRONT_BIT
-                                : VK_CULL_MODE_NONE;
-    }
+    // A89: sealed host CullMode + CW fronts (Colors). No GfxCullHwMode / GfxCull.
+    rs.cullMode = NativeCullModeToVk(key.cull);
     rs.frontFace = key.frontFaceClockwise ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
     rs.lineWidth = 1.0f;
 
@@ -3482,7 +3489,7 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
         return true;
     }
     // A7k: sealed native pipeline identity required.
-    if (!packet.pipeline || packet.pipeline->schemaVersion != 2)
+    if (!packet.pipeline || packet.pipeline->schemaVersion != 3)
     {
         VkGx_NoteUnsupported("missing-native-pipeline");
         return true;

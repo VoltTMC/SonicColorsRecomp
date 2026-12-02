@@ -1,5 +1,5 @@
 #pragma once
-// A7k / A88 — Host-native graphics pipeline description (backend-independent).
+// A7k / A88 / A89 — Host-native graphics pipeline description (backend-independent).
 //
 // Captures immutable pipeline identity: shaders, vertex layout, topology, raster,
 // depth, blend, and colour-target compatibility. Viewport/scissor are dynamic
@@ -7,6 +7,8 @@
 //
 // A88: blend/depth fields are host-semantic. GX BP CMODE0 / ZMode lower at the
 // SealPipeline boundary; Vulkan maps NativePipeline enums only.
+// A89: cull is host-semantic. GX GEN_MODE cull bits / GfxCull lower at SealPipeline;
+// Vulkan maps CullMode only (no GfxCullHwMode).
 #include "native_draw.h"
 #include "native_render_target.h"
 #include "native_shader_ir.h"
@@ -21,11 +23,14 @@ struct GfxDrawBatch;
 namespace NativePipeline
 {
 
+// Host cull mode (which face is discarded). Values match D3D11_CULL_* / prior
+// GfxCullHwMode output: Front = cull front faces, Back = cull back faces.
+// GX GEN_MODE (1=cull back, 2=cull front) lowers via FromGxCullBits — not a cast.
 enum class CullMode : uint8_t
 {
     None = 0,
-    Front = 1,
-    Back = 2,
+    Front = 1, // discard front-facing primitives
+    Back = 2,  // discard back-facing primitives
 };
 
 // Host depth compare (Vulkan-ordered). GX Z-mode bits lower via FromGxDepthCompare.
@@ -87,10 +92,10 @@ enum class LogicOp : uint8_t
 // Immutable pipeline identity. Padding must be zeroed before Intern/Hash.
 struct Description
 {
-    uint8_t schemaVersion = 2; // A88: host blend factors + logic-op fields
+    uint8_t schemaVersion = 3; // A89: host CullMode (+ A88 blend/depth)
     NativeDraw::Topology topology = NativeDraw::Topology::TriangleList;
     CullMode cull = CullMode::None;
-    uint8_t frontFaceClockwise = 1; // Colors: CW fronts
+    uint8_t frontFaceClockwise = 1; // Colors: CW fronts (constant; not guest-toggled)
     uint8_t depthTest = 1;
     uint8_t depthWrite = 1;
     CompareOp depthCompare = CompareOp::LessOrEqual;
@@ -149,6 +154,13 @@ void DecodeBlendMode(uint16_t blendMode, uint8_t& enable, uint8_t& subtract, uin
 
 // A88: GX Z-mode compare bits (0..7) → host CompareOp.
 CompareOp FromGxDepthCompare(uint8_t gxCmp);
+
+// A89: GX GEN_MODE cull bits (0=none, 1=cull back, 2=cull front, 3=all→None;
+// cull-all is early-out at Flush and never seals).
+CullMode FromGxCullBits(uint32_t gxCull);
+
+// A89: Flush-time GfxCull (None/Front/Back) → host CullMode.
+CullMode FromGfxCull(uint8_t gfxCull);
 
 // A88: GX CMODE0 low-16 + dest-alpha capability → host blend/logic fields on `out`.
 // Fills blendEnable, blendSubtract, *Factor, *BlendOp, logicOpEnable, logicOp, hasDestAlpha.

@@ -15,7 +15,7 @@ int main()
     const uint16_t w = (uint16_t)(1u | (5u << 5) | (4u << 8));
     NativePipeline::LowerBlendState(w, true, a);
     NativePipeline::LowerBlendState(w, true, b);
-    a.schemaVersion = b.schemaVersion = 2;
+    a.schemaVersion = b.schemaVersion = 3;
     a.depthCompare = b.depthCompare = NativePipeline::CompareOp::LessOrEqual;
     if (a != b || NativePipeline::Hash(a) != NativePipeline::Hash(b)) return Fail("canon");
 

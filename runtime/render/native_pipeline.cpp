@@ -116,6 +116,23 @@ void DecodeBlendMode(uint16_t blendMode, uint8_t& enable, uint8_t& subtract, uin
 
 CompareOp FromGxDepthCompare(uint8_t gxCmp) { return static_cast<CompareOp>(gxCmp & 7); }
 
+CullMode FromGxCullBits(uint32_t gxCull)
+{
+    // GEN_MODE bits 14..15: 1 = cull back, 2 = cull front (CW fronts).
+    // 3 = cull all → Flush early-outs; treat as None if it ever reaches seal.
+    if (gxCull == 1) return CullMode::Back;
+    if (gxCull == 2) return CullMode::Front;
+    return CullMode::None;
+}
+
+CullMode FromGfxCull(uint8_t gfxCull)
+{
+    // GfxCull already uses host face names (Front=cull front, Back=cull back).
+    if (gfxCull == 1) return CullMode::Front;
+    if (gfxCull == 2) return CullMode::Back;
+    return CullMode::None;
+}
+
 uint8_t LowerColorWriteMask(uint16_t cmode0, bool hasDestAlpha)
 {
     uint8_t mask = 0;
@@ -175,14 +192,15 @@ bool FromSealedBatch(const GfxDrawBatch& batch, uint64_t vsKeyHash, uint64_t psK
                      std::string* error)
 {
     std::memset(&out, 0, sizeof(out));
-    out.schemaVersion = 2;
+    out.schemaVersion = 3;
 
     if (batch.nativeDraw)
         out.topology = batch.nativeDraw->topology;
     else
         out.topology = NativeDraw::TopologyFromUint8((uint8_t)batch.topo);
 
-    out.cull = static_cast<CullMode>(batch.cull);
+    // A89: explicit GfxCull → host CullMode (Flush already applied GfxCullFromGx).
+    out.cull = FromGfxCull(static_cast<uint8_t>(batch.cull));
     out.frontFaceClockwise = 1;
     out.depthTest = batch.depthTest ? 1 : 0;
     out.depthWrite = batch.depthWrite ? 1 : 0;
@@ -226,7 +244,7 @@ bool FromSealedBatch(const GfxDrawBatch& batch, uint64_t vsKeyHash, uint64_t psK
         if (error) *error = "NativePipeline: missing vertex layout";
         return false;
     }
-    if (out.schemaVersion != 2)
+    if (out.schemaVersion != 3)
     {
         s_stats.fails++;
         if (error) *error = "NativePipeline: bad schema";
