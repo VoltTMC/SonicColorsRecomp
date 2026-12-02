@@ -11,6 +11,7 @@
 #include "../kernel/memory.h"
 #include "../log.h"
 #include "../platform/platform.h"
+#include "../render/native_transform.h"
 
 #include <atomic>
 #include <cstdint>
@@ -227,12 +228,15 @@ void Render_Flush();
 static void LoadXF(uint32_t addr, uint32_t count, const uint8_t* data)
 {
     Render_Flush();
+    // A86: XF mem through NativeTransform (mirrors g_gx); xfregs stay on g_gx.
     for (uint32_t i = 0; i < count; i++)
     {
-        uint32_t a = addr + i;
-        uint32_t v = BE32(data + 4 * i);
-        if (a < 0x1000) g_gx.xfmem[a] = v;
-        else if (a < 0x1100) g_gx.xfregs[a - 0x1000] = v;
+        const uint32_t a = addr + i;
+        const uint32_t v = BE32(data + 4 * i);
+        if (a < 0x1000)
+            NativeTransform::WriteWords(a, 1, &v);
+        else if (a < 0x1100)
+            g_gx.xfregs[a - 0x1000] = v;
     }
     Render_OnXF(addr, count, false);
 }
@@ -280,6 +284,7 @@ void GX_ApplyIndexedXf(int array, uint32_t index, uint32_t size, uint32_t addr)
 
     bool payloadChanged = true;
     const uint64_t tGuest0 = prof ? Platform_PerfCounter() : 0;
+    uint32_t hostWords[16];
     if (useInterp)
     {
         for (uint32_t i = 0; i < 12; i++)
@@ -290,67 +295,32 @@ void GX_ApplyIndexedXf(int array, uint32_t index, uint32_t size, uint32_t addr)
                 uint32_t u;
             } c;
             c.f = interp[i];
-            g_gx.xfmem[(addr + i) & 0xFFF] = c.u;
+            hostWords[i] = c.u;
         }
         for (uint32_t i = 12; i < size; i++)
-            g_gx.xfmem[(addr + i) & 0xFFF] = BE32(src + 4 * i);
+            hostWords[i] = BE32(src + 4 * i);
+        payloadChanged = NativeTransform::WriteWords(addr, size, hostWords);
         A3u_NotePlayerXfRow(addr, size);
         payloadChanged = true;
     }
-    else if (!applyOpt)
-    {
-        // Pre-A5i write path. When profiling, detect identical payloads without skipping OnXF.
-        if (prof)
-        {
-            payloadChanged = false;
-            for (uint32_t i = 0; i < size; i++)
-            {
-                const uint32_t v = BE32(src + 4 * i);
-                uint32_t& dst = g_gx.xfmem[(addr + i) & 0xFFF];
-                if (dst != v) payloadChanged = true;
-                dst = v;
-            }
-        }
-        else
-        {
-            for (uint32_t i = 0; i < size; i++)
-                g_gx.xfmem[(addr + i) & 0xFFF] = BE32(src + 4 * i);
-            payloadChanged = true;
-        }
-        A3u_OnIndexedXf(guestEa, addr, size);
-    }
     else
     {
-        // A5i APPLY: aligned bswap + compare-before-write; identical ⇒ skip OnXF/dirty.
-        payloadChanged = false;
+        // A86: guest BE → host words → NativeTransform (mirrors g_gx.xfmem).
         const bool aligned = ((uintptr_t)src & 3u) == 0;
         if (aligned)
         {
             const uint32_t* s32 = reinterpret_cast<const uint32_t*>(src);
             for (uint32_t i = 0; i < size; i++)
-            {
-                const uint32_t v = __builtin_bswap32(s32[i]);
-                uint32_t& dst = g_gx.xfmem[(addr + i) & 0xFFF];
-                if (dst != v)
-                {
-                    dst = v;
-                    payloadChanged = true;
-                }
-            }
+                hostWords[i] = __builtin_bswap32(s32[i]);
         }
         else
         {
             for (uint32_t i = 0; i < size; i++)
-            {
-                const uint32_t v = BE32(src + 4 * i);
-                uint32_t& dst = g_gx.xfmem[(addr + i) & 0xFFF];
-                if (dst != v)
-                {
-                    dst = v;
-                    payloadChanged = true;
-                }
-            }
+                hostWords[i] = BE32(src + 4 * i);
         }
+        payloadChanged = NativeTransform::WriteWords(addr, size, hostWords);
+        if (!applyOpt && !prof)
+            payloadChanged = true; // pre-A5i: always treat as changed for OnXF
         A3u_OnIndexedXf(guestEa, addr, size);
     }
     const uint64_t guestNs = nsSince(tGuest0);

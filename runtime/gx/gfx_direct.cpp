@@ -8,6 +8,7 @@
 #include "../kernel/memory.h"
 #include "../log.h"
 #include "../platform/platform.h"
+#include "../render/native_transform.h"
 
 #include <atomic>
 #include <cstring>
@@ -231,12 +232,15 @@ void ApplyXf(const TypedCmd& c)
 {
     const uint64_t t0 = GfxNative_ProfEnabled() ? MonoNs() : 0;
     Render_Flush();
+    // A86: typed Imm XF mem → NativeTransform; xfregs remain on g_gx.
     for (uint32_t i = 0; i < c.count; i++)
     {
         const uint32_t a = c.addr + i;
         const uint32_t v = c.words[i];
-        if (a < 0x1000) g_gx.xfmem[a] = v;
-        else if (a < 0x1100) g_gx.xfregs[a - 0x1000] = v;
+        if (a < 0x1000)
+            NativeTransform::WriteWords(a, 1, &v);
+        else if (a < 0x1100)
+            g_gx.xfregs[a - 0x1000] = v;
     }
     Render_OnXF(c.addr, c.count, false);
     if (GfxNative_ProfEnabled())

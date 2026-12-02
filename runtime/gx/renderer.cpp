@@ -11,6 +11,7 @@
 #include "vk/vk_gx.h"
 #include "gfx_native.h"
 #include "hires.h"
+#include "../render/native_transform.h"
 #include "../platform/window.h"
 #include "../tas/tas.h"
 #include "../debug/a2g_natural_trace.h"
@@ -781,8 +782,31 @@ static bool FlushVulkan()
     }
     batch.indices = s_indices.data();
     batch.indexCount = (uint32_t)s_indices.size();
-    // A7i: SealGeom adopts pending packed verts; A7h packs HostVertex if needed.
-    batch.xfmem = reinterpret_cast<const float*>(g_gx.xfmem);
+    // A86: draw XF from authoritative NativeTransform (never mutable g_gx on hot path).
+    // SCR_A86_NATIVE_TRANSFORM=0 restores legacy pointer for A/B.
+    {
+        static int s_a86Logged = 0;
+        if (NativeTransform::Enabled())
+        {
+            batch.xfmem = NativeTransform::FloatMem();
+            NativeTransform::Live().stats.drawBindNative++;
+            if (!s_a86Logged)
+            {
+                LOG_INFO("A86: NATIVE_TRANSFORM=1 (default) — Flush XF from NativeTransform::FloatMem");
+                s_a86Logged = 1;
+            }
+        }
+        else
+        {
+            batch.xfmem = reinterpret_cast<const float*>(g_gx.xfmem);
+            NativeTransform::Live().stats.drawBindLegacy++;
+            if (!s_a86Logged)
+            {
+                LOG_INFO("A86: NATIVE_TRANSFORM=0 — Flush XF from g_gx.xfmem (legacy)");
+                s_a86Logged = 1;
+            }
+        }
+    }
     // A4n: D3D uploads 0x680 floats; Vulkan previously copied 0x1000 (xfregs live elsewhere).
     // SCR_A4N_XF_FULL=1 restores the A4m 0x1000 payload for A/B byte comparisons.
     {

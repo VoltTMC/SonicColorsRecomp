@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-02 — A86: native transform state for Vulkan draws
+
+**Direct `main`.** Authoritative `NativeTransform` XF mem store; FIFO/typed Imm+Idx writers update it (mirror `g_gx.xfmem` for compat). Flush binds `FloatMem()` by default (`SCR_A86_NATIVE_TRANSFORM=0` legacy). Seal/Vulkan unchanged aside from source pointer. A84/A85/A5l–A5p/A81/A5q intact. Tests `scr_a86_*`. Docs `A86_NATIVE_TRANSFORM_STATE.md`. No whole-game FPS claim; Win Vulkan **UNVERIFIED**.
+
 ## 2026-12-02 — A85: Tex/Light indexed XF typed front-end
 
 **Direct `main`.** Audit: no SNCP8P SDK writers for `0x30`/`0x38`; outdoor `op30` ≈ DL-equal to `0x20`/`0x28`, `op38=0`. No invented PPC overrides. Formalised typed banks via `GfxNative_MakeTexMtxIndx` / `MakeLightObjIndx` / `EnqueueIndexedXfCmd`; FIFO/DL `LoadIndexedXF` → `MakeFromFifo` → same apply. `SCR_A5H_DIRECT_INDEXED_XF_EXT` default ON. A84 ordering preserved. Tests `scr_a85_*`. Docs `A85_INDEXED_TEX_LIGHT_XF.md`. A5l–A5p/A81/A5q intact. No whole-game FPS claim; Win Vulkan **UNVERIFIED**.

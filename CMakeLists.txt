@@ -1179,6 +1179,28 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A86: authoritative native transform state for Pos/Nrm draw path.
+    foreach(a86_t scr_a86_native_transform_state_test
+                  scr_a86_indexed_xf_native_state_equivalence_test
+                  scr_a86_immediate_indexed_transform_consistency_test
+                  scr_a86_fifo_typed_transform_ordering_test
+                  scr_a86_display_list_transform_equivalence_test
+                  scr_a86_matrix_bank_index_selection_test
+                  scr_a86_draw_transform_snapshot_isolation_test
+                  scr_a86_vertex_matrix_index_native_consumption_test
+                  scr_a86_transform_state_no_legacy_hotpath_test)
+        string(REPLACE "scr_" "" a86_dir "${a86_t}")
+        add_executable(${a86_t} EXCLUDE_FROM_ALL tools/${a86_dir}/main.cpp)
+        if(LINUX)
+            target_compile_options(${a86_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a86_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a86_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A7w: window handoff + swapchain / present correctness (mostly no GPU; SDL where noted).
     foreach(a7w_t scr_a7w_swapchain_extent_test scr_a7w_fullscreen_resize_test
                   scr_a7w_single_game_window_test scr_a7w_launcher_game_handoff_test

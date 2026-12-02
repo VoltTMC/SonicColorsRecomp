@@ -31,6 +31,8 @@ struct VertexLayout
 
 void GX_ComputeLayout(int vat, VertexLayout& l);
 
+// Reads XF mem. Prefer NativeTransform::WordMem() on the draw path; this helper
+// remains for compatibility (mirror stays coherent via NativeTransform::WriteWords).
 inline float XFFloat(uint32_t idx)
 {
     union { uint32_t u; float f; } c;

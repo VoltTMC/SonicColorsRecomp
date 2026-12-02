@@ -113,7 +113,9 @@ struct GfxDrawBatch
     const NativePipeline::Description* nativePipeline = nullptr;
 
     // After NativeRender_SealDrawBatch (A7a): host XF snapshot (never g_gx.xfmem).
-    // Flush may temporarily set g_gx.xfmem; Seal retargets before Vulkan records.
+    // A86: Flush binds NativeTransform::FloatMem(); Seal copies into a sealed slot
+    // before Vulkan records. Legacy SCR_A86_NATIVE_TRANSFORM=0 may bind g_gx.xfmem
+    // only until seal.
     const float* xfmem = nullptr;
     uint32_t xfFloatCount = 0x680; // A4n: match D3D SSBO/SRV size (matrices/lights); xfregs are separate
     bool xfDirty = true;
