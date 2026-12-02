@@ -170,7 +170,13 @@ bool GfxNative_EnqueueXfImm(uint32_t addr, uint32_t count, const uint32_t* words
 // Ordered typed BP write (full word = reg<<24 | val24). afterFifoW captured inside.
 bool GfxNative_EnqueueBp(uint32_t word);
 
-void GfxNative_DrainReady(size_t fifoBytesConsumedTotal);
+// Apply typed cmds with afterFifoW <= fifoBytesDecoded. Watermark must be the
+// count of FIFO bytes *decoded* (not merely copied from the ring); indexed XF
+// reads CP array base/stride at apply time and requires prior CP writes first.
+void GfxNative_DrainReady(size_t fifoBytesDecoded);
+
+// Peek head typed-cmd watermark (false if ring empty).
+bool GfxNative_PeekTypedAfterFifoW(size_t& outAfterFifoW);
 
 void GfxNative_NoteGather(uint64_t bytes, uint64_t ns);
 // topLevel: false when RunCommands is executing a display list body.

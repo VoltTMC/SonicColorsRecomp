@@ -530,7 +530,16 @@ bool GfxNative_EnqueueXfImm(uint32_t addr, uint32_t count, const uint32_t* words
 
 bool GfxNative_EnqueueBp(uint32_t word) { return EnqueueBpWord(word); }
 
-void GfxNative_DrainReady(size_t fifoBytesConsumedTotal)
+bool GfxNative_PeekTypedAfterFifoW(size_t& outAfterFifoW)
+{
+    const uint32_t r = s_typedR.load(std::memory_order_relaxed);
+    const uint32_t w = s_typedW.load(std::memory_order_acquire);
+    if (r == w) return false;
+    outAfterFifoW = s_typed[r % kTypedCap].afterFifoW;
+    return true;
+}
+
+void GfxNative_DrainReady(size_t fifoBytesDecoded)
 {
     for (;;)
     {
@@ -538,7 +547,7 @@ void GfxNative_DrainReady(size_t fifoBytesConsumedTotal)
         uint32_t w = s_typedW.load(std::memory_order_acquire);
         if (r == w) return;
         const TypedCmd& c = s_typed[r % kTypedCap];
-        if (c.afterFifoW > fifoBytesConsumedTotal) return;
+        if (c.afterFifoW > fifoBytesDecoded) return;
         if (c.kind == TypedKind::Bp) ApplyBp(c);
         else if (c.kind == TypedKind::XfIdx) ApplyXfIdx(c);
         else ApplyXf(c);

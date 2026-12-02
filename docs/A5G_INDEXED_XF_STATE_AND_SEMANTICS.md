@@ -32,7 +32,7 @@ Shared entry: `GX_ApplyIndexedXf`. Also runs A2b capture, PoseInterp override, A
 
 ## Ordering
 
-Typed cmds drain when `afterFifoW <= fifoBytesConsumed`. CP `SetArrayBase`/`Stride` via FIFO therefore apply before a subsequent direct Indx enqueue that observed a later gather watermark.
+**A84:** Typed cmds drain when `afterFifoW <= fifoBytesDecoded` (bytes actually decoded by `RunCommands`, not merely copied from the ring). `ProcessFifoAndTyped` interleaves decode and drain so CP `SetArrayBase`/`Stride` in the same publish batch are applied before a subsequent direct Indx load. Pre-A84 drained against the publish watermark before decode, which could apply indexed XF with a stale CP base.
 
 ## Display lists
 

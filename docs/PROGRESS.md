@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-02 — A84: fix indexed-XF drain vs FIFO decode ordering
+
+**Direct `main`.** A83 default-on direct idx XF could apply before CP array updates in the same publish batch were decoded, loading matrices from the wrong guest base (jumbled/swapped model transforms). Fix: `s_fifoDecodedW` + interleaved `ProcessFifoAndTyped`; direct path stays default-on. Tests `scr_a84_*`. Docs `A84_INDEXED_XF_MATRIX_ROUTING.md`. A5l–A5p on; A81/A5q intact. No whole-game FPS claim; Win Vulkan **UNVERIFIED**.
+
 ## 2026-12-02 — A83: native GX front-end (indexed XF default-on)
 
 **Direct `main`.** Audit selected indexed XF (A5g–A5k) as the highest-value remaining FIFO encode/decode hot path. Default-on: `SCR_A5G_DIRECT_INDEXED_XF`, `SCR_A5H_INDEXED_XF_PLAYBACK`, `SCR_A5I_INDEXED_XF_APPLY`, `SCR_A5J_INDEXED_XF_DISPATCH`, `SCR_A5K_INDEXED_XF_FLUSH_OPT` (`=0` disables). Canonical `GfxNativeIndexedXfCmd` shared by direct SDK and FIFO `LoadIndexedXF`. A5h-EXT / `0x30`/`0x38` stay FIFO. A5l–A5p default-on; A81 sticky + A82 A5q CLOSED preserved. Tests `scr_a83_native_indexed_xf_path_test` + A5g–A5k/A81. Docs `A83_NATIVE_GX_FRONTEND.md`. No whole-game FPS claim; Win Vulkan **UNVERIFIED**.

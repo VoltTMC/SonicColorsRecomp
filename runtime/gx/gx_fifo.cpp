@@ -13,6 +13,7 @@
 #include "../platform/platform.h"
 
 #include <atomic>
+#include <cstdint>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -413,7 +414,7 @@ static void LoadBP(uint32_t word)
     GX_ApplyBpWord(word);
 }
 
-static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList);
+static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList, uint64_t maxCases = UINT64_MAX);
 
 static uint32_t s_curDL = 0, s_curDLSize = 0;   // for diagnostics
 static int s_dlDepth = 0;
@@ -433,10 +434,12 @@ static void CallDisplayList(uint32_t addr, uint32_t size)
 }
 
 // Returns number of bytes consumed (only complete commands are consumed).
-static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList)
+// maxCases: stop after this many non-NOP switch cases (1 = single GP command / bulk idx run).
+static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList, uint64_t maxCases)
 {
     size_t pos = 0;
     uint64_t cmds = 0;
+    uint64_t cases = 0;
     const bool prof = GfxNative_ProfEnabled();
     const bool catProf = GfxNative_DecodeProfEnabled();
     const uint64_t t0 = prof ? Platform_PerfCounter() : 0;
@@ -451,7 +454,7 @@ static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList)
             GfxNative_NoteDecode(ret, cmds, nsSince(t0), !inDisplayList);
         return ret;
     };
-    while (pos < n)
+    while (pos < n && cases < maxCases)
     {
         const uint8_t* c = p + pos;
         size_t left = n - pos;
@@ -475,6 +478,7 @@ static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList)
             if (catProf) GfxNative_NoteDecodeCat(GfxDecodeCat::Cp, nsSince(tc));
             GfxNative_NoteOpcode(op);
             cmds++;
+            cases++;
             pos += need;
             continue;
         }
@@ -490,6 +494,7 @@ static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList)
             if (catProf) GfxNative_NoteDecodeCat(GfxDecodeCat::XfImm, nsSince(tc));
             GfxNative_NoteOpcode(op);
             cmds++;
+            cases++;
             pos += need;
             continue;
         }
@@ -551,6 +556,7 @@ static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList)
                 GfxNative_NoteIndexedXfDispatch(excl, run / 5, noteNs);
             }
             if (catProf) GfxNative_NoteDecodeCat(GfxDecodeCat::XfIdx, nsSince(tc));
+            cases++;
             pos += run;
             continue;
         }
@@ -568,13 +574,16 @@ static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList)
             }
             GfxNative_NoteOpcode(op);
             cmds++;
+            cases++;
             pos += need;
             continue;
         }
         case 0x44:   // unknown metrics
+            cases++;
             pos += 1;
             continue;
         case 0x48:   // invalidate vertex cache
+            cases++;
             pos += 1;
             continue;
         case 0x61:
@@ -586,6 +595,7 @@ static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList)
             if (catProf) GfxNative_NoteDecodeCat(GfxDecodeCat::Bp, nsSince(tc));
             GfxNative_NoteOpcode(op);
             cmds++;
+            cases++;
             pos += need;
             continue;
         }
@@ -634,6 +644,7 @@ static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList)
                 }
                 GfxNative_NoteOpcode(op);
                 cmds++;
+                cases++;
                 pos += need;
                 continue;
             }
@@ -659,16 +670,70 @@ static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList)
     return finish(pos);
 }
 
-static void ProcessFifo()
+// Absolute FIFO-byte decode cursor in s_localW space (A84). Typed afterFifoW compares
+// against this — not the ring publish watermark — so CP array updates decode before
+// direct indexed XF that depends on them.
+static size_t s_fifoDecodedW = 0;
+
+static void CompactFifo()
 {
-    size_t avail = s_fifo.size() - s_fifoPos;
-    size_t used = RunCommands(s_fifo.data() + s_fifoPos, avail, false);
-    s_fifoPos += used;
     if (s_fifoPos > 1 << 20 || s_fifoPos == s_fifo.size())
     {
-        s_fifo.erase(s_fifo.begin(), s_fifo.begin() + s_fifoPos);
+        s_fifo.erase(s_fifo.begin(), s_fifo.begin() + (std::ptrdiff_t)s_fifoPos);
         s_fifoPos = 0;
     }
+}
+
+// A84: interleave FIFO decode with typed-cmd drain so afterFifoW means "decoded".
+static void ProcessFifoAndTyped()
+{
+    for (;;)
+    {
+        GfxNative_DrainReady(s_fifoDecodedW);
+
+        const size_t avail = s_fifo.size() - s_fifoPos;
+        if (avail == 0) break;
+
+        size_t nextWm = 0;
+        size_t limit = avail;
+        if (GfxNative_PeekTypedAfterFifoW(nextWm) && nextWm > s_fifoDecodedW)
+        {
+            const size_t until = nextWm - s_fifoDecodedW;
+            if (until < limit) limit = until;
+        }
+        if (limit == 0)
+        {
+            // Watermark at decoded cursor — DrainReady above should have applied.
+            // Avoid spinning if a typed cmd somehow disagrees.
+            break;
+        }
+
+        // Decode one GP case at a time when a typed cmd is pending so we can drain
+        // immediately after CP/XF/BP that precede it. When no typed cmds, decode freely.
+        const uint64_t maxCases = GfxNative_PeekTypedAfterFifoW(nextWm) ? 1ull : UINT64_MAX;
+        size_t used = RunCommands(s_fifo.data() + s_fifoPos, limit, false, maxCases);
+        if (used == 0)
+        {
+            // Incomplete command in the limited window — finish that one command past wm.
+            if (limit < avail)
+            {
+                used = RunCommands(s_fifo.data() + s_fifoPos, avail, false, 1ull);
+                if (used == 0) break;
+            }
+            else
+                break;
+        }
+        s_fifoPos += used;
+        s_fifoDecodedW += used;
+    }
+    GfxNative_DrainReady(s_fifoDecodedW);
+    CompactFifo();
+}
+
+static void ProcessFifo()
+{
+    // Legacy entry: keep decode+drain ordering for callers that expect FIFO-only.
+    ProcessFifoAndTyped();
 }
 
 static inline void AdvanceWptr(uint32_t bytes)
@@ -729,10 +794,10 @@ static void GpuThread()
         if (A2b_FifoCaptureEnabled() && n > 0 && !Render_ReplayIsolationActive())
             A2b_OnFifoSubmission(s_fifo.data() + before, n);
         s_ringR.store(w, std::memory_order_release);
-        // A5a: apply typed XF cmds whose watermark ≤ consumed FIFO bytes, then decode.
-        GfxNative_DrainReady(w);
-        ProcessFifo();
-        GfxNative_DrainReady(w);
+        // A84: decode FIFO interleaved with typed drain (afterFifoW = decoded bytes).
+        // Pre-A84 drained against the ring publish watermark *before* ProcessFifo, so
+        // direct indexed XF could read stale CP_ARRAY_BASE/STRIDE from the same batch.
+        ProcessFifoAndTyped();
     }
 }
 
@@ -841,7 +906,6 @@ static inline void Gather(const uint8_t* b, int n)
         else
         {
             ProcessFifo();
-            GfxNative_DrainReady(s_localW);
         }
     }
 }
@@ -891,10 +955,7 @@ void GX_FifoPublishPending()
     }
     if (s_threadStarted) Publish();
     else
-    {
         ProcessFifo();
-        GfxNative_DrainReady(s_localW);
-    }
 }
 void GX_FifoSkipPipeBytes(uint32_t bytes)
 {
@@ -912,8 +973,5 @@ void GX_FifoWakeGpu()
 {
     if (s_threadStarted && s_gpuSleeping.load()) s_gpuWake->Set();
     else if (!s_threadStarted)
-    {
         ProcessFifo();
-        GfxNative_DrainReady(s_localW);
-    }
 }

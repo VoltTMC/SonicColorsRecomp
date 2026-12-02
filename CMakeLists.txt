@@ -1134,6 +1134,28 @@ if(WIN32 OR LINUX)
                           RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
                           RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
 
+    # A84: indexed XF routing / decode-before-drain ordering.
+    foreach(a84_t scr_a84_indexed_xf_direct_fifo_equivalence_test
+                  scr_a84_indexed_xf_bank_selection_test
+                  scr_a84_indexed_xf_matrix_index_test
+                  scr_a84_indexed_xf_payload_layout_test
+                  scr_a84_indexed_xf_command_order_test
+                  scr_a84_indexed_xf_ring_wraparound_test
+                  scr_a84_indexed_xf_fifo_fallback_test
+                  scr_a84_draw_matrix_snapshot_isolation_test
+                  scr_a84_vertex_matrix_index_selection_test)
+        string(REPLACE "scr_" "" a84_dir "${a84_t}")
+        add_executable(${a84_t} EXCLUDE_FROM_ALL tools/${a84_dir}/main.cpp)
+        if(LINUX)
+            target_compile_options(${a84_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a84_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a84_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A7w: window handoff + swapchain / present correctness (mostly no GPU; SDL where noted).
     foreach(a7w_t scr_a7w_swapchain_extent_test scr_a7w_fullscreen_resize_test
                   scr_a7w_single_game_window_test scr_a7w_launcher_game_handoff_test

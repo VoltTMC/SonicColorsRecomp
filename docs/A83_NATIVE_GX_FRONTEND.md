@@ -69,10 +69,11 @@ Canonical apply remains one function; no second XF state machine.
 
 ## State ownership and ordering
 
-- Typed commands ordered by `afterFifoW` against gather-pipe consume
-- Guest matrix arrays read at **apply** time from CP base/stride (matches FIFO vs prior CP writes)
+- Typed commands ordered by `afterFifoW` against **decoded** FIFO bytes (A84 interleaved drain; not ring-publish-only)
+- Guest matrix arrays read at **apply** time from CP base/stride after prior CP writes in the same batch are decoded
 - Draw packets still seal XF from `g_gx` at submission (A7a+)
 - A5l sticky + A81 `InvalidateStickyDesc` after EFB-copy unchanged
+- See `docs/A84_INDEXED_XF_MATRIX_ROUTING.md` for the A83→A84 transform-corruption fix
 
 ## Tests
 
