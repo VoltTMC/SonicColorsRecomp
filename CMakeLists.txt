@@ -1469,6 +1469,43 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A93: native indexed-XF execution for texture-matrix / light-object (no compat decode).
+    foreach(a93_t scr_a93_indexed_texture_xf_native_execution_test
+                  scr_a93_indexed_light_xf_native_execution_test
+                  scr_a93_cp_array_base_stride_resolve_test
+                  scr_a93_index_effective_address_test
+                  scr_a93_guest_memory_endian_bounds_test
+                  scr_a93_xf_destination_words_test
+                  scr_a93_direct_fifo_equivalence_test
+                  scr_a93_interleaved_cp_base_before_typed_test
+                  scr_a93_interleaved_stride_before_typed_test
+                  scr_a93_later_fifo_no_leak_test
+                  scr_a93_overlapping_xf_order_test
+                  scr_a93_guest_memory_mutation_timing_test
+                  scr_a93_writewords_authoritative_test
+                  scr_a93_gx_xfmem_mirror_only_test
+                  scr_a93_no_compat_decoder_normal_path_test
+                  scr_a93_unsupported_invalid_diagnostics_test
+                  scr_a93_a84_mixed_order_regression_test
+                  scr_a93_a85_typed_indexed_regression_test
+                  scr_a93_a86_transform_ownership_test
+                  scr_a93_vulkan_no_live_gx_dependency_test)
+        string(REPLACE "scr_" "" a93_dir "${a93_t}")
+        add_executable(${a93_t} EXCLUDE_FROM_ALL tools/${a93_dir}/main.cpp)
+        if(LINUX)
+            target_compile_options(${a93_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a93_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_compile_options(${a93_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a93_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a93_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A7w: window handoff + swapchain / present correctness (mostly no GPU; SDL where noted).
     foreach(a7w_t scr_a7w_swapchain_extent_test scr_a7w_fullscreen_resize_test
                   scr_a7w_single_game_window_test scr_a7w_launcher_game_handoff_test

@@ -65,6 +65,12 @@ uint64_t MonoNs()
     return Platform_PerfCounter() * 1000000000ull / freq;
 }
 
+// Hot counter updates: relaxed atomics (GX-thread writers; LogStats may tear slightly).
+static inline void AtomicAddU64(uint64_t& v, uint64_t n)
+{
+    __atomic_fetch_add(&v, n, __ATOMIC_RELAXED);
+}
+
 void EnsureFlags()
 {
     if (s_direct < 0)
@@ -264,9 +270,13 @@ void ApplyBp(const TypedCmd& c)
 void ApplyXfIdx(const TypedCmd& c)
 {
     const uint64_t t0 = GfxNative_ProfEnabled() ? MonoNs() : 0;
-    const int array = (int)c.words[0];
-    const uint32_t index = c.words[1];
-    GX_ApplyIndexedXf(array, index, c.count, c.addr);
+    GfxNativeIndexedXfCmd cmd{};
+    cmd.array = (int)c.words[0];
+    cmd.index = c.words[1];
+    cmd.size = c.count;
+    cmd.xfAddr = c.addr & 0xFFF;
+    cmd.op = GfxNative_IndexedXfOpOfArray(cmd.array);
+    GfxNative_ApplyIndexedXfCmd(cmd);
     if (GfxNative_ProfEnabled())
     {
         std::lock_guard lk(s_statsMu);
@@ -493,9 +503,54 @@ bool GfxNative_EnqueueIndexedXfCmd(const GfxNativeIndexedXfCmd& in)
     return true;
 }
 
-void GfxNative_ApplyIndexedXfCmd(const GfxNativeIndexedXfCmd& cmd)
+bool GfxNative_ResolveIndexedXfCp(GfxNativeIndexedXfCmd& cmd)
 {
-    GX_ApplyIndexedXf(cmd.array, cmd.index, cmd.size, cmd.xfAddr);
+    const uint64_t t0 = GfxNative_ProfEnabled() ? MonoNs() : 0;
+    if (cmd.array < 0 || cmd.array >= 16 || cmd.size == 0 || cmd.size > 16)
+    {
+        AtomicAddU64(s_stats.idxXfInvalid, 1);
+        cmd.cpResolved = 0;
+        return false;
+    }
+    cmd.arrayBase = g_gx.cp[CP_ARRAY_BASE + cmd.array];
+    cmd.stride = g_gx.cp[CP_ARRAY_STRIDE + cmd.array];
+    cmd.guestEa = cmd.arrayBase + cmd.index * cmd.stride;
+    cmd.xfAddr &= 0xFFF;
+    if (!cmd.op) cmd.op = GfxNative_IndexedXfOpOfArray(cmd.array);
+    cmd.cpResolved = 1;
+    if (GfxNative_ProfEnabled())
+        AtomicAddU64(s_stats.idxXfCpResolveNs, MonoNs() - t0);
+    return true;
+}
+
+bool GfxNative_ExecuteIndexedXfNative(const GfxNativeIndexedXfCmd& cmd)
+{
+    if (!cmd.cpResolved)
+    {
+        AtomicAddU64(s_stats.idxXfUnresolved, 1);
+        return false;
+    }
+    if (cmd.array < 0 || cmd.array >= 16 || cmd.size == 0 || cmd.size > 16)
+    {
+        AtomicAddU64(s_stats.idxXfInvalid, 1);
+        return false;
+    }
+    GX_ExecuteIndexedXfResolved(cmd);
+    return true;
+}
+
+void GfxNative_ApplyIndexedXfCmd(const GfxNativeIndexedXfCmd& in)
+{
+    // A93: Resolve CP at ordered apply (A84 watermark already satisfied), then native execute.
+    // Does not enter GX_ApplyIndexedXf (compat/oracle entry).
+    const uint64_t tPrep0 = GfxNative_ProfEnabled() ? MonoNs() : 0;
+    GfxNativeIndexedXfCmd cmd = in;
+    if (!GfxNative_ResolveIndexedXfCp(cmd))
+        return;
+    const uint64_t resolveNs = GfxNative_ProfEnabled() ? (MonoNs() - tPrep0) : 0;
+    if (!GfxNative_ExecuteIndexedXfNative(cmd))
+        return;
+    GfxNative_NoteIndexedXfNativeApply(cmd.array, resolveNs, resolveNs);
 }
 
 bool GfxNative_IndexedXfPlaybackOptEnabled()
@@ -570,6 +625,10 @@ void GfxNative_LogStats(const char* tag)
              "onXfMs={:.1f} flushMs={:.1f}",
              tag ? tag : "stats", s.idxXfApply, s.idxXfGuestBytes, s.idxXfIdentical, s.idxXfChanged,
              s.idxXfApplyNs / 1e6, s.idxXfGuestNs / 1e6, s.idxXfOnXfNs / 1e6, s.idxXfFlushNs / 1e6);
+    LOG_INFO("A93-{}: nativeApply={} nativeTex={} nativeLight={} compatApply={} invalid={} unresolved={} "
+             "cpResolveMs={:.3f} nativePrepMs={:.3f}",
+             tag ? tag : "stats", s.idxXfNativeApply, s.idxXfNativeTex, s.idxXfNativeLight, s.idxXfCompatApply,
+             s.idxXfInvalid, s.idxXfUnresolved, s.idxXfCpResolveNs / 1e6, s.idxXfNativePrepNs / 1e6);
     LOG_INFO("A5j-{}: dispatchRuns={} dispatchCmds={} dispatchMs={:.1f} noteMs={:.1f} "
              "xfIdxInclusiveMs={:.1f}",
              tag ? tag : "stats", s.idxXfDispatchRuns, s.idxXfDispatchCmds, s.idxXfDispatchNs / 1e6,
@@ -621,12 +680,6 @@ void GfxNative_DrainReady(size_t fifoBytesDecoded)
         else ApplyXf(c);
         s_typedR.store(r + 1, std::memory_order_release);
     }
-}
-
-// Hot counter updates: relaxed atomics (GX-thread writers; LogStats may tear slightly).
-static inline void AtomicAddU64(uint64_t& v, uint64_t n)
-{
-    __atomic_fetch_add(&v, n, __ATOMIC_RELAXED);
 }
 
 void GfxNative_NoteGather(uint64_t bytes, uint64_t ns)
@@ -720,6 +773,22 @@ void GfxNative_NoteIndexedXfApply(uint32_t guestBytes, bool identical, bool call
     AtomicAddU64(s_stats.idxXfOnXfNs, onXfNs);
     AtomicAddU64(s_stats.idxXfApplyNs, applyNs);
     AtomicAddU64(s_stats.idxXfFlushNs, flushNs);
+}
+
+void GfxNative_NoteIndexedXfCompatApply()
+{
+    AtomicAddU64(s_stats.idxXfCompatApply, 1);
+}
+
+void GfxNative_NoteIndexedXfNativeApply(int array, uint64_t resolveNs, uint64_t prepNs)
+{
+    AtomicAddU64(s_stats.idxXfNativeApply, 1);
+    if (array == 14) AtomicAddU64(s_stats.idxXfNativeTex, 1);
+    else if (array == 15) AtomicAddU64(s_stats.idxXfNativeLight, 1);
+    // Timing only when profiling; prepNs is a small MonoNs delta (never wrap-add).
+    if (GfxNative_ProfEnabled() && prepNs < 100000000ull)
+        AtomicAddU64(s_stats.idxXfNativePrepNs, prepNs);
+    (void)resolveNs;
 }
 
 void GfxNative_NoteIndexedXfFifoBatch(uint64_t op20, uint64_t op28, uint64_t op30, uint64_t op38,

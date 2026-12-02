@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-02 — A93: native indexed-XF execution (tex/light)
+
+**Direct `main`.** Tex/Light (and shared Pos/Nrm) indexed XF: Resolve CP at A84-ordered apply → `ExecuteIndexedXfNative` → `NativeTransform::WriteWords`. Normal path no longer enters `GX_ApplyIndexedXf` (compat/oracle only). Guest mem still read at execute. Tests `scr_a93_*`. Docs `A93_NATIVE_INDEXED_XF_EXECUTION.md`. A92–A86/A5l–A5p/A81/A5q intact. No whole-game FPS claim; Win Vulkan **UNVERIFIED**.
+
 ## 2026-12-02 — A92: native vertex InputSnapshot (CP/VAT/array/mtx)
 
 **Direct `main`.** `Render_Draw` captures sealed `NativeVertex::InputSnapshot` (VCD/VAT layout + CP array EAs/strides + XF default mtx); `DecodeInto`/`DecodePacked` consume the snapshot (no live CP_ARRAY/XF_MATINDEX). A7i packed path + `NativeVertex::Layout` unchanged. Tests `scr_a92_*`. Docs `A92_NATIVE_VERTEX_INPUT_SNAPSHOT.md`. No whole-game FPS claim; Win Vulkan **UNVERIFIED**.

@@ -50,8 +50,10 @@ bool GfxNative_IndexedXfDispatchOptEnabled();
 // (Vulkan: skip redundant GXTex_Decode when the tex-cache key already hits). Default ON.
 bool GfxNative_IndexedXfFlushOptEnabled();
 
-// A83/A85: canonical indexed-XF command both paths produce before GX_ApplyIndexedXf.
+// A83/A85/A93: canonical indexed-XF command both paths produce before native apply.
 // Direct: EnqueueIndexedXfCmd / EnqueueXfIdx. FIFO/DL: LoadIndexedXF → MakeFromFifo.
+// A93: CP base/stride/guestEa are filled by ResolveIndexedXfCp at ordered apply time
+// (after A84 FIFO watermark); guest payload is still read at execute (not enqueue).
 struct GfxNativeIndexedXfCmd
 {
     uint8_t op = 0;      // FIFO opcode 0x20/0x28/0x30/0x38 (0 if constructed by array only)
@@ -59,6 +61,11 @@ struct GfxNativeIndexedXfCmd
     uint32_t index = 0;  // row index into guest matrix array
     uint32_t size = 0;   // float/words (12 pos / 9 nrm / 12|8 tex / 16 light)
     uint32_t xfAddr = 0; // destination in xfmem (0xFFF)
+    // A93 resolved CP observation (valid when cpResolved != 0).
+    uint32_t arrayBase = 0;
+    uint32_t stride = 0;
+    uint32_t guestEa = 0; // arrayBase + index * stride
+    uint8_t cpResolved = 0;
 };
 
 // CP array from FIFO opcode: 12 + ((op >> 3) & 3).
@@ -83,6 +90,11 @@ GfxNativeIndexedXfCmd GfxNative_MakeLightObjIndx(uint16_t index, uint8_t litId);
 
 // Ordered typed enqueue (A84 afterFifoW). Arrays 14/15 require EXT (default on).
 bool GfxNative_EnqueueIndexedXfCmd(const GfxNativeIndexedXfCmd& cmd);
+// A93: observe CP_ARRAY_BASE/STRIDE into cmd (call only after A84 watermark).
+bool GfxNative_ResolveIndexedXfCp(GfxNativeIndexedXfCmd& cmd);
+// A93: guest BE → NativeTransform::WriteWords using resolved EA (no live CP re-read).
+bool GfxNative_ExecuteIndexedXfNative(const GfxNativeIndexedXfCmd& cmd);
+// Resolve CP then ExecuteIndexedXfNative (normal FIFO/typed path).
 void GfxNative_ApplyIndexedXfCmd(const GfxNativeIndexedXfCmd& cmd);
 
 // Profiling: SCR_A5A_PROF=1 (or SCR_A5A_DIRECT / SCR_A5C_DIRECT_BP / A5d) accumulates host counters.
@@ -137,6 +149,14 @@ struct GfxNativeStats
     uint64_t directIdxNrm = 0;        // A5g: NrmMtxIndx3x3
     uint64_t directIdxTex = 0;        // A85: TexMtxIndx (array 14 / op 0x30)
     uint64_t directIdxLight = 0;      // A85: LightObjIndx (array 15 / op 0x38)
+    uint64_t idxXfNativeApply = 0;    // A93: ExecuteIndexedXfNative invocations
+    uint64_t idxXfNativeTex = 0;      // A93: native apply array 14
+    uint64_t idxXfNativeLight = 0;    // A93: native apply array 15
+    uint64_t idxXfCompatApply = 0;    // A93: GX_ApplyIndexedXf entry (compat/oracle only)
+    uint64_t idxXfInvalid = 0;        // A93: bad array/size rejected
+    uint64_t idxXfUnresolved = 0;     // A93: Execute called without Resolve
+    uint64_t idxXfCpResolveNs = 0;    // A93: CP resolve self-time
+    uint64_t idxXfNativePrepNs = 0;   // A93: resolve+validate before guest read
     uint64_t fifoIdxOp20 = 0;         // A5h: FIFO/DL decode counts by opcode
     uint64_t fifoIdxOp28 = 0;
     uint64_t fifoIdxOp30 = 0;
@@ -218,6 +238,8 @@ void GfxNative_NoteIndexedXfFlush(bool skipped);
 // A5i: guest-read / apply accounting (bytes = size*4; identical ⇒ dirty skip when APPLY=1).
 void GfxNative_NoteIndexedXfApply(uint32_t guestBytes, bool identical, bool calledOnXf, uint64_t guestNs,
                                   uint64_t onXfNs, uint64_t applyNs, uint64_t flushNs = 0);
+void GfxNative_NoteIndexedXfCompatApply();
+void GfxNative_NoteIndexedXfNativeApply(int array, uint64_t resolveNs, uint64_t prepNs);
 // A5j: batch FIFO/opcode notes for a consecutive idx run (one atomic update set).
 void GfxNative_NoteIndexedXfFifoBatch(uint64_t op20, uint64_t op28, uint64_t op30, uint64_t op38,
                                       bool inDisplayList, uint64_t cmdCount);

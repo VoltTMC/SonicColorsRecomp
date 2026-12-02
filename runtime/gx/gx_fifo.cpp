@@ -180,13 +180,17 @@ static void LoadXF(uint32_t addr, uint32_t count, const uint8_t* data)
     Render_OnXF(addr, count, false);
 }
 
-void GX_ApplyIndexedXf(int array, uint32_t index, uint32_t size, uint32_t addr)
+void GX_ExecuteIndexedXfResolved(const GfxNativeIndexedXfCmd& cmd)
 {
-    if (array < 0 || array >= 16 || size == 0 || size > 16)
+    // A93: CP already resolved; do not re-read g_gx.cp. Guest mem still observed here.
+    if (!cmd.cpResolved || cmd.array < 0 || cmd.array >= 16 || cmd.size == 0 || cmd.size > 16)
         return;
-    uint32_t base = g_gx.cp[CP_ARRAY_BASE + array];
-    uint32_t stride = g_gx.cp[CP_ARRAY_STRIDE + array];
-    const uint32_t guestEa = base + index * stride;
+    const uint32_t base = cmd.arrayBase;
+    const uint32_t stride = cmd.stride;
+    const uint32_t index = cmd.index;
+    const uint32_t size = cmd.size;
+    const uint32_t addr = cmd.xfAddr & 0xFFF;
+    const uint32_t guestEa = cmd.guestEa;
     const uint8_t* src = PhysPtr(guestEa);
     const bool prof = GfxNative_ProfEnabled();
     const bool applyOpt = GfxNative_IndexedXfApplyOptEnabled();
@@ -244,7 +248,7 @@ void GX_ApplyIndexedXf(int array, uint32_t index, uint32_t size, uint32_t addr)
     }
     else
     {
-        // A86: guest BE → host words → NativeTransform (mirrors g_gx.xfmem).
+        // A86/A93: guest BE → host words → NativeTransform (mirrors g_gx.xfmem).
         const bool aligned = ((uintptr_t)src & 3u) == 0;
         if (aligned)
         {
@@ -279,6 +283,21 @@ void GX_ApplyIndexedXf(int array, uint32_t index, uint32_t size, uint32_t addr)
 
     GfxNative_NoteIndexedXfApply(size * 4u, !payloadChanged && !useInterp, calledOnXf, guestNs, onXfNs,
                                  nsSince(tApply0), flushNs);
+}
+
+void GX_ApplyIndexedXf(int array, uint32_t index, uint32_t size, uint32_t addr)
+{
+    // A93 compat/oracle: still Resolve+Execute, but count as compatibility entry.
+    GfxNativeIndexedXfCmd cmd{};
+    cmd.op = GfxNative_IndexedXfOpOfArray(array);
+    cmd.array = array;
+    cmd.index = index;
+    cmd.size = size;
+    cmd.xfAddr = addr & 0xFFF;
+    if (!GfxNative_ResolveIndexedXfCp(cmd))
+        return;
+    GfxNative_NoteIndexedXfCompatApply();
+    GX_ExecuteIndexedXfResolved(cmd);
 }
 
 static void LoadIndexedXF(int array, uint32_t word)
