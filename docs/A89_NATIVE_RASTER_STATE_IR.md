@@ -48,7 +48,7 @@ Sticky and `PipeKey` (`Description`) compare host `CullMode`. Schema must be **3
 |---|---|
 | Cull / `GfxCullHwMode` | **Removed** from pipe setup (A89) |
 | Blend / depth GX tables | **Removed** (A88); sealed factors only |
-| `BuildVSKey` / `BuildPSKey` → SealMaterial | **Remains** at sealing boundary (A87); Vulkan consumes `NativeShader::Program` |
+| Shader sealing | **A90:** `MaterialSnapshot`→`FromMaterialSnapshot` (no GX key round-trip); Vulkan consumes `NativeShader::Program` |
 | BP CMODE0/ZMode → SealPipeline | **Remains** at Flush→seal; Vulkan does not decode |
 | Mutable `g_gx` during Draw | Not consulted for pipeline identity |
 | Diagnostic `SCR_A87_GX_SHADER_FALLBACK` | Opt-in only |

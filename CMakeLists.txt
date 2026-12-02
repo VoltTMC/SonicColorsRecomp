@@ -1344,6 +1344,40 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A90: direct MaterialSnapshot → NativeShader::Program (no GX key round-trip on seal).
+    foreach(a90_t scr_a90_material_snapshot_lowering_test
+                  scr_a90_tev_snapshot_oracle_equivalence_test
+                  scr_a90_texgen_ksel_alpha_fog_light_test
+                  scr_a90_snapshot_fingerprint_identity_test
+                  scr_a90_direct_fifo_snapshot_equivalence_test
+                  scr_a90_draw_material_snapshot_isolation_test
+                  scr_a90_seal_no_fromgxkeys_test
+                  scr_a90_vulkan_no_gx_shader_keys_test
+                  scr_a90_diagnostic_fallback_isolated_test)
+        string(REPLACE "scr_" "" a90_dir "${a90_t}")
+        if(a90_t STREQUAL "scr_a90_seal_no_fromgxkeys_test" OR a90_t STREQUAL "scr_a90_vulkan_no_gx_shader_keys_test")
+            set(a90_src tools/${a90_dir}/main.cpp)
+        elseif(a90_t STREQUAL "scr_a90_draw_material_snapshot_isolation_test")
+            set(a90_src tools/${a90_dir}/main.cpp ${SCR_A87_SEAL_SRCS})
+        else()
+            set(a90_src tools/${a90_dir}/main.cpp ${SCR_A87_IR_SRCS})
+        endif()
+        add_executable(${a90_t} EXCLUDE_FROM_ALL ${a90_src})
+        target_include_directories(${a90_t} PRIVATE runtime)
+        if(LINUX)
+            target_compile_options(${a90_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a90_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_compile_options(${a90_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a90_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a90_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A7w: window handoff + swapchain / present correctness (mostly no GPU; SDL where noted).
     foreach(a7w_t scr_a7w_swapchain_extent_test scr_a7w_fullscreen_resize_test
                   scr_a7w_single_game_window_test scr_a7w_launcher_game_handoff_test

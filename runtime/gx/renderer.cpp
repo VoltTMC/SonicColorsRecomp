@@ -12,6 +12,7 @@
 #include "gfx_native.h"
 #include "hires.h"
 #include "../render/native_transform.h"
+#include "../render/native_shader_ir.h"
 #include "../platform/window.h"
 #include "../tas/tas.h"
 #include "../debug/a2g_natural_trace.h"
@@ -319,70 +320,63 @@ void Renderer_Init()
     }
 }
 
-// ------------------------------------------------------------------ state -> keys
+// ------------------------------------------------------------------ state → MaterialSnapshot (A90)
 static uint32_t BP(uint32_t r) { return g_gx.bp[r]; }
 
-static VSKey s_cachedVsKey{};
-static PSKey s_cachedPsKey{};
-
-static void BuildVSKey(VSKey& k)
-{
-    if (!GxDefer_VsKeyNeedsRebuild(s_batchComponents))
-    {
-        k = s_cachedVsKey;
-        return;
-    }
-    memset(&k, 0, sizeof(k));
-    k.components = s_batchComponents;
-    k.numTexGens = BP(0x00) & 15;
-    k.numColorChans = (BP(0x00) >> 4) & 7;
-    k.dualTex = g_gx.xfregs[XF_DUALTEX] & 1;
-    for (uint32_t i = 0; i < k.numTexGens && i < 8; i++)
-    {
-        k.texMtxInfo[i] = g_gx.xfregs[XF_TEXMTXINFO + i] & 0x3FFFE;
-        if (k.dualTex) k.postMtxInfo[i] = g_gx.xfregs[XF_POSTMTXINFO + i] & 0x13F;
-    }
-    for (int c = 0; c < 4; c++) k.chan[c] = g_gx.xfregs[XF_COLOR0CNTRL + (c >> 1) + (c & 1) * 2] & 0x7FFF;
-    // order: color0, color1, alpha0, alpha1
-    k.chan[0] = g_gx.xfregs[XF_COLOR0CNTRL] & 0x7FFF;
-    k.chan[1] = g_gx.xfregs[XF_COLOR1CNTRL] & 0x7FFF;
-    k.chan[2] = g_gx.xfregs[XF_ALPHA0CNTRL] & 0x7FFF;
-    k.chan[3] = g_gx.xfregs[XF_ALPHA1CNTRL] & 0x7FFF;
-    // lighting details only matter when lighting is enabled
-    for (int c = 0; c < 4; c++)
-        if (!(k.chan[c] & 2)) k.chan[c] &= 0x41;
-    s_cachedVsKey = k;
-    GxDefer_NoteVsKeyBuilt(s_batchComponents);
-}
-
+static NativeShader::MaterialSnapshot s_cachedSnap{};
 static uint32_t PixelFormat() { return BP(0x43) & 7; }
 
-static void BuildPSKey(PSKey& k)
+// A90: capture guest BP/XF shader semantics into a sealed MaterialSnapshot.
+// Replaces BuildVSKey/BuildPSKey on the normal Flush path.
+static void CaptureMaterialSnapshot(NativeShader::MaterialSnapshot& snap)
 {
-    if (!GxDefer_PsKeyNeedsRebuild())
+    const bool vsOk = !GxDefer_VsKeyNeedsRebuild(s_batchComponents);
+    const bool psOk = !GxDefer_PsKeyNeedsRebuild();
+    if (vsOk && psOk && s_cachedSnap.sealed)
     {
-        k = s_cachedPsKey;
+        snap = s_cachedSnap;
         return;
     }
-    memset(&k, 0, sizeof(k));
-    uint32_t gen = BP(0x00);
-    k.numTexGens = gen & 15;
-    k.numTevStages = ((gen >> 10) & 15) + 1;
-    k.numIndStages = (gen >> 16) & 7;
-    for (uint32_t i = 0; i < k.numTevStages; i++)
+
+    memset(&snap, 0, sizeof(snap));
+    snap.schemaVersion = 1;
+
+    // Vertex half (historical BuildVSKey)
+    snap.components = s_batchComponents;
+    snap.numTexGens = BP(0x00) & 15;
+    snap.numColorChans = (BP(0x00) >> 4) & 7;
+    snap.dualTex = g_gx.xfregs[XF_DUALTEX] & 1;
+    for (uint32_t i = 0; i < snap.numTexGens && i < 8; i++)
     {
-        k.colorComb[i] = BP(0xC0 + 2 * i) & 0xFFFFFF;
-        k.alphaComb[i] = BP(0xC1 + 2 * i) & 0xFFFFFF;
-        k.tevInd[i] = BP(0x10 + i) & 0x1FFFFF;
+        snap.texMtxInfo[i] = g_gx.xfregs[XF_TEXMTXINFO + i] & 0x3FFFE;
+        if (snap.dualTex) snap.postMtxInfo[i] = g_gx.xfregs[XF_POSTMTXINFO + i] & 0x13F;
+    }
+    snap.chan[0] = g_gx.xfregs[XF_COLOR0CNTRL] & 0x7FFF;
+    snap.chan[1] = g_gx.xfregs[XF_COLOR1CNTRL] & 0x7FFF;
+    snap.chan[2] = g_gx.xfregs[XF_ALPHA0CNTRL] & 0x7FFF;
+    snap.chan[3] = g_gx.xfregs[XF_ALPHA1CNTRL] & 0x7FFF;
+    for (int c = 0; c < 4; c++)
+        if (!(snap.chan[c] & 2)) snap.chan[c] &= 0x41;
+
+    // Pixel half (historical BuildPSKey)
+    uint32_t gen = BP(0x00);
+    snap.psNumTexGens = gen & 15;
+    snap.numTevStages = ((gen >> 10) & 15) + 1;
+    snap.numIndStages = (gen >> 16) & 7;
+    for (uint32_t i = 0; i < snap.numTevStages; i++)
+    {
+        snap.colorComb[i] = BP(0xC0 + 2 * i) & 0xFFFFFF;
+        snap.alphaComb[i] = BP(0xC1 + 2 * i) & 0xFFFFFF;
+        snap.tevInd[i] = BP(0x10 + i) & 0x1FFFFF;
     }
     for (uint32_t i = 0; i < 8; i++)
     {
-        k.tevOrder[i] = (i * 2 < k.numTevStages) ? BP(0x28 + i) & 0xFFFFFF : 0;
-        k.ksel[i] = BP(0xF6 + i) & 0xFFFFFF;
+        snap.tevOrder[i] = (i * 2 < snap.numTevStages) ? BP(0x28 + i) & 0xFFFFFF : 0;
+        snap.ksel[i] = BP(0xF6 + i) & 0xFFFFFF;
     }
-    k.indOrder = k.numIndStages ? BP(0x27) & 0xFFFFFF : 0;
+    snap.indOrder = snap.numIndStages ? BP(0x27) & 0xFFFFFF : 0;
     uint32_t af = BP(0xF3);
-    k.alphaFunc = ((af >> 16) & 7) | (((af >> 19) & 7) << 3) | (((af >> 22) & 3) << 6);
+    snap.alphaFunc = ((af >> 16) & 7) | (((af >> 19) & 7) << 3) | (((af >> 22) & 3) << 6);
     {
         static int s_noA = -1;
         if (s_noA < 0)
@@ -390,15 +384,13 @@ static void BuildPSKey(PSKey& k)
             const char* e = std::getenv("SCR_A4I_NO_ALPHA_TEST");
             s_noA = (e && e[0] && e[0] != '0') ? 1 : 0;
         }
-        // Always/Always AND → never discard (comp0=7,comp1=7,logic=0).
-        if (s_noA) k.alphaFunc = 7 | (7 << 3) | (0 << 6);
+        if (s_noA) snap.alphaFunc = 7 | (7 << 3) | (0 << 6);
     }
-    k.zTexType = (BP(0xF5) & 3) | (((BP(0xF5) >> 2) & 3) << 2);
+    snap.zTexType = (BP(0xF5) & 3) | (((BP(0xF5) >> 2) & 3) << 2);
     uint32_t fogc = BP(0xF1);
     uint32_t fsel = (fogc >> 21) & 7;
-    k.fogType = fsel | (((fogc >> 20) & 1) << 3) | (((BP(0xE8) >> 10) & 1) << 4);
-    if (fsel < 2) k.fogType = 0;
-    // A4i probe: SCR_A4I_NO_FOG=1 disables fog in PSKey (both backends share BuildPSKey).
+    snap.fogType = fsel | (((fogc >> 20) & 1) << 3) | (((BP(0xE8) >> 10) & 1) << 4);
+    if (fsel < 2) snap.fogType = 0;
     {
         static int s_noFog = -1;
         if (s_noFog < 0)
@@ -406,9 +398,8 @@ static void BuildPSKey(PSKey& k)
             const char* e = std::getenv("SCR_A4I_NO_FOG");
             s_noFog = (e && e[0] && e[0] != '0') ? 1 : 0;
         }
-        if (s_noFog) k.fogType = 0;
+        if (s_noFog) snap.fogType = 0;
     }
-    // A4k: opt-in fog-mode histogram for TR1 outdoor sign-off (SCR_A4K_FOG_STATS=1).
     {
         extern uint32_t g_framesPresented;
         static int s_fogStats = -1;
@@ -423,13 +414,12 @@ static void BuildPSKey(PSKey& k)
         }
         if (s_fogStats)
         {
-            s_fogHist[k.fogType & 31]++;
+            s_fogHist[snap.fogType & 31]++;
             s_fogDraws++;
             if (g_framesPresented >= 1800 && g_framesPresented != s_lastLogFrame &&
                 (g_framesPresented % 300) == 0)
             {
                 s_lastLogFrame = g_framesPresented;
-                // Top 4 fogType keys by count.
                 int top[4] = { -1, -1, -1, -1 };
                 for (int t = 0; t < 32; t++)
                 {
@@ -453,11 +443,14 @@ static void BuildPSKey(PSKey& k)
             }
         }
     }
-    k.pixelFormat = PixelFormat();
-    k.dstAlphaEnable = (BP(0x42) >> 8) & 1;
+    snap.pixelFormat = PixelFormat();
+    snap.dstAlphaEnable = (BP(0x42) >> 8) & 1;
     bool zEnable = BP(0x40) & 1;
-    k.perPixelDepth = ((k.zTexType >> 2) & 3) != 0 && zEnable ? 1 : 0;
-    s_cachedPsKey = k;
+    snap.perPixelDepth = ((snap.zTexType >> 2) & 3) != 0 && zEnable ? 1 : 0;
+    snap.sealed = 1;
+
+    s_cachedSnap = snap;
+    GxDefer_NoteVsKeyBuilt(s_batchComponents);
     GxDefer_NotePsKeyBuilt();
 }
 
@@ -865,20 +858,21 @@ static bool FlushVulkan()
         }
     }
 
-    // A4e/A4f: full VSKey/PSKey IR + multi-texture (RAM mips + EFB-copy textures).
-    BuildVSKey(batch.vsKey);
-    BuildPSKey(batch.psKey);
+    // A90: direct MaterialSnapshot capture (no BuildVSKey/BuildPSKey on normal path).
+    CaptureMaterialSnapshot(batch.materialSnap);
+    // Legacy packet keys for diagnostic fallback / A87 tests — derived from snapshot.
+    NativeShader::GxKeysFromSnapshot(batch.materialSnap, batch.vsKey, batch.psKey);
     batch.hasShaderKeys = true;
 
     uint32_t usedMaps = 0;
-    for (uint32_t st = 0; st < batch.psKey.numTevStages; st++)
+    for (uint32_t st = 0; st < batch.materialSnap.numTevStages; st++)
     {
-        uint32_t ord = (batch.psKey.tevOrder[st / 2] >> ((st & 1) * 12)) & 0xFFF;
+        uint32_t ord = (batch.materialSnap.tevOrder[st / 2] >> ((st & 1) * 12)) & 0xFFF;
         if ((ord >> 6) & 1) usedMaps |= 1u << (ord & 7);
     }
-    for (uint32_t is = 0; is < batch.psKey.numIndStages; is++)
-        usedMaps |= 1u << ((batch.psKey.indOrder >> (6 * is)) & 7);
-    if (batch.psKey.numTexGens == 0) usedMaps = 0;
+    for (uint32_t is = 0; is < batch.materialSnap.numIndStages; is++)
+        usedMaps |= 1u << ((batch.materialSnap.indOrder >> (6 * is)) & 7);
+    if (batch.materialSnap.psNumTexGens == 0) usedMaps = 0;
     batch.usedMaps = usedMaps;
 
     uint32_t texW[8] = { 1, 1, 1, 1, 1, 1, 1, 1 }, texH[8] = { 1, 1, 1, 1, 1, 1, 1, 1 };

@@ -132,12 +132,15 @@ struct GfxDrawBatch
     // A7o: shaderParams is the Vulkan-facing parameter snapshot (from vs/ps at seal).
     VSConstants vs{};
     PSConstants ps{};
+    // A90: canonical sealed shader/material semantics (authoritative for SealMaterial).
+    NativeShader::MaterialSnapshot materialSnap{};
+    // Legacy GX-shaped keys — derived from materialSnap for diagnostic packet fields only.
     VSKey vsKey{};
     PSKey psKey{};
     bool hasShaderKeys = false;
     bool hasShaderParams = false;
     NativeShader::Parameters shaderParams{};
-    // A7f: host-native shader IR (interned). Null until SealMaterial / FromGxKeys.
+    // A7f/A90: host-native shader IR (interned). Null until SealMaterial / FromMaterialSnapshot.
     const NativeShader::Program* nativeShader = nullptr;
 
     // Up to 8 GX texture maps. Stages select maps via PSKey tevOrder.

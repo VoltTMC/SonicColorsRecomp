@@ -1,12 +1,12 @@
 #pragma once
-// A7f — Host-native shader / material IR (backend-independent).
+// A7f / A90 — Host-native shader / material IR (backend-independent).
 //
 // GX state is translated at the compatibility boundary into this immutable
 // representation. The Vulkan GLSL generator consumes NativeShaderProgram only —
 // not g_gx, BP/CP/XF registers, or raw GX key bitfields.
 //
-// VSKey/PSKey remain the GX-shaped adapter produced by BuildVSKey/BuildPSKey at
-// the GX compatibility boundary. FromGxKeys is the sole bridge into this IR.
+// A90: normal sealing captures MaterialSnapshot then FromMaterialSnapshot → Program.
+// VSKey/PSKey + FromGxKeys remain as a diagnostic / test oracle only.
 // A87: Vulkan compiles sealed Program only — it must not call FromGxKeys.
 #include <cstdint>
 #include <cstring>
@@ -158,14 +158,62 @@ struct TranslateStats
 const TranslateStats& Stats();
 void ResetStats();
 
-// GX-shaped keys → host IR (compatibility boundary). Fails only on impossible counts.
+// A90: canonical shader/material semantics captured at Flush (not VSKey/PSKey).
+// Field layout mirrors the historical GX key packing so FromGxKeys remains a
+// byte-compatible oracle; consumers must use FromMaterialSnapshot on the hot path.
+struct MaterialSnapshot
+{
+    uint8_t schemaVersion = 1;
+    uint8_t sealed = 0;
+    uint8_t _pad0[2]{};
+    // Vertex (was VSKey)
+    uint32_t components = 0;
+    uint32_t numTexGens = 0;
+    uint32_t dualTex = 0;
+    uint32_t texMtxInfo[8]{};
+    uint32_t postMtxInfo[8]{};
+    uint32_t chan[4]{}; // color0, color1, alpha0, alpha1
+    uint32_t numColorChans = 0;
+    // Pixel (was PSKey)
+    uint32_t numTevStages = 0;
+    uint32_t psNumTexGens = 0;
+    uint32_t numIndStages = 0;
+    uint32_t colorComb[16]{};
+    uint32_t alphaComb[16]{};
+    uint32_t tevOrder[8]{};
+    uint32_t tevInd[16]{};
+    uint32_t ksel[8]{};
+    uint32_t indOrder = 0;
+    uint32_t alphaFunc = 0;
+    uint32_t zTexType = 0;
+    uint32_t fogType = 0;
+    uint32_t pixelFormat = 0;
+    uint32_t dstAlphaEnable = 0;
+    uint32_t perPixelDepth = 0;
+    uint32_t texIsDepth = 0;
+
+    bool operator==(const MaterialSnapshot& o) const
+    {
+        return std::memcmp(this, &o, sizeof(*this)) == 0;
+    }
+    bool operator!=(const MaterialSnapshot& o) const { return !(*this == o); }
+};
+
+// Direct lowering (normal A90 path). Fails only on impossible counts.
+bool FromMaterialSnapshot(const MaterialSnapshot& snap, Program& out, std::string* error = nullptr);
+
+// Diagnostic / test oracle: GX keys → snapshot → Program (not used by SealMaterial).
 bool FromGxKeys(const VSKey& vs, const PSKey& ps, Program& out, std::string* error = nullptr);
+
+void SnapshotFromGxKeys(const VSKey& vs, const PSKey& ps, MaterialSnapshot& out);
+void GxKeysFromSnapshot(const MaterialSnapshot& snap, VSKey& vs, PSKey& ps);
 
 // Deterministic FNV-1a over canonical IR bytes (lookup accelerator only).
 // A87: Vulkan module-cache / sticky identity uses Hash(vs) / Hash(ps), not VSKey/PSKey.
 uint64_t Hash(const Program& p);
 uint64_t Hash(const VertexProgram& vs);
 uint64_t Hash(const PixelProgram& ps);
+uint64_t Hash(const MaterialSnapshot& snap);
 
 // Intern shared immutable copy; returns pointer valid until process exit / ResetIntern.
 // Equality is memcmp; hash collisions fall back to equality scan.

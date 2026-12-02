@@ -85,6 +85,9 @@ int main()
     // Second draw with different TEV between seals.
     GfxDrawBatch b2 = b1;
     b2.psKey = MakePs(0x00E100);
+    // A90: sealed MaterialSnapshot is authoritative — refresh/clear when keys change.
+    b2.materialSnap = {};
+    NativeShader::SnapshotFromGxKeys(b2.vsKey, b2.psKey, b2.materialSnap);
     b2.nativeShader = nullptr;
     b2.nativePipeline = nullptr;
     // Force material reseal by clearing identity markers used by ParamsMatchSlot path.

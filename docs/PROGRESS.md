@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-02 — A90: direct native shader sealing (no GX key round-trip)
+
+**Direct `main`.** Flush captures sealed `MaterialSnapshot`; SealMaterial uses `FromMaterialSnapshot` → `Program` (no `BuildVSKey`/`BuildPSKey`/`FromGxKeys` on normal path). A87 IR/cache identity unchanged; `FromGxKeys` oracle + `SCR_A87_GX_SHADER_FALLBACK` diagnostic-only. A89–A86/A5l–A5p/A81/A5q intact. Tests `scr_a90_*`. Docs `A90_DIRECT_NATIVE_SHADER_SEALING.md`. No whole-game FPS claim; Win Vulkan **UNVERIFIED**.
+
 ## 2026-12-02 — A89: native cull / raster state for Vulkan
 
 **Direct `main`.** GX GEN_MODE / `GfxCull` lower to host `CullMode` at SealPipeline; Vulkan drops `GfxCullHwMode`. Schema v3. A88 blend/depth + A87 shader IR + A86–A81/A5l–A5p/A5q intact. Tests `scr_a89_*`. Docs `A89_NATIVE_RASTER_STATE_IR.md`. No whole-game FPS claim; Win Vulkan **UNVERIFIED**.

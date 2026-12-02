@@ -796,11 +796,10 @@ void NativeRender_AbandonTexDecode(uint64_t key, uint64_t contentHash)
 
 namespace
 {
-// A7d: canonical shader identity (shared) + per-draw material parameters (ping-pong).
+// A7d/A90: canonical shader identity (shared) + per-draw material parameters (ping-pong).
 struct HostShaderIdentity
 {
-    VSKey vs{};
-    PSKey ps{};
+    NativeShader::MaterialSnapshot snap{};
     uint64_t hash = 0;
     uint64_t lastGen = 0;
 };
@@ -811,6 +810,7 @@ constexpr size_t kMaxShaderIds = 4096;
 
 struct MaterialSlot
 {
+    NativeShader::MaterialSnapshot materialSnap{};
     VSKey vsKey{};
     PSKey psKey{};
     VSConstants vs{};
@@ -854,13 +854,13 @@ uint64_t MixShaderHash(uint64_t vsH, uint64_t psH)
 
 bool KeysMatchIdentity(const GfxDrawBatch& batch, const HostShaderIdentity& id)
 {
-    return batch.hasShaderKeys && batch.vsKey == id.vs && batch.psKey == id.ps;
+    return batch.hasShaderKeys && batch.materialSnap.sealed && batch.materialSnap == id.snap;
 }
 
 bool ParamsMatchSlot(const GfxDrawBatch& batch, const MaterialSlot& s)
 {
     if (!s.hasShaderKeys || !batch.hasShaderKeys) return false;
-    if (!(batch.vsKey == s.vsKey && batch.psKey == s.psKey)) return false;
+    if (!(batch.materialSnap == s.materialSnap)) return false;
     if (std::memcmp(&batch.vs, &s.vs, sizeof(VSConstants)) != 0) return false;
     if (std::memcmp(&batch.ps, &s.ps, sizeof(PSConstants)) != 0) return false;
     if (!s.hasShaderParams || !batch.hasShaderParams || batch.shaderParams != s.shaderParams)
@@ -875,6 +875,7 @@ bool ParamsMatchSlot(const GfxDrawBatch& batch, const MaterialSlot& s)
 
 void ApplyMaterialSlot(GfxDrawBatch& batch, const MaterialSlot& s)
 {
+    batch.materialSnap = s.materialSnap;
     batch.vsKey = s.vsKey;
     batch.psKey = s.psKey;
     batch.vs = s.vs;
@@ -947,30 +948,32 @@ bool SealMaterial(GfxDrawBatch& batch)
         return true;
     }
 
-    // Keys are value types produced by BuildVSKey/BuildPSKey (memset then fill).
-    const VSKey vsK = batch.vsKey;
-    const PSKey psK = batch.psKey;
-
-    const uint64_t vsH = Fnv1a64(&vsK, sizeof(vsK));
-    const uint64_t psH = Fnv1a64(&psK, sizeof(psK));
-    const uint64_t hk = MixShaderHash(vsH, psH);
+    // A90: sealed MaterialSnapshot is authoritative. Tests that only fill VSKey/PSKey
+    // still work via SnapshotFromGxKeys (not FromGxKeys Program lowering).
+    if (!batch.materialSnap.sealed)
+        NativeShader::SnapshotFromGxKeys(batch.vsKey, batch.psKey, batch.materialSnap);
+    if (!batch.materialSnap.sealed)
+    {
+        s_stats.matSealFails++;
+        return false;
+    }
+    const NativeShader::MaterialSnapshot snap = batch.materialSnap;
+    const uint64_t hk = NativeShader::Hash(snap);
 
     HostShaderIdentity* id = nullptr;
     auto it = s_shaderIds.find(hk);
-    if (it != s_shaderIds.end() && it->second && it->second->vs == vsK && it->second->ps == psK)
+    if (it != s_shaderIds.end() && it->second && it->second->snap == snap)
     {
         id = it->second.get();
         s_stats.matSealShared++;
     }
     else
     {
-        // Hash is an accelerator only: scan for exact match on collision.
-        if (it != s_shaderIds.end() && it->second &&
-            !(it->second->vs == vsK && it->second->ps == psK))
+        if (it != s_shaderIds.end() && it->second && !(it->second->snap == snap))
         {
             for (auto& kv : s_shaderIds)
             {
-                if (kv.second && kv.second->vs == vsK && kv.second->ps == psK)
+                if (kv.second && kv.second->snap == snap)
                 {
                     id = kv.second.get();
                     s_stats.matSealShared++;
@@ -983,21 +986,18 @@ bool SealMaterial(GfxDrawBatch& batch)
             try
             {
                 auto owned = std::make_unique<HostShaderIdentity>();
-                owned->vs = vsK;
-                owned->ps = psK;
+                owned->snap = snap;
                 owned->hash = hk;
                 id = owned.get();
-                // On hash collision with different keys, store under a unique secondary key.
                 uint64_t storeKey = hk;
-                if (it != s_shaderIds.end() && it->second &&
-                    !(it->second->vs == vsK && it->second->ps == psK))
+                if (it != s_shaderIds.end() && it->second && !(it->second->snap == snap))
                 {
                     storeKey = hk ^ (s_matSealGen + 1) ^ 0xA7DA7DA7DA7DA7DAull;
                     while (s_shaderIds.count(storeKey))
                         storeKey ^= (storeKey << 1) | 1;
                 }
                 s_shaderIds[storeKey] = std::move(owned);
-                s_stats.matSealBytes += sizeof(VSKey) + sizeof(PSKey);
+                s_stats.matSealBytes += sizeof(NativeShader::MaterialSnapshot);
             }
             catch (const std::bad_alloc&)
             {
@@ -1013,8 +1013,8 @@ bool SealMaterial(GfxDrawBatch& batch)
     const unsigned slot = s_matWrite % 2u;
     MaterialSlot& dst = s_matSlots[slot];
     dst.id = id;
-    dst.vsKey = id->vs;
-    dst.psKey = id->ps;
+    dst.materialSnap = id->snap;
+    NativeShader::GxKeysFromSnapshot(id->snap, dst.vsKey, dst.psKey);
     dst.vs = batch.vs;
     dst.ps = batch.ps;
     // A7o: host-native parameter snapshot from boundary FillVS/FillPS values.
@@ -1035,13 +1035,11 @@ bool SealMaterial(GfxDrawBatch& batch)
     dst.pixelFormat = batch.pixelFormat;
     dst.hasShaderKeys = true;
 
-    // A7f: translate sealed GX keys → host-native shader IR (immutable, shareable).
+    // A90: MaterialSnapshot → Program directly (no FromGxKeys on normal path).
     {
         NativeShader::Program prog{};
         std::string err;
-        // A87: prefer sealed IR. FromGxKeys can fail on impossible guest counts (same as
-        // A7f a7fFail); those draws skip in Vulkan without GX-key recompile.
-        if (!NativeShader::FromGxKeys(dst.vsKey, dst.psKey, prog, &err))
+        if (!NativeShader::FromMaterialSnapshot(dst.materialSnap, prog, &err))
         {
             s_stats.shaderIrFails++;
             dst.nativeShader = nullptr;
@@ -1058,7 +1056,6 @@ bool SealMaterial(GfxDrawBatch& batch)
                 s_stats.shaderIrInternMisses++;
             s_stats.shaderIrUnique = NativeShader::Stats().uniquePrograms;
 
-            // A7g: match sealed vertex layout against shader inputs when present.
             if (batch.nativeVertexLayout &&
                 !NativeVertex::MatchesShader(*batch.nativeVertexLayout, *dst.nativeShader, &err))
             {

@@ -26,8 +26,8 @@ int main()
     constexpr int kStickyUsesIrHash = 1;
     if (!kModuleCacheUsesIrHash || !kStickyUsesIrHash) return Fail("ir hash identity");
 
-    // GX keys remain at SealMaterial / FromGxKeys boundary only.
-    constexpr const char* kBridge = "NativeShader::FromGxKeys";
+    // A90: SealMaterial uses FromMaterialSnapshot; FromGxKeys is diagnostic/oracle only.
+    constexpr const char* kBridge = "NativeShader::FromMaterialSnapshot";
     constexpr const char* kVulkanCompile = "NativeShader::Generate*Glsl(sealed Program)";
     if (std::strcmp(kBridge, kVulkanCompile) == 0) return Fail("bridge==vulkan");
 
