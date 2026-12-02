@@ -1099,6 +1099,27 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A81: outdoor black-rectangle — A5l sticky CB-boundary invalidation + isolation models.
+    foreach(a81_t scr_a81_outdoor_black_rectangle_reproduction_test
+                  scr_a81_optimization_isolation_test
+                  scr_a81_descriptor_state_invalidation_test
+                  scr_a81_xf_dirty_range_correctness_test
+                  scr_a81_pipeline_fingerprint_completeness_test
+                  scr_a81_sticky_dynamic_state_correctness_test
+                  scr_a81_efb_region_preservation_test
+                  scr_a81_default_optimization_configuration_test)
+        string(REPLACE "scr_" "" a81_dir "${a81_t}")
+        add_executable(${a81_t} EXCLUDE_FROM_ALL tools/${a81_dir}/main.cpp)
+        if(LINUX)
+            target_compile_options(${a81_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a81_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a81_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A7w: window handoff + swapchain / present correctness (mostly no GPU; SDL where noted).
     foreach(a7w_t scr_a7w_swapchain_extent_test scr_a7w_fullscreen_resize_test
                   scr_a7w_single_game_window_test scr_a7w_launcher_game_handoff_test

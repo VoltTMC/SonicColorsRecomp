@@ -352,7 +352,8 @@ struct DescCacheKeyHash
 };
 std::unordered_map<DescCacheKey, VkDescriptorSet, DescCacheKeyHash> s_descCache;
 bool s_useDynUbo = true; // A4n default; SCR_A4N_DESC_CACHE=0 disables reuse (still dynamic UBO)
-// A5l: sticky last-draw descriptor within the current recording CB only (not A4n map cache).
+// A5l: sticky last-draw descriptor / pipe / viewport / scissor within the current
+// recording CB only (not A4n map cache). InvalidateStickyDesc on every new CB begin.
 struct StickyDesc
 {
     bool valid = false;
@@ -366,6 +367,9 @@ StickyDesc s_stickyDesc{};
 uint64_t s_a7pLayoutOk = 0;
 uint64_t s_a7pBindUse = 0;
 int s_drawOpt = -1; // SCR_A5L_VULKAN_DRAW_OPT
+// A81 diagnostic: sub-features of A5l (default on when A5l on). Set to 0 to isolate.
+int s_a5lStickyDesc = -1; // SCR_A81_A5L_STICKY_DESC
+int s_a5lBindSkip = -1;   // SCR_A81_A5L_BIND_SKIP
 int s_geomStreamOpt = -1; // SCR_A5M_VULKAN_GEOMETRY_STREAM_OPT
 int s_xfUploadOpt = -1; // SCR_A5N_VULKAN_XF_UPLOAD_OPT
 int s_shaderPipeOpt = -1; // SCR_A5O_VULKAN_SHADER_PIPE_OPT
@@ -715,6 +719,34 @@ static bool DrawOptEnabled()
             LOG_INFO("A5l: VULKAN_DRAW_OPT=1 — sticky in-CB desc reuse + bind skip");
     }
     return s_drawOpt != 0;
+}
+
+// A81: when A5l is on, sticky descriptor reuse can be disabled independently.
+static bool A5lStickyDescEnabled()
+{
+    if (!DrawOptEnabled()) return false;
+    if (s_a5lStickyDesc < 0)
+    {
+        const char* e = std::getenv("SCR_A81_A5L_STICKY_DESC");
+        s_a5lStickyDesc = (e && e[0] == '0') ? 0 : 1;
+        if (!s_a5lStickyDesc)
+            LOG_INFO("A81: A5L_STICKY_DESC=0 — descriptor sticky disabled (bind skip may remain)");
+    }
+    return s_a5lStickyDesc != 0;
+}
+
+// A81: when A5l is on, pipe/viewport/scissor bind-skip can be disabled independently.
+static bool A5lBindSkipEnabled()
+{
+    if (!DrawOptEnabled()) return false;
+    if (s_a5lBindSkip < 0)
+    {
+        const char* e = std::getenv("SCR_A81_A5L_BIND_SKIP");
+        s_a5lBindSkip = (e && e[0] == '0') ? 0 : 1;
+        if (!s_a5lBindSkip)
+            LOG_INFO("A81: A5L_BIND_SKIP=0 — pipe/vp/scissor skip disabled (desc sticky may remain)");
+    }
+    return s_a5lBindSkip != 0;
 }
 
 static bool GeomStreamOptEnabled()
@@ -1487,6 +1519,10 @@ static bool EnsureFrameRecording(FrameSlot& fr, std::string& error)
     }
     fr.recording = true;
     fr.inEfbPass = false;
+    // A81: A5l sticky pipe/viewport/scissor/desc are per recording CB. Present flush,
+    // SaveEfbBmp, and other EndCommandBuffer paths must not let bind-skip assume state
+    // from a previous CB (Vulkan dynamic state and bindings do not carry over).
+    InvalidateStickyDesc();
     return true;
 }
 
@@ -1712,6 +1748,9 @@ static bool SoftSubmitContinue(FrameSlot& fr, std::string& error, bool accountEf
     }
     fr.recording = true;
     fr.inEfbPass = false;
+    // A81: RetireEfbCopyEntries already cleared sticky; re-assert after the new CB begin
+    // so SoftSubmitContinue never reuses prior-CB bind skip state.
+    InvalidateStickyDesc();
     return true;
 }
 
@@ -2121,9 +2160,9 @@ static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView view
         key.samps[i] = samps[i];
     }
 
-    const bool a5l = DrawOptEnabled();
+    const bool a5lSticky = A5lStickyDescEnabled();
     // A5l full sticky: XF + views/samps + native params + A7p host bindings → reuse.
-    if (a5l && s_stickyDesc.valid && s_stickyDesc.key == key && batch.hasShaderParams &&
+    if (a5lSticky && s_stickyDesc.valid && s_stickyDesc.key == key && batch.hasShaderParams &&
         s_stickyDesc.params == batch.shaderParams &&
         (!batch.resourceBindings.sealed || s_stickyDesc.bindings == batch.resourceBindings))
     {
@@ -2163,7 +2202,7 @@ static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView view
     s_stats.descAllocNs += MonoNs() - tAlloc0;
 
     // A5l partial sticky: same XF+textures → reuse set; new dynamic UBO offsets only.
-    if (a5l && s_stickyDesc.valid && s_stickyDesc.key == key)
+    if (a5lSticky && s_stickyDesc.valid && s_stickyDesc.key == key)
     {
         outSet = s_stickyDesc.set;
         s_stickyDesc.dynOffs[0] = s_lastDynOffs[0];
@@ -2181,7 +2220,7 @@ static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView view
         {
             s_stats.descCacheHits++;
             outSet = it->second;
-            if (a5l)
+            if (a5lSticky)
             {
                 s_stickyDesc.valid = true;
                 s_stickyDesc.key = key;
@@ -2253,7 +2292,7 @@ static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView view
     s_stats.descCacheMisses++;
     s_stats.descStickyMiss++;
     if (s_descCacheEnv) s_descCache.emplace(key, set);
-    if (a5l)
+    if (a5lSticky)
     {
         s_stickyDesc.valid = true;
         s_stickyDesc.key = key;
@@ -3968,8 +4007,8 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
     s_stats.drawPipeNs += MonoNs() - tPipe0;
 
     const uint64_t tRec0 = MonoNs();
-    const bool a5l = DrawOptEnabled();
-    if (!a5l || pipe != s_boundPipe)
+    const bool a5lBind = A5lBindSkipEnabled();
+    if (!a5lBind || pipe != s_boundPipe)
     {
         pfn_vkCmdBindPipeline(f->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
         s_boundPipe = pipe;
@@ -3992,7 +4031,7 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
     vp.height = std::max(1.0f, packet.viewport.h);
     vp.minDepth = packet.viewport.minDepth;
     vp.maxDepth = packet.viewport.maxDepth;
-    if (!a5l || !s_haveBoundVp || std::memcmp(&vp, &s_boundVp, sizeof(vp)) != 0)
+    if (!a5lBind || !s_haveBoundVp || std::memcmp(&vp, &s_boundVp, sizeof(vp)) != 0)
     {
         pfn_vkCmdSetViewport(f->cmd, 0, 1, &vp);
         s_boundVp = vp;
@@ -4003,7 +4042,7 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
     VkRect2D sc{};
     sc.offset = { packet.scissor.x, packet.scissor.y };
     sc.extent = { (uint32_t)std::max(1, packet.scissor.w), (uint32_t)std::max(1, packet.scissor.h) };
-    if (!a5l || !s_haveBoundSc || std::memcmp(&sc, &s_boundSc, sizeof(sc)) != 0)
+    if (!a5lBind || !s_haveBoundSc || std::memcmp(&sc, &s_boundSc, sizeof(sc)) != 0)
     {
         pfn_vkCmdSetScissor(f->cmd, 0, 1, &sc);
         s_boundSc = sc;
@@ -4348,6 +4387,8 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
         EndEfbPass(fr);
         pfn_vkEndCommandBuffer(fr.cmd);
         fr.recording = false;
+        // A81: drop A5l sticky before the next EnsureFrameRecording opens a new CB.
+        InvalidateStickyDesc();
         VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
         si.commandBufferCount = 1;
         si.pCommandBuffers = &fr.cmd;
@@ -4753,6 +4794,7 @@ bool VkGx_SaveEfbBmp(int sx, int sy, int sw, int sh, const char* path, std::stri
         EndEfbPass(fr);
         pfn_vkEndCommandBuffer(fr.cmd);
         fr.recording = false;
+        InvalidateStickyDesc(); // A81: draw CB ended — next draw CB must rebind
         VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
         si.commandBufferCount = 1;
         si.pCommandBuffers = &fr.cmd;
@@ -4967,6 +5009,10 @@ static void RecordEfbCopyCommands(FrameSlot& fr, const NativeEfbCopyRequest& req
     pfn_vkCmdSetScissor(fr.cmd, 0, 1, &sc);
     pfn_vkCmdDraw(fr.cmd, 4, 1, 0, 0);
     pfn_vkCmdEndRenderPass(fr.cmd);
+    // A81: copy pass binds s_copyPipe + a (often small) viewport/scissor. A5l sticky
+    // still mirrors the previous GX draw — without invalidation the next draw may skip
+    // rebinds and keep drawing with the copy pipeline / copy scissor (black rect).
+    InvalidateStickyDesc();
 
     Barrier(fr.cmd, entry.img.img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
