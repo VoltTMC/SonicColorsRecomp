@@ -1408,6 +1408,7 @@ static bool GxShaderFallbackAllowed()
         LOG_INFO("A89: native CullMode required (no GfxCullHwMode in Vulkan pipe setup)");
         LOG_INFO("A90: SealMaterial uses MaterialSnapshot→FromMaterialSnapshot (no FromGxKeys)");
         LOG_INFO("A91: SealPipeline uses StateSnapshot (no BP/GfxCull decode in seal)");
+        LOG_INFO("A92: vertex decode uses InputSnapshot (no live CP_ARRAY/XF_MATINDEX in DecodeInto)");
     }
     return s != 0;
 }

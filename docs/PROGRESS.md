@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-02 — A92: native vertex InputSnapshot (CP/VAT/array/mtx)
+
+**Direct `main`.** `Render_Draw` captures sealed `NativeVertex::InputSnapshot` (VCD/VAT layout + CP array EAs/strides + XF default mtx); `DecodeInto`/`DecodePacked` consume the snapshot (no live CP_ARRAY/XF_MATINDEX). A7i packed path + `NativeVertex::Layout` unchanged. Tests `scr_a92_*`. Docs `A92_NATIVE_VERTEX_INPUT_SNAPSHOT.md`. No whole-game FPS claim; Win Vulkan **UNVERIFIED**.
+
 ## 2026-12-02 — A91: typed pipeline StateSnapshot at Flush
 
 **Direct `main`.** GX CMODE0/ZMode/GEN_MODE lower into `NativePipeline::StateSnapshot` at Flush; SealPipeline applies the snapshot (no BP/`GfxCull` decode at seal). Schema 3 identity + A90 material path intact. Tests `scr_a91_*`. Docs `A91_NATIVE_PIPELINE_SNAPSHOT_CAPTURE.md`. No whole-game FPS claim; Win Vulkan **UNVERIFIED**.

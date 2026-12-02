@@ -1417,6 +1417,58 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A92: native vertex InputSnapshot (CP/VAT/array/default-mtx) for decode.
+    set(SCR_A92_VERT_SRCS runtime/gx/vertex_loader.cpp runtime/render/native_vertex_layout.cpp)
+    set(SCR_A92_GEOM_SRCS ${SCR_A92_VERT_SRCS}
+                          runtime/gx/native_render.cpp
+                          runtime/render/native_resource_layout.cpp
+                          runtime/render/native_resource_lifetime.cpp
+                          runtime/render/native_frame.cpp
+                          runtime/render/native_render_target.cpp
+                          runtime/render/native_shader_parameters.cpp
+                          runtime/gx/texture_decode.cpp
+                          runtime/render/native_texture.cpp
+                          runtime/render/native_shader_ir.cpp
+                          runtime/render/native_draw.cpp
+                          runtime/render/native_pipeline.cpp
+                          runtime/gx/shadergen_glsl.cpp)
+    foreach(a92_t scr_a92_input_snapshot_capture_test
+                  scr_a92_direct_fifo_snapshot_equivalence_test
+                  scr_a92_direct_indexed_array_fetch_test
+                  scr_a92_snapshot_isolation_test
+                  scr_a92_layout_from_snapshot_test
+                  scr_a92_decode_no_live_gx_test
+                  scr_a92_packed_no_hostvertex_test
+                  scr_a92_geom_lifetime_fence_test
+                  scr_a92_vulkan_no_gx_vertex_state_test
+                  scr_a92_decode_no_gx_source_test)
+        string(REPLACE "scr_" "" a92_dir "${a92_t}")
+        if(a92_t STREQUAL "scr_a92_vulkan_no_gx_vertex_state_test" OR
+           a92_t STREQUAL "scr_a92_decode_no_gx_source_test")
+            set(a92_src tools/${a92_dir}/main.cpp)
+        elseif(a92_t STREQUAL "scr_a92_geom_lifetime_fence_test")
+            set(a92_src tools/${a92_dir}/main.cpp ${SCR_A92_GEOM_SRCS})
+        elseif(a92_t STREQUAL "scr_a92_layout_from_snapshot_test")
+            set(a92_src tools/${a92_dir}/main.cpp runtime/render/native_vertex_layout.cpp)
+        else()
+            set(a92_src tools/${a92_dir}/main.cpp ${SCR_A92_VERT_SRCS})
+        endif()
+        add_executable(${a92_t} EXCLUDE_FROM_ALL ${a92_src})
+        target_include_directories(${a92_t} PRIVATE runtime)
+        if(LINUX)
+            target_compile_options(${a92_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a92_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_compile_options(${a92_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a92_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a92_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A7w: window handoff + swapchain / present correctness (mostly no GPU; SDL where noted).
     foreach(a7w_t scr_a7w_swapchain_extent_test scr_a7w_fullscreen_resize_test
                   scr_a7w_single_game_window_test scr_a7w_launcher_game_handoff_test

@@ -276,4 +276,33 @@ bool PackFromHostVertices(const Layout& layout, const HostVertex* src, uint32_t 
     return true;
 }
 
+void CaptureInputSnapshotFromParts(int vat, const VertexLayout& layout, const uint32_t arrayBaseEa[12],
+                                   const uint32_t arrayStride[12], uint32_t matIndexA, uint32_t matIndexB,
+                                   InputSnapshot& out)
+{
+    std::memset(&out, 0, sizeof(out));
+    out.schemaVersion = 1;
+    out.sealed = 1;
+    out.vat = (uint8_t)(vat & 7);
+    // Value-copy VCD/VAT-resolved layout (already computed at draw boundary).
+    out.layout = layout;
+    for (int i = 0; i < 12; i++)
+    {
+        out.arrayBaseEa[i] = arrayBaseEa[i];
+        out.arrayStride[i] = arrayStride[i];
+    }
+    out.defaultMtx[0] = (uint8_t)(matIndexA & 63);
+    out.defaultMtx[1] = (uint8_t)((matIndexA >> 6) & 63);
+    out.defaultMtx[2] = (uint8_t)((matIndexA >> 12) & 63);
+    out.defaultMtx[3] = (uint8_t)((matIndexA >> 18) & 63);
+    out.defaultMtx[4] = (uint8_t)((matIndexA >> 24) & 63);
+    out.defaultMtx[5] = (uint8_t)(matIndexB & 63);
+    out.defaultMtx[6] = (uint8_t)((matIndexB >> 6) & 63);
+    out.defaultMtx[7] = (uint8_t)((matIndexB >> 12) & 63);
+    out.defaultMtx[8] = (uint8_t)((matIndexB >> 18) & 63);
+    s_stats.inputCaptures++;
+}
+
+uint64_t Hash(const InputSnapshot& snap) { return Fnv1a64(&snap, sizeof(snap)); }
+
 } // namespace NativeVertex

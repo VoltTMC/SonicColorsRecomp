@@ -30,6 +30,9 @@ struct VertexLayout
 };
 
 void GX_ComputeLayout(int vat, VertexLayout& l);
+// Decode VCD/VAT words into VertexLayout without reading g_gx (tests / FIFO equivalence).
+void GX_ComputeLayoutFromWords(uint32_t vcdLo, uint32_t vcdHi, uint32_t vatA, uint32_t vatB, uint32_t vatC,
+                               VertexLayout& l);
 
 // Reads XF mem. Prefer NativeTransform::WordMem() on the draw path; this helper
 // remains for compatibility (mirror stays coherent via NativeTransform::WriteWords).

@@ -1,17 +1,18 @@
 #pragma once
-// A7g/A7h/A7i — Host-native vertex layout + packed stream (backend-independent).
+// A7g/A7h/A7i/A92 — Host-native vertex layout + packed stream (backend-independent).
 //
 // A7g: GX VCD/VAT → presence + host formats.
 // A7h: Layout describes the *packed* byte stream Vulkan uploads (compact stride).
 // A7i: Vulkan decodes GX → packed bytes directly (VertexLoader_DecodePacked);
 //      PackFromHostVertices remains the A7h/D3D/oracle bridge.
+// A92: InputSnapshot seals CP/VAT/array/default-mtx semantics per draw for decode.
 #include "native_shader_ir.h"
+#include "../gx/gx_state.h"
 
 #include <cstdint>
 #include <cstring>
 #include <string>
 
-struct VertexLayout; // gx_state.h — GX-shaped adapter only at the boundary
 struct HostVertex;
 
 namespace NativeVertex
@@ -77,6 +78,33 @@ struct Layout
     bool operator!=(const Layout& o) const { return !(*this == o); }
 };
 
+// A92: immutable per-draw guest vertex-input description for decode/fetch.
+// NativeVertex::Layout remains the sole packed host layout (A7g/A7h).
+// VertexLayout fields are the resolved VCD/VAT attribute modes/formats (value).
+struct InputSnapshot
+{
+    uint8_t schemaVersion = 1;
+    uint8_t sealed = 0;
+    uint8_t vat = 0;
+    uint8_t _pad0 = 0;
+
+    VertexLayout layout{};
+
+    // Guest CP array table — effective addresses (PhysPtr resolved at decode).
+    uint32_t arrayBaseEa[12]{};
+    uint32_t arrayStride[12]{};
+
+    // Default matrix indices from XF_MATINDEX_A/B at capture (6-bit each).
+    uint8_t defaultMtx[9]{};
+    uint8_t _pad1[3]{};
+
+    bool operator==(const InputSnapshot& o) const
+    {
+        return std::memcmp(this, &o, sizeof(*this)) == 0;
+    }
+    bool operator!=(const InputSnapshot& o) const { return !(*this == o); }
+};
+
 struct TranslateStats
 {
     uint64_t translations = 0;
@@ -91,6 +119,9 @@ struct TranslateStats
     uint64_t packFails = 0;
     uint64_t packBytesIn = 0;
     uint64_t packBytesOut = 0;
+    // A92 input snapshot
+    uint64_t inputCaptures = 0;
+    uint64_t inputCaptureNs = 0;
 };
 
 const TranslateStats& Stats();
@@ -115,5 +146,12 @@ uint32_t HostFormatBytes(HostFormat f);
 // `outBytes` must hold layout.stride * vertCount bytes.
 bool PackFromHostVertices(const Layout& layout, const HostVertex* src, uint32_t vertCount, void* outBytes,
                           std::string* error = nullptr);
+
+// A92: build sealed InputSnapshot from explicit CP/XF words (no live g_gx).
+void CaptureInputSnapshotFromParts(int vat, const VertexLayout& layout, const uint32_t arrayBaseEa[12],
+                                   const uint32_t arrayStride[12], uint32_t matIndexA, uint32_t matIndexB,
+                                   InputSnapshot& out);
+
+uint64_t Hash(const InputSnapshot& snap);
 
 } // namespace NativeVertex

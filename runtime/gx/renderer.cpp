@@ -1330,23 +1330,29 @@ static void Flush()
 void Render_Draw(int prim, int vat, uint32_t count, const uint8_t* data, const VertexLayout& layout)
 {
     if (!s_ready) return;
-    uint32_t comps = VertexLoader_Components(layout);
+
+    // A92: seal CP/VAT/array/default-mtx for this draw before decode. Later g_gx
+    // CP/XF writes must not alter fetch for vertices already being decoded.
+    NativeVertex::InputSnapshot inputSnap{};
+    VertexLoader_CaptureInputSnapshot(vat, layout, inputSnap);
+
+    uint32_t comps = VertexLoader_Components(inputSnap.layout);
     Topo topo = prim == 5 || prim == 6 ? Topo::Line : prim == 7 ? Topo::Point : Topo::Tri;
     const bool vkPacked = VkGx_IsActive();
     if (!s_indices.empty() && (topo != s_topo || comps != s_batchComponents))
         Flush();
     s_topo = topo;
     s_batchComponents = comps;
-    s_batchLayout = layout; // retained for diagnostics; host layout uses components
+    s_batchLayout = inputSnap.layout; // retained for diagnostics; host layout uses components
 
     // A3v: skip non-player draws BEFORE vertex decode during player-only mid.
     // Interleaved env draws (~23k) were dominating mid CPU via Decode.
-    const uint8_t defRow = (uint8_t)(g_gx.xfregs[XF_MATINDEX_A] & 63);
-    const bool direct = layout.posMtxIdx != 0;
+    const uint8_t defRow = inputSnap.defaultMtx[0];
+    const bool direct = inputSnap.layout.posMtxIdx != 0;
     if (A3u_PlayerOnlyMidActive())
     {
-        const uint8_t* rawMtx = (direct && count && layout.size) ? data : nullptr;
-        const uint32_t rawStride = direct ? layout.size : 0;
+        const uint8_t* rawMtx = (direct && count && inputSnap.layout.size) ? data : nullptr;
+        const uint32_t rawStride = direct ? inputSnap.layout.size : 0;
         if (A3u_ShouldSkipDraw(direct, defRow, rawMtx, count, rawStride))
             return;
     }
@@ -1378,7 +1384,7 @@ void Render_Draw(int prim, int vat, uint32_t count, const uint8_t* data, const V
             return;
         }
         s_vkPackedAccum = true;
-        if (!VertexLoader_DecodePacked(layout, data, count, *packedLayout, dst, s_skip))
+        if (!VertexLoader_DecodePacked(inputSnap, data, count, *packedLayout, dst, s_skip))
         {
             NativeRender_GeomAbandonPending();
             s_vkPackedAccum = false;
@@ -1398,7 +1404,7 @@ void Render_Draw(int prim, int vat, uint32_t count, const uint8_t* data, const V
         }
         base = (uint32_t)s_verts.size();
         s_verts.resize(base + count);
-        VertexLoader_Decode(layout, data, count, s_verts.data() + base, s_skip);
+        VertexLoader_Decode(inputSnap, data, count, s_verts.data() + base, s_skip);
         decodedVerts = reinterpret_cast<const uint8_t*>(s_verts.data() + base);
         decodedStride = (uint32_t)sizeof(HostVertex);
     }

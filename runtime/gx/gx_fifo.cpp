@@ -28,71 +28,10 @@ uint32_t PI_GetFifoBase();
 uint32_t PI_GetFifoEnd();
 
 // ------------------------------------------------------------------ vertex layout
-static const uint8_t kCompSize[8] = { 1, 1, 2, 2, 4, 0, 0, 0 };
-static const uint8_t kColorSize[8] = { 2, 3, 4, 2, 3, 4, 0, 0 };
-
 void GX_ComputeLayout(int vat, VertexLayout& l)
 {
-    uint32_t lo = g_gx.cp[CP_VCD_LO];
-    uint32_t hi = g_gx.cp[CP_VCD_HI];
-    uint32_t a = g_gx.cp[CP_VAT_A + vat];
-    uint32_t b = g_gx.cp[CP_VAT_B + vat];
-    uint32_t c = g_gx.cp[CP_VAT_C + vat];
-
-    l.posMtxIdx = lo & 1;
-    for (int i = 0; i < 8; i++) l.texMtxIdx[i] = (lo >> (1 + i)) & 1;
-    l.pos = (lo >> 9) & 3;
-    l.nrm = (lo >> 11) & 3;
-    l.col[0] = (lo >> 13) & 3;
-    l.col[1] = (lo >> 15) & 3;
-    for (int i = 0; i < 8; i++) l.tex[i] = (hi >> (2 * i)) & 3;
-
-    l.posCnt = a & 1;
-    l.posFmt = (a >> 1) & 7;
-    l.posShift = (a >> 4) & 31;
-    l.nrmCnt = (a >> 9) & 1;
-    l.nrmFmt = (a >> 10) & 7;
-    l.colCnt[0] = (a >> 13) & 1;
-    l.colFmt[0] = (a >> 14) & 7;
-    l.colCnt[1] = (a >> 17) & 1;
-    l.colFmt[1] = (a >> 18) & 7;
-    l.texCnt[0] = (a >> 21) & 1;
-    l.texFmt[0] = (a >> 22) & 7;
-    l.texShift[0] = (a >> 25) & 31;
-    l.byteDequant = (a >> 30) & 1;
-    l.nrmIndex3 = (a >> 31) & 1;
-    l.texCnt[1] = b & 1; l.texFmt[1] = (b >> 1) & 7; l.texShift[1] = (b >> 4) & 31;
-    l.texCnt[2] = (b >> 9) & 1; l.texFmt[2] = (b >> 10) & 7; l.texShift[2] = (b >> 13) & 31;
-    l.texCnt[3] = (b >> 18) & 1; l.texFmt[3] = (b >> 19) & 7; l.texShift[3] = (b >> 22) & 31;
-    l.texCnt[4] = (b >> 27) & 1; l.texFmt[4] = (b >> 28) & 7; l.texShift[4] = c & 31;
-    l.texCnt[5] = (c >> 5) & 1; l.texFmt[5] = (c >> 6) & 7; l.texShift[5] = (c >> 9) & 31;
-    l.texCnt[6] = (c >> 14) & 1; l.texFmt[6] = (c >> 15) & 7; l.texShift[6] = (c >> 18) & 31;
-    l.texCnt[7] = (c >> 23) & 1; l.texFmt[7] = (c >> 24) & 7; l.texShift[7] = (c >> 27) & 31;
-
-    uint32_t size = 0;
-    size += l.posMtxIdx;
-    for (int i = 0; i < 8; i++) size += l.texMtxIdx[i];
-    auto attrSize = [](uint8_t type, uint32_t direct) -> uint32_t {
-        switch (type)
-        {
-        case 1: return direct;
-        case 2: return 1;
-        case 3: return 2;
-        default: return 0;
-        }
-    };
-    size += attrSize(l.pos, kCompSize[l.posFmt] * (l.posCnt ? 3 : 2));
-    if (l.nrm)
-    {
-        uint32_t n = l.nrmCnt ? 9 : 3;
-        if (l.nrm == 1)
-            size += kCompSize[l.nrmFmt] * n;
-        else
-            size += (l.nrm == 2 ? 1 : 2) * ((l.nrmCnt && l.nrmIndex3) ? 3 : 1);
-    }
-    for (int i = 0; i < 2; i++) size += attrSize(l.col[i], kColorSize[l.colFmt[i]]);
-    for (int i = 0; i < 8; i++) size += attrSize(l.tex[i], kCompSize[l.texFmt[i]] * (l.texCnt[i] ? 2 : 1));
-    l.size = size;
+    GX_ComputeLayoutFromWords(g_gx.cp[CP_VCD_LO], g_gx.cp[CP_VCD_HI], g_gx.cp[CP_VAT_A + vat],
+                              g_gx.cp[CP_VAT_B + vat], g_gx.cp[CP_VAT_C + vat], l);
 }
 
 // ------------------------------------------------------------------ PE registers

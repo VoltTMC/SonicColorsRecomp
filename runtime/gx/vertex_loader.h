@@ -1,11 +1,7 @@
 #pragma once
 #include "gx_state.h"
+#include "../render/native_vertex_layout.h"
 #include <vector>
-
-namespace NativeVertex
-{
-struct Layout;
-}
 
 // Canonical vertex fed to the host vertex shader (D3D11 legacy + A7h pack oracle).
 struct HostVertex
@@ -33,14 +29,27 @@ enum : uint32_t
 };
 
 uint32_t VertexLoader_Components(const VertexLayout& l);
+
+// A92: capture CP array bases/strides + XF default matrix indices into InputSnapshot.
+// Copies `layout` (already VCD/VAT-resolved) by value; does not re-decode VAT.
+void VertexLoader_CaptureInputSnapshot(int vat, const VertexLayout& layout,
+                                       NativeVertex::InputSnapshot& out);
+
 // Decodes `count` vertices into HostVertex[] (D3D11 / oracle). Marks skip for
 // position index 0xFF/0xFFFF when indexed.
+void VertexLoader_Decode(const NativeVertex::InputSnapshot& in, const uint8_t* src, uint32_t count,
+                         HostVertex* out, std::vector<uint8_t>& skip);
+// Compat: captures arrays/mtx from live g_gx then decodes (tests / legacy).
 void VertexLoader_Decode(const VertexLayout& l, const uint8_t* src, uint32_t count, HostVertex* out,
                          std::vector<uint8_t>& skip);
 
-// A7i: decode GX attributes directly into a packed NativeVertex::Layout stream.
+// A7i/A92: decode GX attributes directly into a packed NativeVertex::Layout stream
+// using a sealed InputSnapshot (no live g_gx array/mtx reads).
 // `outBytes` must hold native.stride * count bytes. No HostVertex array is built.
-// Returns false on null/invalid layout or size overflow.
+bool VertexLoader_DecodePacked(const NativeVertex::InputSnapshot& in, const uint8_t* src, uint32_t count,
+                               const NativeVertex::Layout& native, void* outBytes,
+                               std::vector<uint8_t>& skip);
+// Compat: captures from live g_gx then DecodePacked.
 bool VertexLoader_DecodePacked(const VertexLayout& l, const uint8_t* src, uint32_t count,
                                const NativeVertex::Layout& native, void* outBytes,
                                std::vector<uint8_t>& skip);

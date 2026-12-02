@@ -42,6 +42,80 @@ uint32_t VertexLoader_Components(const VertexLayout& l)
     return c;
 }
 
+void GX_ComputeLayoutFromWords(uint32_t lo, uint32_t hi, uint32_t a, uint32_t b, uint32_t c, VertexLayout& l)
+{
+    std::memset(&l, 0, sizeof(l));
+    l.posMtxIdx = (uint8_t)(lo & 1);
+    for (int i = 0; i < 8; i++) l.texMtxIdx[i] = (uint8_t)((lo >> (1 + i)) & 1);
+    l.pos = (uint8_t)((lo >> 9) & 3);
+    l.nrm = (uint8_t)((lo >> 11) & 3);
+    l.col[0] = (uint8_t)((lo >> 13) & 3);
+    l.col[1] = (uint8_t)((lo >> 15) & 3);
+    for (int i = 0; i < 8; i++) l.tex[i] = (uint8_t)((hi >> (2 * i)) & 3);
+
+    l.posCnt = (uint8_t)(a & 1);
+    l.posFmt = (uint8_t)((a >> 1) & 7);
+    l.posShift = (uint8_t)((a >> 4) & 31);
+    l.nrmCnt = (uint8_t)((a >> 9) & 1);
+    l.nrmFmt = (uint8_t)((a >> 10) & 7);
+    l.colCnt[0] = (uint8_t)((a >> 13) & 1);
+    l.colFmt[0] = (uint8_t)((a >> 14) & 7);
+    l.colCnt[1] = (uint8_t)((a >> 17) & 1);
+    l.colFmt[1] = (uint8_t)((a >> 18) & 7);
+    l.texCnt[0] = (uint8_t)((a >> 21) & 1);
+    l.texFmt[0] = (uint8_t)((a >> 22) & 7);
+    l.texShift[0] = (uint8_t)((a >> 25) & 31);
+    l.byteDequant = (a >> 30) & 1;
+    l.nrmIndex3 = (uint8_t)((a >> 31) & 1);
+    l.texCnt[1] = (uint8_t)(b & 1);
+    l.texFmt[1] = (uint8_t)((b >> 1) & 7);
+    l.texShift[1] = (uint8_t)((b >> 4) & 31);
+    l.texCnt[2] = (uint8_t)((b >> 9) & 1);
+    l.texFmt[2] = (uint8_t)((b >> 10) & 7);
+    l.texShift[2] = (uint8_t)((b >> 13) & 31);
+    l.texCnt[3] = (uint8_t)((b >> 18) & 1);
+    l.texFmt[3] = (uint8_t)((b >> 19) & 7);
+    l.texShift[3] = (uint8_t)((b >> 22) & 31);
+    l.texCnt[4] = (uint8_t)((b >> 27) & 1);
+    l.texFmt[4] = (uint8_t)((b >> 28) & 7);
+    l.texShift[4] = (uint8_t)(c & 31);
+    l.texCnt[5] = (uint8_t)((c >> 5) & 1);
+    l.texFmt[5] = (uint8_t)((c >> 6) & 7);
+    l.texShift[5] = (uint8_t)((c >> 9) & 31);
+    l.texCnt[6] = (uint8_t)((c >> 14) & 1);
+    l.texFmt[6] = (uint8_t)((c >> 15) & 7);
+    l.texShift[6] = (uint8_t)((c >> 18) & 31);
+    l.texCnt[7] = (uint8_t)((c >> 23) & 1);
+    l.texFmt[7] = (uint8_t)((c >> 24) & 7);
+    l.texShift[7] = (uint8_t)((c >> 27) & 31);
+
+    uint32_t size = 0;
+    size += l.posMtxIdx;
+    for (int i = 0; i < 8; i++) size += l.texMtxIdx[i];
+    auto attrSize = [](uint8_t type, uint32_t direct) -> uint32_t {
+        switch (type)
+        {
+        case 1: return direct;
+        case 2: return 1;
+        case 3: return 2;
+        default: return 0;
+        }
+    };
+    size += attrSize(l.pos, kCompSize[l.posFmt] * (l.posCnt ? 3u : 2u));
+    if (l.nrm)
+    {
+        uint32_t n = l.nrmCnt ? 9u : 3u;
+        if (l.nrm == 1)
+            size += kCompSize[l.nrmFmt] * n;
+        else
+            size += (l.nrm == 2 ? 1u : 2u) * ((l.nrmCnt && l.nrmIndex3) ? 3u : 1u);
+    }
+    for (int i = 0; i < 2; i++) size += attrSize(l.col[i], kColorSize[l.colFmt[i]]);
+    for (int i = 0; i < 8; i++)
+        size += attrSize(l.tex[i], kCompSize[l.texFmt[i]] * (l.texCnt[i] ? 2u : 1u));
+    l.size = size;
+}
+
 typedef void (*CompReader)(const uint8_t* p, float* out, float scale);
 
 template <int FMT>
@@ -302,21 +376,17 @@ struct PackedSink
 };
 
 template <typename Sink>
-static void DecodeInto(const VertexLayout& l, const uint8_t* src, uint32_t count, Sink& sink,
+static void DecodeInto(const NativeVertex::InputSnapshot& in, const uint8_t* src, uint32_t count, Sink& sink,
                        std::vector<uint8_t>& skip)
 {
-    uint32_t matA = g_gx.xfregs[XF_MATINDEX_A];
-    uint32_t matB = g_gx.xfregs[XF_MATINDEX_B];
-    uint8_t defMtx[9] = {
-        (uint8_t)(matA & 63),         (uint8_t)((matA >> 6) & 63),  (uint8_t)((matA >> 12) & 63),
-        (uint8_t)((matA >> 18) & 63), (uint8_t)((matA >> 24) & 63), (uint8_t)(matB & 63),
-        (uint8_t)((matB >> 6) & 63),  (uint8_t)((matB >> 12) & 63), (uint8_t)((matB >> 18) & 63),
-    };
+    const VertexLayout& l = in.layout;
+    const uint8_t* defMtx = in.defaultMtx;
     Array arr[12];
     for (int i = 0; i < 12; i++)
     {
-        arr[i].base = PhysPtr(g_gx.cp[CP_ARRAY_BASE + i]);
-        arr[i].stride = g_gx.cp[CP_ARRAY_STRIDE + i];
+        // Resolve PhysPtr from sealed guest EA; do not re-read CP_ARRAY_*.
+        arr[i].base = PhysPtr(in.arrayBaseEa[i]);
+        arr[i].stride = in.arrayStride[i];
     }
     const float posScale = (l.posFmt < 4) ? 1.0f / (float)(1u << l.posShift) : 1.0f;
     const float nrmScale = (l.nrmFmt <= 1) ? 1.0f / 64.0f : (l.nrmFmt < 4 ? 1.0f / 16384.0f : 1.0f);
@@ -451,15 +521,37 @@ static void DecodeInto(const VertexLayout& l, const uint8_t* src, uint32_t count
     }
 }
 
-void VertexLoader_Decode(const VertexLayout& l, const uint8_t* src, uint32_t count, HostVertex* out,
-                         std::vector<uint8_t>& skip)
+void VertexLoader_CaptureInputSnapshot(int vat, const VertexLayout& layout,
+                                       NativeVertex::InputSnapshot& out)
+{
+    uint32_t bases[12];
+    uint32_t strides[12];
+    for (int i = 0; i < 12; i++)
+    {
+        bases[i] = g_gx.cp[CP_ARRAY_BASE + i];
+        strides[i] = g_gx.cp[CP_ARRAY_STRIDE + i];
+    }
+    NativeVertex::CaptureInputSnapshotFromParts(vat, layout, bases, strides, g_gx.xfregs[XF_MATINDEX_A],
+                                                g_gx.xfregs[XF_MATINDEX_B], out);
+}
+
+void VertexLoader_Decode(const NativeVertex::InputSnapshot& in, const uint8_t* src, uint32_t count,
+                         HostVertex* out, std::vector<uint8_t>& skip)
 {
     HostSink sink;
     sink.out = out;
-    DecodeInto(l, src, count, sink, skip);
+    DecodeInto(in, src, count, sink, skip);
 }
 
-bool VertexLoader_DecodePacked(const VertexLayout& l, const uint8_t* src, uint32_t count,
+void VertexLoader_Decode(const VertexLayout& l, const uint8_t* src, uint32_t count, HostVertex* out,
+                         std::vector<uint8_t>& skip)
+{
+    NativeVertex::InputSnapshot snap{};
+    VertexLoader_CaptureInputSnapshot(0, l, snap);
+    VertexLoader_Decode(snap, src, count, out, skip);
+}
+
+bool VertexLoader_DecodePacked(const NativeVertex::InputSnapshot& in, const uint8_t* src, uint32_t count,
                                const NativeVertex::Layout& native, void* outBytes,
                                std::vector<uint8_t>& skip)
 {
@@ -471,6 +563,15 @@ bool VertexLoader_DecodePacked(const VertexLayout& l, const uint8_t* src, uint32
         if (total / native.stride != count) return false;
     }
     PackedSink sink(native, outBytes);
-    DecodeInto(l, src, count, sink, skip);
+    DecodeInto(in, src, count, sink, skip);
     return true;
+}
+
+bool VertexLoader_DecodePacked(const VertexLayout& l, const uint8_t* src, uint32_t count,
+                               const NativeVertex::Layout& native, void* outBytes,
+                               std::vector<uint8_t>& skip)
+{
+    NativeVertex::InputSnapshot snap{};
+    VertexLoader_CaptureInputSnapshot(0, l, snap);
+    return VertexLoader_DecodePacked(snap, src, count, native, outBytes, skip);
 }
