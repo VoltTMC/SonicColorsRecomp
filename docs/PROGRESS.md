@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-02 — A94: native XF register ownership
+
+**Direct `main`.** `NativeTransform` owns XF regs (`0x1000–0x10FF`) via `WriteRegWords`/`Reg*`; FIFO/typed Imm writers + Flush/material/VS/viewport/MATINDEX capture migrated off live `g_gx.xfregs` (mirror only). A86 mem + A93 indexed path intact. Tests `scr_a94_*` (Linux 17 + Wine 17) + regression 130. RTX 3080: `--vk-smoke` OK; outdoor `stg110` `unsup=0` `compatApply=0` A81 black-rect 0/77 late; evidence `out/a94_repro/`. Docs `A94_NATIVE_XF_REGISTER_OWNERSHIP.md`. No whole-game FPS claim; Win Vulkan **UNVERIFIED**.
+
 ## 2026-12-02 — A93: native indexed-XF execution (tex/light)
 
 **Direct `main`.** Tex/Light (and shared Pos/Nrm) indexed XF: Resolve CP at A84-ordered apply → `ExecuteIndexedXfNative` → `NativeTransform::WriteWords`. Normal path no longer enters `GX_ApplyIndexedXf` (compat/oracle only). Guest mem still read at execute. Tests `scr_a93_*`. Docs `A93_NATIVE_INDEXED_XF_EXECUTION.md`. A92–A86/A5l–A5p/A81/A5q intact. No whole-game FPS claim; Win Vulkan **UNVERIFIED**.

@@ -167,7 +167,7 @@ void Render_Flush();
 static void LoadXF(uint32_t addr, uint32_t count, const uint8_t* data)
 {
     Render_Flush();
-    // A86: XF mem through NativeTransform (mirrors g_gx); xfregs stay on g_gx.
+    // A86/A94: XF mem + XF regs through NativeTransform (mirrors g_gx).
     for (uint32_t i = 0; i < count; i++)
     {
         const uint32_t a = addr + i;
@@ -175,7 +175,7 @@ static void LoadXF(uint32_t addr, uint32_t count, const uint8_t* data)
         if (a < 0x1000)
             NativeTransform::WriteWords(a, 1, &v);
         else if (a < 0x1100)
-            g_gx.xfregs[a - 0x1000] = v;
+            NativeTransform::WriteRegWords(a, 1, &v);
     }
     Render_OnXF(addr, count, false);
 }
@@ -863,6 +863,10 @@ void GX_Init()
 {
     memset(&g_gx, 0, sizeof(g_gx));
     g_gx.bpMaskValue = 0xFFFFFF;
+    NativeTransform::ResetRegs();
+    std::memset(NativeTransform::Live().mem, 0, sizeof(NativeTransform::Live().mem));
+    NativeTransform::ResetStats();
+    LOG_INFO("A94: NativeTransform owns XF regs (0x1000–0x10FF); g_gx.xfregs is mirror");
     GxShadow_InvalidateAll("GX_Init");
     s_fifo.reserve(1 << 20);
 }

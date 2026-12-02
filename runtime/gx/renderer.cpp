@@ -345,16 +345,17 @@ static void CaptureMaterialSnapshot(NativeShader::MaterialSnapshot& snap)
     snap.components = s_batchComponents;
     snap.numTexGens = BP(0x00) & 15;
     snap.numColorChans = (BP(0x00) >> 4) & 7;
-    snap.dualTex = g_gx.xfregs[XF_DUALTEX] & 1;
+    // A94: material XF regs from NativeTransform (not live g_gx.xfregs).
+    snap.dualTex = NativeTransform::Reg(XF_DUALTEX) & 1;
     for (uint32_t i = 0; i < snap.numTexGens && i < 8; i++)
     {
-        snap.texMtxInfo[i] = g_gx.xfregs[XF_TEXMTXINFO + i] & 0x3FFFE;
-        if (snap.dualTex) snap.postMtxInfo[i] = g_gx.xfregs[XF_POSTMTXINFO + i] & 0x13F;
+        snap.texMtxInfo[i] = NativeTransform::Reg(XF_TEXMTXINFO + i) & 0x3FFFE;
+        if (snap.dualTex) snap.postMtxInfo[i] = NativeTransform::Reg(XF_POSTMTXINFO + i) & 0x13F;
     }
-    snap.chan[0] = g_gx.xfregs[XF_COLOR0CNTRL] & 0x7FFF;
-    snap.chan[1] = g_gx.xfregs[XF_COLOR1CNTRL] & 0x7FFF;
-    snap.chan[2] = g_gx.xfregs[XF_ALPHA0CNTRL] & 0x7FFF;
-    snap.chan[3] = g_gx.xfregs[XF_ALPHA1CNTRL] & 0x7FFF;
+    snap.chan[0] = NativeTransform::Reg(XF_COLOR0CNTRL) & 0x7FFF;
+    snap.chan[1] = NativeTransform::Reg(XF_COLOR1CNTRL) & 0x7FFF;
+    snap.chan[2] = NativeTransform::Reg(XF_ALPHA0CNTRL) & 0x7FFF;
+    snap.chan[3] = NativeTransform::Reg(XF_ALPHA1CNTRL) & 0x7FFF;
     for (int c = 0; c < 4; c++)
         if (!(snap.chan[c] & 2)) snap.chan[c] &= 0x41;
 
@@ -469,7 +470,8 @@ int Renderer_PrecompileShaders(const std::string&)
 static void FillVSConstants(VSConstants& c, float* flipX, float* flipY)
 {
     memset(&c, 0, sizeof(c));
-    const uint32_t* p = &g_gx.xfregs[XF_PROJECTION];
+    // A94: projection / materials from NativeTransform register store.
+    const uint32_t* p = NativeTransform::RegWordMem() + XF_PROJECTION;
     float p0 = AsFloat(p[0]), p1 = AsFloat(p[1]), p2 = AsFloat(p[2]), p3 = AsFloat(p[3]), p4 = AsFloat(p[4]), p5 = AsFloat(p[5]);
     if (p[6] == 0)   // perspective
     {
@@ -488,10 +490,10 @@ static void FillVSConstants(VSConstants& c, float* flipX, float* flipY)
     c.depth[2] = *flipX;
     c.depth[3] = *flipY;
     auto col = [](uint32_t v, int32_t* o) { o[0] = v >> 24; o[1] = (v >> 16) & 0xFF; o[2] = (v >> 8) & 0xFF; o[3] = v & 0xFF; };
-    col(g_gx.xfregs[XF_AMBIENT0], c.materials[0]);
-    col(g_gx.xfregs[XF_AMBIENT1], c.materials[1]);
-    col(g_gx.xfregs[XF_MATERIAL0], c.materials[2]);
-    col(g_gx.xfregs[XF_MATERIAL1], c.materials[3]);
+    col(NativeTransform::Reg(XF_AMBIENT0), c.materials[0]);
+    col(NativeTransform::Reg(XF_AMBIENT1), c.materials[1]);
+    col(NativeTransform::Reg(XF_MATERIAL0), c.materials[2]);
+    col(NativeTransform::Reg(XF_MATERIAL1), c.materials[3]);
 }
 
 static void FillPSConstants(PSConstants& c, const uint32_t* texW, const uint32_t* texH)
@@ -1137,7 +1139,7 @@ static bool FlushVulkan()
                          batch.tex[0].use ? batch.tex[0].w : 0, batch.tex[0].use ? batch.tex[0].h : 0,
                          batch.tex[0].efbCopyAddr,
                          v0[0], v0[1], v0[2], pmtx,
-                         g_gx.xfregs[XF_PROJECTION + 6], batch.vs.depth[3],
+                         NativeTransform::Reg(XF_PROJECTION + 6), batch.vs.depth[3],
                          batch.viewport.x, batch.viewport.y, batch.viewport.w, batch.viewport.h,
                          batch.scissor.x, batch.scissor.y, batch.scissor.w, batch.scissor.h);
                 s_bgLogLeft--;

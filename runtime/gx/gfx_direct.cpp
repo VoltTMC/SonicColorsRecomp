@@ -238,7 +238,7 @@ void ApplyXf(const TypedCmd& c)
 {
     const uint64_t t0 = GfxNative_ProfEnabled() ? MonoNs() : 0;
     Render_Flush();
-    // A86: typed Imm XF mem → NativeTransform; xfregs remain on g_gx.
+    // A86/A94: typed Imm XF mem + regs → NativeTransform (mirrors g_gx).
     for (uint32_t i = 0; i < c.count; i++)
     {
         const uint32_t a = c.addr + i;
@@ -246,7 +246,7 @@ void ApplyXf(const TypedCmd& c)
         if (a < 0x1000)
             NativeTransform::WriteWords(a, 1, &v);
         else if (a < 0x1100)
-            g_gx.xfregs[a - 0x1000] = v;
+            NativeTransform::WriteRegWords(a, 1, &v);
     }
     Render_OnXF(c.addr, c.count, false);
     if (GfxNative_ProfEnabled())
@@ -629,6 +629,13 @@ void GfxNative_LogStats(const char* tag)
              "cpResolveMs={:.3f} nativePrepMs={:.3f}",
              tag ? tag : "stats", s.idxXfNativeApply, s.idxXfNativeTex, s.idxXfNativeLight, s.idxXfCompatApply,
              s.idxXfInvalid, s.idxXfUnresolved, s.idxXfCpResolveNs / 1e6, s.idxXfNativePrepNs / 1e6);
+    {
+        const NativeTransform::Stats& nt = NativeTransform::GetStats();
+        LOG_INFO("A94-{}: regWrites={} regWords={} regReads={} regInvalid={} regIdentSkip={} "
+                 "drawBindNative={} drawBindLegacy={}",
+                 tag ? tag : "stats", nt.regWrites, nt.regWordsWritten, nt.regReads, nt.regInvalid,
+                 nt.regIdenticalSkips, nt.drawBindNative, nt.drawBindLegacy);
+    }
     LOG_INFO("A5j-{}: dispatchRuns={} dispatchCmds={} dispatchMs={:.1f} noteMs={:.1f} "
              "xfIdxInclusiveMs={:.1f}",
              tag ? tag : "stats", s.idxXfDispatchRuns, s.idxXfDispatchCmds, s.idxXfDispatchNs / 1e6,

@@ -40,7 +40,10 @@ int main()
 
     g_gx.cp[CP_ARRAY_BASE] = 0x800;
     g_gx.cp[CP_ARRAY_STRIDE] = 12;
-    g_gx.xfregs[XF_MATINDEX_A] = 2;
+    {
+        uint32_t matA = 2;
+        NativeTransform::WriteRegWords(0x1000u + XF_MATINDEX_A, 1, &matA);
+    }
 
     VertexLayout ix{};
     ix.pos = 2;

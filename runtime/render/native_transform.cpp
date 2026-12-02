@@ -70,6 +70,109 @@ bool WriteWords(uint32_t addr, uint32_t count, const uint32_t* hostWords)
     return changed;
 }
 
+bool WriteRegWords(uint32_t absAddr, uint32_t count, const uint32_t* hostWords)
+{
+    if (!hostWords || count == 0)
+    {
+        s_live.stats.regInvalid++;
+        return false;
+    }
+    if (absAddr < kXfRegBase || absAddr >= kXfRegEnd)
+    {
+        s_live.stats.regInvalid++;
+        return false;
+    }
+    const uint32_t begin = absAddr - kXfRegBase;
+    if (begin + count > kXfRegCount)
+    {
+        s_live.stats.regInvalid++;
+        return false;
+    }
+    bool changed = false;
+    for (uint32_t i = 0; i < count; i++)
+    {
+        const uint32_t idx = begin + i;
+        const uint32_t v = hostWords[i];
+        if (s_live.regs[idx] != v)
+        {
+            s_live.regs[idx] = v;
+            changed = true;
+        }
+        g_gx.xfregs[idx] = v; // compatibility mirror
+    }
+    s_live.stats.regWrites++;
+    s_live.stats.regWordsWritten += count;
+    if (changed)
+    {
+        s_live.regGeneration++;
+        s_live.stats.regGeneration = s_live.regGeneration;
+    }
+    else
+        s_live.stats.regIdenticalSkips++;
+    return changed;
+}
+
+uint32_t Reg(uint32_t idx)
+{
+    s_live.stats.regReads++;
+    if (idx >= kXfRegCount)
+    {
+        s_live.stats.regInvalid++;
+        return 0;
+    }
+    return s_live.regs[idx];
+}
+
+float RegFloat(uint32_t idx)
+{
+    union
+    {
+        uint32_t u;
+        float f;
+    } c;
+    c.u = Reg(idx);
+    return c.f;
+}
+
+uint32_t RegAbs(uint32_t absAddr)
+{
+    if (absAddr < kXfRegBase || absAddr >= kXfRegEnd)
+    {
+        s_live.stats.regInvalid++;
+        return 0;
+    }
+    return Reg(absAddr - kXfRegBase);
+}
+
+float RegFloatAbs(uint32_t absAddr)
+{
+    union
+    {
+        uint32_t u;
+        float f;
+    } c;
+    c.u = RegAbs(absAddr);
+    return c.f;
+}
+
+const uint32_t* RegWordMem() { return s_live.regs; }
+uint64_t RegGeneration() { return s_live.regGeneration; }
+
+void ResetRegs()
+{
+    std::memset(s_live.regs, 0, sizeof(s_live.regs));
+    std::memset(g_gx.xfregs, 0, sizeof(g_gx.xfregs));
+    s_live.regGeneration++;
+    s_live.stats.regGeneration = s_live.regGeneration;
+}
+
+void SyncRegsFromMirror()
+{
+    std::memcpy(s_live.regs, g_gx.xfregs, sizeof(s_live.regs));
+    s_live.regGeneration++;
+    s_live.stats.regGeneration = s_live.regGeneration;
+}
+
 void ConsumeDirty(bool& outDirty, uint32_t& outBegin, uint32_t& outEnd, uint64_t& outGen)
 {
     outDirty = s_live.dirty;

@@ -531,8 +531,9 @@ void VertexLoader_CaptureInputSnapshot(int vat, const VertexLayout& layout,
         bases[i] = g_gx.cp[CP_ARRAY_BASE + i];
         strides[i] = g_gx.cp[CP_ARRAY_STRIDE + i];
     }
-    NativeVertex::CaptureInputSnapshotFromParts(vat, layout, bases, strides, g_gx.xfregs[XF_MATINDEX_A],
-                                                g_gx.xfregs[XF_MATINDEX_B], out);
+    // A94: default mtx indices from NativeTransform regs (sealed into InputSnapshot).
+    NativeVertex::CaptureInputSnapshotFromParts(vat, layout, bases, strides, NativeTransform::Reg(XF_MATINDEX_A),
+                                                NativeTransform::Reg(XF_MATINDEX_B), out);
 }
 
 void VertexLoader_Decode(const NativeVertex::InputSnapshot& in, const uint8_t* src, uint32_t count,

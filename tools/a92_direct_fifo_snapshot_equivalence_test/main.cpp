@@ -49,8 +49,8 @@ int main()
         g_gx.cp[CP_ARRAY_BASE + i] = bases[i];
         g_gx.cp[CP_ARRAY_STRIDE + i] = strides[i];
     }
-    g_gx.xfregs[XF_MATINDEX_A] = matA;
-    g_gx.xfregs[XF_MATINDEX_B] = matB;
+    NativeTransform::WriteRegWords(0x1000u + XF_MATINDEX_A, 1, &matA);
+    NativeTransform::WriteRegWords(0x1000u + XF_MATINDEX_B, 1, &matB);
     VertexLayout fifoLay{};
     GX_ComputeLayoutFromWords(g_gx.cp[CP_VCD_LO], g_gx.cp[CP_VCD_HI], g_gx.cp[CP_VAT_A + 1],
                               g_gx.cp[CP_VAT_B + 1], g_gx.cp[CP_VAT_C + 1], fifoLay);

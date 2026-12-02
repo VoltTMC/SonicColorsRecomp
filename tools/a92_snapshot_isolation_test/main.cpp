@@ -43,7 +43,10 @@ int main()
 
     g_gx.cp[CP_ARRAY_BASE + 0] = 0x1000;
     g_gx.cp[CP_ARRAY_STRIDE + 0] = 12;
-    g_gx.xfregs[XF_MATINDEX_A] = 4;
+    {
+        uint32_t matA = 4;
+        NativeTransform::WriteRegWords(0x1000u + XF_MATINDEX_A, 1, &matA);
+    }
 
     VertexLayout ix{};
     ix.pos = 2;
@@ -59,7 +62,10 @@ int main()
     // Mutate live state after seal
     g_gx.cp[CP_ARRAY_BASE + 0] = 0x2000;
     g_gx.cp[CP_ARRAY_STRIDE + 0] = 24;
-    g_gx.xfregs[XF_MATINDEX_A] = 55;
+    {
+        uint32_t matA = 55;
+        NativeTransform::WriteRegWords(0x1000u + XF_MATINDEX_A, 1, &matA);
+    }
     g_gx.cp[CP_VCD_LO] = 0xFFFFFFFF;
 
     uint8_t stream[1] = {0};

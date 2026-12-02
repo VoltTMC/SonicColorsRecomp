@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <mutex>
+#include "../render/native_transform.h"
 
 // Raw GX register state as written by the command stream.
 struct GXState
@@ -34,12 +35,20 @@ void GX_ComputeLayout(int vat, VertexLayout& l);
 void GX_ComputeLayoutFromWords(uint32_t vcdLo, uint32_t vcdHi, uint32_t vatA, uint32_t vatB, uint32_t vatC,
                                VertexLayout& l);
 
-// Reads XF mem. Prefer NativeTransform::WordMem() on the draw path; this helper
-// remains for compatibility (mirror stays coherent via NativeTransform::WriteWords).
+// Reads XF mem (A86) / XF regs (A94) from NativeTransform. Mirrors stay coherent.
 inline float XFFloat(uint32_t idx)
 {
-    union { uint32_t u; float f; } c;
-    c.u = idx < 0x1000 ? g_gx.xfmem[idx] : g_gx.xfregs[idx - 0x1000];
+    union
+    {
+        uint32_t u;
+        float f;
+    } c;
+    if (idx < 0x1000)
+        c.u = NativeTransform::WordMem()[idx];
+    else if (idx < 0x1100)
+        c.u = NativeTransform::Reg(idx - 0x1000);
+    else
+        c.u = 0;
     return c.f;
 }
 

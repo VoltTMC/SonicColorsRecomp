@@ -607,6 +607,7 @@ if(WIN32 OR LINUX)
                           runtime/gx/texture_decode.cpp
                           runtime/render/native_texture.cpp
                    runtime/gx/vertex_loader.cpp
+                   runtime/render/native_transform.cpp
                    runtime/render/native_shader_ir.cpp
                    runtime/render/native_vertex_layout.cpp
                    runtime/render/native_draw.cpp
@@ -1418,7 +1419,8 @@ if(WIN32 OR LINUX)
     endforeach()
 
     # A92: native vertex InputSnapshot (CP/VAT/array/default-mtx) for decode.
-    set(SCR_A92_VERT_SRCS runtime/gx/vertex_loader.cpp runtime/render/native_vertex_layout.cpp)
+    set(SCR_A92_VERT_SRCS runtime/gx/vertex_loader.cpp runtime/render/native_vertex_layout.cpp
+                          runtime/render/native_transform.cpp)
     set(SCR_A92_GEOM_SRCS ${SCR_A92_VERT_SRCS}
                           runtime/gx/native_render.cpp
                           runtime/render/native_resource_layout.cpp
@@ -1464,6 +1466,40 @@ if(WIN32 OR LINUX)
             target_link_options(${a92_t} PRIVATE -static-libstdc++ -static-libgcc)
         endif()
         set_target_properties(${a92_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
+    # A94: NativeTransform owns XF register file (0x1000–0x10FF).
+    foreach(a94_t scr_a94_native_xf_register_write_read_test
+                  scr_a94_xf_register_range_validation_test
+                  scr_a94_xf_register_masks_specials_test
+                  scr_a94_fifo_dl_xf_register_equivalence_test
+                  scr_a94_direct_sdk_xf_register_equivalence_test
+                  scr_a94_register_write_draw_visibility_test
+                  scr_a94_interleaved_fifo_indexed_xf_test
+                  scr_a94_later_register_no_sealed_leak_test
+                  scr_a94_reset_initial_state_test
+                  scr_a94_compatibility_mirror_consistency_test
+                  scr_a94_consumers_use_native_regs_test
+                  scr_a94_no_live_gx_xfregs_hotpath_test
+                  scr_a94_regs_distinct_from_xfmem_test
+                  scr_a94_a86_writewords_intact_test
+                  scr_a94_a93_indexed_xf_regs_coherent_test
+                  scr_a94_projection_viewport_lighting_semantics_test
+                  scr_a94_vulkan_no_gx_xfregs_dependency_test)
+        string(REPLACE "scr_" "" a94_dir "${a94_t}")
+        add_executable(${a94_t} EXCLUDE_FROM_ALL tools/${a94_dir}/main.cpp)
+        if(LINUX)
+            target_compile_options(${a94_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a94_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_compile_options(${a94_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a94_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a94_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})

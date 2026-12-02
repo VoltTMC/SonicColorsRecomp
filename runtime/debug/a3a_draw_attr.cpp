@@ -11,6 +11,7 @@
 #include "a3k_owner_transform.h"
 #include "../gx/vertex_loader.h"
 #include "../gx/gx_state.h"
+#include "../render/native_transform.h"
 #include "../log.h"
 #include "../perf.h"
 
@@ -377,7 +378,7 @@ void A3a_OnDraw(int prim, int vat, uint32_t count, const void* hostVerts, uint32
         if (usedN < 64) usedRows[usedN++] = row;
     };
 
-    const uint8_t defRow = (uint8_t)(g_gx.xfregs[XF_MATINDEX_A] & 63);
+    const uint8_t defRow = (uint8_t)(NativeTransform::Reg(XF_MATINDEX_A) & 63);
     const bool direct = layout.posMtxIdx != 0;
 
     // HostVertex and packed NativeVertex layouts both store position at offset 0.
