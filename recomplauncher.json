@@ -46,11 +46,7 @@
       "id": "main",
       "format": "ini",
       "file": [
-        { "path": "{data}/config.ini", "if": "{data}/config.ini" },
-        { "path": "{data}/config.ini", "if": "{install}/AppRun" },
-        { "path": "{install}/config.ini", "if": "{install}/portable.txt" },
-        { "path": "{install}/config.ini", "if": "{install}/config.ini" },
-        { "path": "{config}/SonicColorsRecomp/config.ini" }
+        { "path": "{data}/config.ini" }
       ],
       "game_path": "iso",
       "always": {
@@ -207,27 +203,19 @@
   ],
   "folders": {
     "saves": [
-      { "path": "{data}/userdata", "if": "{install}/AppRun" },
-      { "path": "{install}/../userdata", "if": "{install}/../userdata" },
-      { "path": "{install}/nand", "if": "{install}/nand" }
+      { "path": "{data}/userdata" }
     ],
     "logs": [
-      { "path": "{data}", "if": "{install}/AppRun" },
-      { "path": "{install}", "if": "{install}/SonicColorsRecomp.log" },
-      { "path": "{config}/SonicColorsRecomp" }
+      { "path": "{data}" }
     ],
     "diagnostics": [
-      { "path": "{data}/diagnostics", "if": "{install}/AppRun" },
-      { "path": "{install}/diagnostics", "if": "{install}/portable.txt" },
-      { "path": "{config}/SonicColorsRecomp/diagnostics" }
+      { "path": "{data}/diagnostics" }
     ],
     "game": [
       { "path": "{install}/game/extracted/DATA" }
     ]
   },
   "saves": [
-    "{install}/../userdata",
-    "{install}/nand",
     "{data}/userdata"
   ],
   "actions": [
