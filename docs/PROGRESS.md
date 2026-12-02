@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-01 — A80: GX/EFB dark-frame localisation + watchdog frame health
+
+**Direct `main`.** Correlated EFB↔swapchain dumps prove pure-black/sparse boot XFBs already exist in the guest EFB (faithful present). Added `a80_frame_health` (draws-since-clear classification; hold last-good on first clear-only after content; watchdog stall/recovery counters). A5l–A5p stay default-on. Outdoor `stg110` with defaults shows a black rectangle over Sonic in EFB (unopt outdoor does not) — A5q outdoor sign-off still open; no FPS claim. Tests `scr_a80_*`. Linux+MinGW build OK; RTX 3080 captures under `out/a80_repro/`.
+
 ## 2026-12-01 — A7x: Wayland opaque present (real duplicate-window / dark FS)
 
 **Direct `main`.** Reproduced on RTX 3080 KWin Wayland with full-desktop captures: one top-level game window; “640×480 inset” was the FPS overlay on a compositor-black fullscreen. EFB/ActiveWindow had correct RGB while desktop mean ≈1–4 because XFB blit preserved EFB **alpha=0** and letterbox clear used a=0 — Wayland blended the game away. Fix: prefer BGRA UNORM, select OPAQUE composite alpha, opaque letterbox clear, post-blit **opaque-alpha** pass (A-only write 1.0), wire `Perf_OnPresent*`. Docs `A7X_WAYLAND_PRESENT_AND_DUPLICATE_WINDOW.md`; `scr_a7x_*` tests. After: desktop mean matches ActiveWindow; no 640×480 luminance boundary; `present_calls`/`draws/xfb` live. A5q outdoor still open — no FPS claim.

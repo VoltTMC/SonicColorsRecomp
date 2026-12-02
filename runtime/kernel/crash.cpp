@@ -11,6 +11,7 @@
 #include "../gx/video.h"
 #include "../gx/gx_state.h"
 #include "../debug/decoupled_present.h"
+#include "../debug/a80_frame_health.h"
 #include "../region.h"
 
 #include <algorithm>
@@ -134,6 +135,7 @@ static void WatchdogThread()
         }
         if (g_framesPresented == lastFrames)
         {
+            A80_OnWatchdogStall(g_framesPresented);
             LOG_INFO("watchdog: no new frames; guest at: {}", s);
             LOG_INFO("  exceptions: ext={} dec={}  PI cause={:08x} mask={:08x}  VI fields={}  curThread={:08x}", g_excCount[4], g_excCount[8],
                      PI_Read32(0), PI_Read32(4), g_viFieldCount, Read32(0x800000E4));
@@ -153,6 +155,8 @@ static void WatchdogThread()
             extern void Crash_DumpThreads();
             Crash_DumpThreads();
         }
+        else
+            A80_OnWatchdogProgress(g_framesPresented);
         lastFrames = g_framesPresented;
     }
 }

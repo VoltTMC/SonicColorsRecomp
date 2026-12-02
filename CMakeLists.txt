@@ -1077,6 +1077,28 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A80: guest GX/EFB frame health, EFB↔XFB correlation, cached-state invalidation.
+    add_executable(scr_a80_frame_health_watchdog_test EXCLUDE_FROM_ALL
+                   tools/a80_frame_health_watchdog_test/main.cpp
+                   runtime/debug/a80_frame_health.cpp)
+    target_include_directories(scr_a80_frame_health_watchdog_test PRIVATE runtime)
+    foreach(a80_t scr_a80_efb_xfb_correlation_test scr_a80_gx_state_invalidation_test)
+        string(REPLACE "scr_" "" a80_dir "${a80_t}")
+        add_executable(${a80_t} EXCLUDE_FROM_ALL tools/${a80_dir}/main.cpp)
+        target_include_directories(${a80_t} PRIVATE runtime)
+    endforeach()
+    foreach(a80_t scr_a80_frame_health_watchdog_test scr_a80_efb_xfb_correlation_test
+                  scr_a80_gx_state_invalidation_test)
+        if(LINUX)
+            target_compile_options(${a80_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a80_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a80_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A7w: window handoff + swapchain / present correctness (mostly no GPU; SDL where noted).
     foreach(a7w_t scr_a7w_swapchain_extent_test scr_a7w_fullscreen_resize_test
                   scr_a7w_single_game_window_test scr_a7w_launcher_game_handoff_test

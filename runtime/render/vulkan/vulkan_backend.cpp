@@ -12,6 +12,7 @@
 #include "../../ios/nand_autosave.h"
 #include "../../ui/overlay.h"
 #include "../../ui/overlay_vk.h"
+#include "../../debug/a80_frame_health.h"
 #include "../../gx/gfx_native.h"
 #include "../../gx/native_render.h"
 #include "../../gx/present_layout.h"
@@ -4379,6 +4380,30 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
         }
     }
 
+    // A80: after draw flush, classify before touching the swapchain. Clear-only after
+    // content holds the previous swapchain image so a stall cannot freeze a freshly
+    // cleared black frame. Fades that still draw classify as content and present normally.
+    {
+        const uint64_t drawsNow = s_stats.draws;
+        const uint32_t delta =
+            drawsNow >= s_drawsAtLastPresent ? (uint32_t)(drawsNow - s_drawsAtLastPresent) : 0u;
+        extern uint32_t g_framesPresented;
+        A80_OnXfbPresented((uint64_t)g_framesPresented + 1ull, delta);
+        if (A80_ShouldHoldLastGood())
+        {
+            s_drawsAtLastPresent = drawsNow;
+            Perf_NoteXfbDraws(delta);
+            s_stats.presentCount++;
+            LOG_INFO("A80: hold last-good present (skip swapchain update) xfb≈{} draws={}",
+                     g_framesPresented + 1u, delta);
+            // Consume efb-ready sem if the draw flush signaled it — present submit skipped.
+            consumeEfbReadySem();
+            return true;
+        }
+        s_drawsAtLastPresent = drawsNow;
+        Perf_NoteXfbDraws(delta);
+    }
+
     // Present uses a dedicated CB so draw-frame recording state stays untouched.
     // With safe chain: record while GPU executes draw (CPU/GPU overlap).
     setStage("present_record");
@@ -4694,13 +4719,6 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
     if (!s_texRetire.empty() || !s_efbCopyRetire.empty())
         WaitAllFrameFences();
     RetireEfbCopyEntries();
-    {
-        const uint64_t drawsNow = s_stats.draws;
-        const uint32_t delta =
-            drawsNow >= s_drawsAtLastPresent ? (uint32_t)(drawsNow - s_drawsAtLastPresent) : 0u;
-        s_drawsAtLastPresent = drawsNow;
-        Perf_NoteXfbDraws(delta);
-    }
     s_frameIdx = (s_frameIdx + 1) % kFrames;
     return true;
 }

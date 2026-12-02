@@ -38,6 +38,7 @@
 #include "../debug/a3a_draw_attr.h"
 #include "../debug/a3b_camera_interp.h"
 #include "../debug/a3u_player_composite.h"
+#include "../debug/a80_frame_health.h"
 #include "../audio/music_mod.h"
 #include "../input/gamepad.h"
 
@@ -1078,6 +1079,7 @@ static bool FlushVulkan()
     }
     else
     {
+        A80_OnDraw();
         // A4i: log candidate sky/background draws (fog, no Z write, or large tex).
         static int s_bgLog = -1;
         static uint32_t s_bgLogLeft = 0;
@@ -1562,6 +1564,8 @@ static void ClearEFB(int x0, int y0, int x1, int y1)
         std::string err;
         if (!NativeRender_Clear(clear, err))
             LOG_ERROR("vulkan gx clear failed: {}", err);
+        else
+            A80_OnEfbClear(clear.clearColor);
         s_boundTopo = Topo::Invalid;
         return;
     }
