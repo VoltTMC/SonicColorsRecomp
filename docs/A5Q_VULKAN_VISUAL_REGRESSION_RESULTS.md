@@ -2,7 +2,7 @@
 
 ## Status
 
-**Not visually signed off.** Short-capture diagnostic complete (`docs/A5Q_SHORT_CAPTURE_DIAGNOSTIC.md`). Original 28 pairs are **not** equivalent states (`dScript≈129`); hard `SCRIPT_TOL` → 0 matches. Vulkan ~21s outdoor = harness `timeout=480` + ~3 XFB/s, not a hang. ≥700s paired outdoor + RCA in progress.
+**A5q outdoor visual sign-off: CLOSED** (A82, 2026-12-02, RTX 3080). See `docs/A82_OUTDOOR_VISUAL_SIGNOFF.md` and `out/a82_visual_signoff/`. A81 black rectangle remains absent across a 161 s Tropical Resort Act 1 outdoor route with A5l–A5p default-on. Short-capture / pair-MAE history below is retained for archaeology; it is **not** the acceptance criterion after A82.
 
 ## Git / PR (verified 2026-12-01)
 

@@ -58,5 +58,5 @@ A5l–A5p log as default-on on the fixed outdoor run.
 
 ## A5q
 
-Outdoor visual sign-off remains open until independent inspection of the corrected
-scene. No FPS claims in this milestone.
+**Closed in A82** — see `docs/A82_OUTDOOR_VISUAL_SIGNOFF.md` (161 s outdoor route,
+0/316 late A81 rect hits, A5l–A5p default-on). No FPS claims in A81/A82.
