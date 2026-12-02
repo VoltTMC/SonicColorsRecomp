@@ -1156,6 +1156,29 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A85: Tex/Light indexed XF typed front-end (0x30/0x38) + A84 ordering.
+    foreach(a85_t scr_a85_indexed_texture_xf_direct_fifo_equivalence_test
+                  scr_a85_indexed_light_xf_direct_fifo_equivalence_test
+                  scr_a85_indexed_xf_bank_and_destination_test
+                  scr_a85_indexed_xf_payload_layout_test
+                  scr_a85_mixed_fifo_typed_ordering_test
+                  scr_a85_indexed_xf_ring_wraparound_test
+                  scr_a85_indexed_xf_fifo_fallback_test
+                  scr_a85_display_list_indexed_xf_test
+                  scr_a85_draw_texture_matrix_snapshot_test
+                  scr_a85_draw_lighting_matrix_snapshot_test)
+        string(REPLACE "scr_" "" a85_dir "${a85_t}")
+        add_executable(${a85_t} EXCLUDE_FROM_ALL tools/${a85_dir}/main.cpp)
+        if(LINUX)
+            target_compile_options(${a85_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a85_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a85_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A7w: window handoff + swapchain / present correctness (mostly no GPU; SDL where noted).
     foreach(a7w_t scr_a7w_swapchain_extent_test scr_a7w_fullscreen_resize_test
                   scr_a7w_single_game_window_test scr_a7w_launcher_game_handoff_test

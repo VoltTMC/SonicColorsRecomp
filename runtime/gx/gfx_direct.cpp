@@ -112,11 +112,13 @@ void EnsureFlags()
     }
     if (s_directIdxXfExt < 0)
     {
-        // Reserved; no SNCP8P SDK adapters — stays opt-in.
+        // A85: typed Tex/Light idx banks default ON. No SNCP8P SDK writers for 0x30/0x38;
+        // guest traffic is DL FIFO → MakeFromFifo → Apply. Host MakeTex/MakeLight + enqueue
+        // share the same cmd. env=0 disables tex/light typed enqueue.
         const char* e = std::getenv("SCR_A5H_DIRECT_INDEXED_XF_EXT");
-        s_directIdxXfExt = (e && e[0] == '1') ? 1 : 0;
+        s_directIdxXfExt = (e && e[0] == '0') ? 0 : 1;
         if (s_directIdxXfExt)
-            LOG_INFO("A5h: DIRECT_INDEXED_XF_EXT=1 — no additional SDK adapters (0x30/0x38 unused)");
+            LOG_INFO("A85/A5h: DIRECT_INDEXED_XF_EXT=1 (default) — Tex/Light typed idx (0x30/0x38)");
     }
     if (s_idxXfPlayback < 0)
     {
@@ -270,36 +272,13 @@ void ApplyXfIdx(const TypedCmd& c)
 
 bool EnqueueXfIdx(int array, uint32_t index, uint32_t size, uint32_t xfAddr)
 {
-    // A83: build the same GfxNativeIndexedXfCmd the FIFO LoadIndexedXF path produces.
     GfxNativeIndexedXfCmd cmd{};
+    cmd.op = GfxNative_IndexedXfOpOfArray(array);
     cmd.array = array;
     cmd.index = index;
     cmd.size = size;
     cmd.xfAddr = xfAddr & 0xFFF;
-    if (cmd.array < 0 || cmd.array >= 16 || cmd.size == 0 || cmd.size > 16) return false;
-    EnsureFlags();
-    uint32_t w = 0;
-    if (!ReserveSlot(w)) return false;
-    const size_t after = GX_FifoBytesWritten();
-    TypedCmd& slot = s_typed[w % kTypedCap];
-    slot.kind = TypedKind::XfIdx;
-    slot.afterFifoW = after;
-    slot.addr = cmd.xfAddr;
-    slot.count = cmd.size;
-    slot.words[0] = (uint32_t)cmd.array;
-    slot.words[1] = cmd.index;
-    s_typedW.store(w + 1, std::memory_order_release);
-    GX_FifoWakeGpu();
-    constexpr uint32_t kAvoided = 5u; // opcode + BE32 word
-    GX_FifoSkipPipeBytes(kAvoided);
-    if (GfxNative_ProfEnabled())
-    {
-        std::lock_guard lk(s_statsMu);
-        s_stats.directIdxXf++;
-        s_stats.directXf++;
-        s_stats.fifoBytesAvoided += kAvoided;
-    }
-    return true;
+    return GfxNative_EnqueueIndexedXfCmd(cmd);
 }
 
 inline uint32_t GuestU32(uint32_t ea)
@@ -430,6 +409,91 @@ bool GfxNative_DirectIndexedXfExtEnabled()
     return s_directIdxXfExt != 0;
 }
 
+GfxNativeIndexedXfCmd GfxNative_MakeIndexedXfFromFifo(uint8_t op, uint32_t word)
+{
+    GfxNativeIndexedXfCmd cmd{};
+    cmd.op = op;
+    cmd.array = GfxNative_IndexedXfArrayOfOp(op);
+    cmd.index = word >> 16;
+    cmd.size = ((word >> 12) & 0xF) + 1;
+    cmd.xfAddr = word & 0xFFF;
+    return cmd;
+}
+
+GfxNativeIndexedXfCmd GfxNative_MakeTexMtxIndx(uint16_t index, uint32_t texIdx, uint8_t type)
+{
+    // libogc GX_LoadTexMtxIdx — size field stores (words-1): 11→12 or 7→8.
+    GfxNativeIndexedXfCmd cmd{};
+    cmd.op = 0x30;
+    cmd.array = 14;
+    cmd.index = index;
+    cmd.size = (type == 1u) ? 8u : 12u;
+    if (texIdx < 0x40u)
+        cmd.xfAddr = (texIdx << 2) & 0xFFF;
+    else
+        cmd.xfAddr = (0x500u + ((texIdx - 0x40u) << 2)) & 0xFFF;
+    return cmd;
+}
+
+GfxNativeIndexedXfCmd GfxNative_MakeLightObjIndx(uint16_t index, uint8_t litId)
+{
+    // libogc GX_LoadLightObjIdx — 16 words at 0x600 | (litId << 4).
+    GfxNativeIndexedXfCmd cmd{};
+    cmd.op = 0x38;
+    cmd.array = 15;
+    cmd.index = index;
+    cmd.size = 16;
+    cmd.xfAddr = (0x600u | ((uint32_t)(litId & 7u) << 4)) & 0xFFF;
+    return cmd;
+}
+
+bool GfxNative_EnqueueIndexedXfCmd(const GfxNativeIndexedXfCmd& in)
+{
+    EnsureFlags();
+    GfxNativeIndexedXfCmd cmd = in;
+    if (cmd.array < 0 || cmd.array >= 16 || cmd.size == 0 || cmd.size > 16) return false;
+    if (!cmd.op) cmd.op = GfxNative_IndexedXfOpOfArray(cmd.array);
+    if (cmd.array == 14 || cmd.array == 15)
+    {
+        if (!s_directIdxXfExt) return false;
+    }
+    else if (cmd.array == 12 || cmd.array == 13)
+    {
+        if (!s_directIdxXf) return false;
+    }
+    uint32_t w = 0;
+    if (!ReserveSlot(w)) return false;
+    const size_t after = GX_FifoBytesWritten();
+    TypedCmd& slot = s_typed[w % kTypedCap];
+    slot.kind = TypedKind::XfIdx;
+    slot.afterFifoW = after;
+    slot.addr = cmd.xfAddr & 0xFFF;
+    slot.count = cmd.size;
+    slot.words[0] = (uint32_t)cmd.array;
+    slot.words[1] = cmd.index;
+    s_typedW.store(w + 1, std::memory_order_release);
+    GX_FifoWakeGpu();
+    constexpr uint32_t kAvoided = 5u; // opcode + BE32 word
+    GX_FifoSkipPipeBytes(kAvoided);
+    if (GfxNative_ProfEnabled())
+    {
+        std::lock_guard lk(s_statsMu);
+        s_stats.directIdxXf++;
+        s_stats.directXf++;
+        s_stats.fifoBytesAvoided += kAvoided;
+        if (cmd.array == 12) s_stats.directIdxPos++;
+        else if (cmd.array == 13) s_stats.directIdxNrm++;
+        else if (cmd.array == 14) s_stats.directIdxTex++;
+        else if (cmd.array == 15) s_stats.directIdxLight++;
+    }
+    return true;
+}
+
+void GfxNative_ApplyIndexedXfCmd(const GfxNativeIndexedXfCmd& cmd)
+{
+    GX_ApplyIndexedXf(cmd.array, cmd.index, cmd.size, cmd.xfAddr);
+}
+
 bool GfxNative_IndexedXfPlaybackOptEnabled()
 {
     EnsureFlags();
@@ -481,7 +545,7 @@ void GfxNative_LogStats(const char* tag)
     LOG_INFO("A5e-{}: fifoIn={} topDecoded={} dlDecoded={} cmds={} draws={} dl={} xf={} bp={} bpNop={} cp={} "
              "directXf={} pos={} nrm={} tex={} directBp={} blend={} z={} tev={} peBit={} "
              "flush={} flushSkip={} scale={} inval={} ksel={} texObj={} texObjBp={} tlut={} "
-             "idxXf={} idxPos={} idxNrm={} "
+             "idxXf={} idxPos={} idxNrm={} idxTex={} idxLight={} "
              "fallback={} dlRec={} avoided={} "
              "gatherMs={:.1f} topDecodeMs={:.1f} nestDecodeMs={:.1f} typedMs={:.1f} "
              "catMs cp={:.1f} xfImm={:.1f} xfIdx={:.1f} bp={:.1f} dl={:.1f} draw={:.1f}",
@@ -489,12 +553,12 @@ void GfxNative_LogStats(const char* tag)
              s.dlCalls, s.xfLoads, s.bpLoads, s.bpNop, s.cpLoads, s.directXf, s.directPos, s.directNrm, s.directTex,
              s.directBp, s.directBpBlend, s.directBpZ, s.directBpTev, s.directBpPeBit, s.directBpFlush,
              s.directBpFlushSkip, s.directBpScale, s.directBpInval, s.directBpKsel, s.directTexObj,
-             s.directTexObjBp, s.directTlut, s.directIdxXf, s.directIdxPos, s.directIdxNrm, s.directFallback,
-             s.directDlRecord, s.fifoBytesAvoided, s.gatherNs / 1e6, s.decodeNs / 1e6, s.decodeNestedNs / 1e6,
-             s.typedApplyNs / 1e6, s.catNs[(size_t)GfxDecodeCat::Cp] / 1e6,
-             s.catNs[(size_t)GfxDecodeCat::XfImm] / 1e6, s.catNs[(size_t)GfxDecodeCat::XfIdx] / 1e6,
-             s.catNs[(size_t)GfxDecodeCat::Bp] / 1e6, s.catNs[(size_t)GfxDecodeCat::DlCall] / 1e6,
-             s.catNs[(size_t)GfxDecodeCat::Draw] / 1e6);
+             s.directTexObjBp, s.directTlut, s.directIdxXf, s.directIdxPos, s.directIdxNrm, s.directIdxTex,
+             s.directIdxLight, s.directFallback, s.directDlRecord, s.fifoBytesAvoided, s.gatherNs / 1e6,
+             s.decodeNs / 1e6, s.decodeNestedNs / 1e6, s.typedApplyNs / 1e6,
+             s.catNs[(size_t)GfxDecodeCat::Cp] / 1e6, s.catNs[(size_t)GfxDecodeCat::XfImm] / 1e6,
+             s.catNs[(size_t)GfxDecodeCat::XfIdx] / 1e6, s.catNs[(size_t)GfxDecodeCat::Bp] / 1e6,
+             s.catNs[(size_t)GfxDecodeCat::DlCall] / 1e6, s.catNs[(size_t)GfxDecodeCat::Draw] / 1e6);
     LOG_INFO("A5h-{}: fifoIdx op20={} op28={} op30={} op38={} top={} dl={} flushCall={} flushSkip={}",
              tag ? tag : "stats", s.fifoIdxOp20, s.fifoIdxOp28, s.fifoIdxOp30, s.fifoIdxOp38, s.fifoIdxTop,
              s.fifoIdxDl, s.idxXfFlushCall, s.idxXfFlushSkip);
@@ -813,12 +877,8 @@ static void DirectOrOriginalXfIdx(PPCContext& ctx, uint8_t* base, int array, uin
         g_ppcOriginals[(uint32_t)orig](ctx, base);
         return;
     }
-    if (GfxNative_ProfEnabled())
-    {
-        std::lock_guard lk(s_statsMu);
-        if (isPos) s_stats.directIdxPos++;
-        else s_stats.directIdxNrm++;
-    }
+    // Bank counters (idxPos/idxNrm) are recorded inside GfxNative_EnqueueIndexedXfCmd.
+    (void)isPos;
 }
 
 PPC_OVERRIDE(GXLoadPosMtxIndx)

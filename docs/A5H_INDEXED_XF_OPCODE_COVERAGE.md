@@ -6,8 +6,8 @@
 |---|---:|---|---|---|
 | `0x20` | 12 | 12 floats (pos mtx) | `GXLoadPosMtxIndx@8036EE60` (`fn_8036EE60`) | A5g `SCR_A5G_DIRECT_INDEXED_XF` |
 | `0x28` | 13 | 9 floats (nrm 3×3) | `GXLoadNrmMtxIndx3x3@8036EEF0` (`fn_8036EEF0`) | A5g `SCR_A5G_DIRECT_INDEXED_XF` |
-| `0x30` | 14 | tex mtx (indexed) | **none in SNCP8P DOL/SDK** | **rejected** — FIFO only |
-| `0x38` | 15 | light object (indexed) | **none in SNCP8P DOL/SDK** | **rejected** — FIFO only |
+| `0x30` | 14 | tex mtx (indexed) | **none in SNCP8P DOL/SDK** | **A85** typed cmd + FIFO/DL (no PPC_OVERRIDE) |
+| `0x38` | 15 | light object (indexed) | **none in SNCP8P DOL/SDK** | **A85** typed cmd (`op38=0` in gameplay) |
 
 Array slot mapping from FIFO decode: `12 + ((op >> 3) & 3)`.
 
@@ -21,21 +21,20 @@ Array slot mapping from FIFO decode: `12 + ((op >> 3) & 3)`.
 
 ## `SCR_A5H_DIRECT_INDEXED_XF_EXT`
 
-- Default **off**.
-- Reserved for additional SDK adapters.
-- **No adapters implemented** — unused/rare opcodes do not justify migration.
-- Enabling the switch only activates A5h profiling labels (same as other A5* PROF paths).
+- A85: default **ON** (`=0` disables).
+- Enables typed enqueue for CP arrays 14/15 via `GfxNative_MakeTexMtxIndx` / `MakeLightObjIndx` / `EnqueueIndexedXfCmd`.
+- **No `PPC_OVERRIDE`** — SNCP8P has no `GXLoadTexMtxIndx` / `GXLoadLightObjIndx` writers; guest `0x30` is DL-resident FIFO.
+- Semantics from libogc / Revolution `GX_LoadTexMtxIdx` / `GX_LoadLightObjIdx` (see `docs/A85_INDEXED_TEX_LIGHT_XF.md`).
 
 ## Shared apply
 
-All paths (FIFO decode, A5g typed `XfIdx`, future EXT if ever justified) call `GX_ApplyIndexedXf` → canonical `g_gx.xfmem` + `Render_OnXF(..., indexed=true)`.
+All paths (FIFO decode, A5g/A85 typed `XfIdx`) call `GX_ApplyIndexedXf` → canonical `g_gx.xfmem` + `Render_OnXF(..., indexed=true)`.
 
 ## Rejected candidates
 
 | Candidate | Reason |
 |---|---|
-| Direct `0x30` adapter | No SDK entry point; no verified calling convention / usage in SNCP8P |
-| Direct `0x38` adapter | Same |
-| Speculative light/tex Indx HLE | Would invent semantics; prefer documented FIFO retention |
+| Invented SNCP8P `PPC_OVERRIDE` for `0x30`/`0x38` | No SDK entry point / calling convention in DOL |
+| DL JIT / rewrite to skip FIFO decode | Rejected since A5h (asset-resident commands) |
 
 A5g Pos/Nrm behaviour and default remain unchanged.

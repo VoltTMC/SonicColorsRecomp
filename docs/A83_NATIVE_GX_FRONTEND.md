@@ -10,7 +10,7 @@
 |-------|----------------|
 | Recompiled GX SDK | Guest entry; most hot SDK calls still FIFO or opt-in direct (A5a–A5f) |
 | **Indexed XF (0x20/0x28)** | **Direct typed path default** → shared `GX_ApplyIndexedXf` |
-| FIFO / display lists | Required for DL recording, Tex/Light idx (`0x30`/`0x38`), and non-adapted SDK |
+| FIFO / display lists | Required for DL recording and non-adapted SDK; Tex/Light idx (`0x30`/`0x38`) share typed cmd (A85) |
 | BP / CP / TEV / Imm XF | Still compatibility + selective A5a–A5f adapters (mostly opt-in) |
 | `g_gx` / `GfxDrawBatch` | Canonical mutable GX state until sealed into native packets |
 | NativeRender → Vulkan | Unchanged (A7*); backend does not consume BP/CP/XF register protocol |
@@ -33,7 +33,7 @@ Companion default-on opts on the shared apply/playback path:
 | `SCR_A5I_INDEXED_XF_APPLY` | **ON** | Bulk BE convert; identical-payload dirty skip |
 | `SCR_A5J_INDEXED_XF_DISPATCH` | **ON** | Consecutive FIFO/DL idx + batched notes |
 | `SCR_A5K_INDEXED_XF_FLUSH_OPT` | **ON** | Flush tex-decode skip on Vulkan cache hit |
-| `SCR_A5H_DIRECT_INDEXED_XF_EXT` | **OFF** | Reserved; no SNCP8P `0x30`/`0x38` SDK adapters |
+| `SCR_A5H_DIRECT_INDEXED_XF_EXT` | **ON** (A85) | Tex/Light typed idx banks; no SNCP8P SDK writers (DL FIFO) |
 
 Profiling (`SCR_A5A_PROF` / `SCR_A5B_PROF` / `SCR_A5C_BP_PROFILE`) stays **opt-in** and is not forced by default-on indexed XF.
 
@@ -62,7 +62,7 @@ Canonical apply remains one function; no second XF state machine.
 ## Compatibility that remains (required)
 
 - Display-list **recording** → `PPC_ORIGINAL` (must emit real FIFO bytes into RAM)
-- Tex / Light indexed XF (`0x30` / `0x38`) — FIFO only
+- Tex / Light indexed XF (`0x30` / `0x38`) — A85 typed cmd + FIFO/DL decode (no SDK writers)
 - Typed-ring full → SDK falls back to FIFO
 - Imm XF, BP/TEV, draws, EFB/XFB — unchanged layers
 - `g_gx` until seal into `NativeDrawPacket` / frame commands

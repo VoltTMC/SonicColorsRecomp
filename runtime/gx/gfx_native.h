@@ -28,8 +28,10 @@ bool GfxNative_DirectTexObjEnabled();
 // DL recording still falls back to FIFO (`PPC_ORIGINAL`).
 bool GfxNative_DirectIndexedXfEnabled();
 
-// A5h: SCR_A5H_DIRECT_INDEXED_XF_EXT=1 — reserved for additional SDK idx adapters (0x30/0x38).
-// Currently no justified adapters (opcodes unused by SNCP8P SDK). Default OFF (opt-in).
+// A85 / A5h: SCR_A5H_DIRECT_INDEXED_XF_EXT — typed Tex/Light indexed XF (banks 14/15,
+// FIFO ops 0x30/0x38). Default ON. SNCP8P has no GXLoadTexMtxIndx / GXLoadLightObjIndx
+// SDK writers; guest 0x30 is DL-resident FIFO. Host typed enqueue + FIFO decode share
+// GfxNativeIndexedXfCmd. Set env=0 to disable tex/light typed enqueue helpers.
 bool GfxNative_DirectIndexedXfExtEnabled();
 
 // A83 / A5h: SCR_A5H_INDEXED_XF_PLAYBACK — skip empty Render_Flush inside GX_ApplyIndexedXf
@@ -48,16 +50,40 @@ bool GfxNative_IndexedXfDispatchOptEnabled();
 // (Vulkan: skip redundant GXTex_Decode when the tex-cache key already hits). Default ON.
 bool GfxNative_IndexedXfFlushOptEnabled();
 
-// A83: canonical indexed-XF command both paths produce before GX_ApplyIndexedXf.
-// Direct SDK: EnqueueXfIdx fills these fields. FIFO 0x20/0x28: LoadIndexedXF unpacks the
-// opcode+word into the same logical fields, then calls GX_ApplyIndexedXf.
+// A83/A85: canonical indexed-XF command both paths produce before GX_ApplyIndexedXf.
+// Direct: EnqueueIndexedXfCmd / EnqueueXfIdx. FIFO/DL: LoadIndexedXF → MakeFromFifo.
 struct GfxNativeIndexedXfCmd
 {
-    int array = 0;       // CP matrix array (12=pos, 13=nrm, …)
+    uint8_t op = 0;      // FIFO opcode 0x20/0x28/0x30/0x38 (0 if constructed by array only)
+    int array = 0;       // CP matrix array (12=pos, 13=nrm, 14=tex, 15=light)
     uint32_t index = 0;  // row index into guest matrix array
-    uint32_t size = 0;   // float words (12 pos / 9 nrm)
+    uint32_t size = 0;   // float/words (12 pos / 9 nrm / 12|8 tex / 16 light)
     uint32_t xfAddr = 0; // destination in xfmem (0xFFF)
 };
+
+// CP array from FIFO opcode: 12 + ((op >> 3) & 3).
+inline int GfxNative_IndexedXfArrayOfOp(uint8_t op)
+{
+    return 12 + ((op >> 3) & 3);
+}
+
+// FIFO opcode for CP array 12..15 (0 if out of range).
+inline uint8_t GfxNative_IndexedXfOpOfArray(int array)
+{
+    if (array < 12 || array > 15) return 0;
+    return (uint8_t)(0x20 + ((array - 12) << 3));
+}
+
+GfxNativeIndexedXfCmd GfxNative_MakeIndexedXfFromFifo(uint8_t op, uint32_t word);
+// libogc / Revolution GX_LoadTexMtxIdx semantics (GX_DTTMTX0 = 0x40).
+// type: 0 = GX_MTX3x4 (12 words), 1 = GX_MTX2x4 (8 words).
+GfxNativeIndexedXfCmd GfxNative_MakeTexMtxIndx(uint16_t index, uint32_t texIdx, uint8_t type);
+// libogc GX_LoadLightObjIdx: 16 words at 0x600 | (litId << 4).
+GfxNativeIndexedXfCmd GfxNative_MakeLightObjIndx(uint16_t index, uint8_t litId);
+
+// Ordered typed enqueue (A84 afterFifoW). Arrays 14/15 require EXT (default on).
+bool GfxNative_EnqueueIndexedXfCmd(const GfxNativeIndexedXfCmd& cmd);
+void GfxNative_ApplyIndexedXfCmd(const GfxNativeIndexedXfCmd& cmd);
 
 // Profiling: SCR_A5A_PROF=1 (or SCR_A5A_DIRECT / SCR_A5C_DIRECT_BP / A5d) accumulates host counters.
 // SCR_A5B_PROF=1 enables fine-grained RunCommands category self-times.
@@ -106,9 +132,11 @@ struct GfxNativeStats
     uint64_t directTexObj = 0;        // A5e: LoadTexObj / PreLoaded calls
     uint64_t directTexObjBp = 0;      // A5e: BP words from texobj path
     uint64_t directTlut = 0;          // A5e: GXLoadTlut calls
-    uint64_t directIdxXf = 0;         // A5g: typed indexed XF ops
+    uint64_t directIdxXf = 0;         // A5g/A85: typed indexed XF ops
     uint64_t directIdxPos = 0;        // A5g: PosMtxIndx
     uint64_t directIdxNrm = 0;        // A5g: NrmMtxIndx3x3
+    uint64_t directIdxTex = 0;        // A85: TexMtxIndx (array 14 / op 0x30)
+    uint64_t directIdxLight = 0;      // A85: LightObjIndx (array 15 / op 0x38)
     uint64_t fifoIdxOp20 = 0;         // A5h: FIFO/DL decode counts by opcode
     uint64_t fifoIdxOp28 = 0;
     uint64_t fifoIdxOp30 = 0;

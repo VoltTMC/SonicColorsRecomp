@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-02 — A85: Tex/Light indexed XF typed front-end
+
+**Direct `main`.** Audit: no SNCP8P SDK writers for `0x30`/`0x38`; outdoor `op30` ≈ DL-equal to `0x20`/`0x28`, `op38=0`. No invented PPC overrides. Formalised typed banks via `GfxNative_MakeTexMtxIndx` / `MakeLightObjIndx` / `EnqueueIndexedXfCmd`; FIFO/DL `LoadIndexedXF` → `MakeFromFifo` → same apply. `SCR_A5H_DIRECT_INDEXED_XF_EXT` default ON. A84 ordering preserved. Tests `scr_a85_*`. Docs `A85_INDEXED_TEX_LIGHT_XF.md`. A5l–A5p/A81/A5q intact. No whole-game FPS claim; Win Vulkan **UNVERIFIED**.
+
 ## 2026-12-02 — A84: fix indexed-XF drain vs FIFO decode ordering
 
 **Direct `main`.** A83 default-on direct idx XF could apply before CP array updates in the same publish batch were decoded, loading matrices from the wrong guest base (jumbled/swapped model transforms). Fix: `s_fifoDecodedW` + interleaved `ProcessFifoAndTyped`; direct path stays default-on. Tests `scr_a84_*`. Docs `A84_INDEXED_XF_MATRIX_ROUTING.md`. A5l–A5p on; A81/A5q intact. No whole-game FPS claim; Win Vulkan **UNVERIFIED**.

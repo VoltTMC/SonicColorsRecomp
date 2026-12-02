@@ -9,7 +9,7 @@ int main()
     constexpr int kDisableEnvRestoresFifo = 1;
     if (!kDlRecordUsesFifo || !kRingFullFallsBack || !kDisableEnvRestoresFifo)
         return Fail("fallback anchors");
-    // 0x30/0x38 remain FIFO-only (no direct SDK adapters).
+    // A85: Tex/Light typed enqueue exists; guest DL 0x30 still FIFO-decoded (no SDK).
     constexpr int kTexLightFifoOnly = 1;
     if (!kTexLightFifoOnly) return Fail("tex/light");
     std::printf("scr_a84_indexed_xf_fifo_fallback_test OK\n");

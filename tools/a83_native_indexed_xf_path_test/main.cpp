@@ -93,16 +93,16 @@ static int Fail(const char* m)
 
 int main()
 {
-    // A83 defaults: A5g/A5h-playback/A5i/A5j/A5k ON; A5h-EXT remains opt-in OFF.
+    // A83/A85 defaults: A5g/A5h-playback/A5i/A5j/A5k ON; A85 enables A5h-EXT (Tex/Light typed).
     constexpr int kA5gDefault = 1;
     constexpr int kA5hPlayDefault = 1;
     constexpr int kA5iDefault = 1;
     constexpr int kA5jDefault = 1;
     constexpr int kA5kDefault = 1;
-    constexpr int kA5hExtDefault = 0;
+    constexpr int kA5hExtDefault = 1;
     if ((kA5gDefault & kA5hPlayDefault & kA5iDefault & kA5jDefault & kA5kDefault) != 1)
         return Fail("family default on");
-    if (kA5hExtDefault != 0) return Fail("ext stays opt-in");
+    if (kA5hExtDefault != 1) return Fail("ext default on");
 
     // Direct SDK vs FIFO unpack → identical typed command (pos / nrm, several ids).
     for (uint32_t id = 0; id < 8; id++)
