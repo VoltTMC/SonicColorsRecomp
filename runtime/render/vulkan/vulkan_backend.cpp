@@ -386,8 +386,7 @@ bool s_stickyPipeValid = false;
 // A5p: last-key (device-lifetime) + bounded last-N hash fast paths.
 constexpr int kLastShSlots = 4;
 constexpr int kLastPipeSlots = 4;
-VSKey s_lastVsKey{};
-PSKey s_lastPsKey{};
+// A87: sticky/last shader identity is NativeShader IR hash pair (not VSKey/PSKey).
 uint64_t s_lastVsHash = 0, s_lastPsHash = 0;
 VkShaderModule s_lastVsMod = VK_NULL_HANDLE, s_lastFsMod = VK_NULL_HANDLE;
 bool s_lastShKeyValid = false;
@@ -833,11 +832,8 @@ static void ClearLastLookupCaches()
     s_lastPipeCursor = 0;
 }
 
-static void RememberLastShaders(const VSKey& vsKey, const PSKey& psKey, uint64_t vsH, uint64_t psH,
-                                VkShaderModule vsMod, VkShaderModule fsMod)
+static void RememberLastShaders(uint64_t vsH, uint64_t psH, VkShaderModule vsMod, VkShaderModule fsMod)
 {
-    s_lastVsKey = vsKey;
-    s_lastPsKey = psKey;
     s_lastVsHash = vsH;
     s_lastPsHash = psH;
     s_lastVsMod = vsMod;
@@ -1404,19 +1400,43 @@ static VkSampler GetOrCreateSampler(const GfxTexBind& t)
     return samp;
 }
 
+static bool GxShaderFallbackAllowed()
+{
+    // A87 diagnostic only: sealed IR is mandatory by default.
+    static int s = -1;
+    if (s < 0)
+    {
+        const char* e = std::getenv("SCR_A87_GX_SHADER_FALLBACK");
+        s = (e && e[0] == '1') ? 1 : 0;
+        if (s)
+            LOG_INFO("A87: GX_SHADER_FALLBACK=1 — Vulkan may FromGxKeys (diagnostic)");
+        else
+            LOG_INFO("A87: sealed NativeShader::Program required (default; no GX-key compile)");
+    }
+    return s != 0;
+}
+
 static bool GetOrCreateShaderModules(const VSKey& vsKey, const PSKey& psKey, VkShaderModule& vsMod,
                                      VkShaderModule& fsMod, std::string& err, uint64_t vh, uint64_t ph,
                                      const NativeShader::Program* nativeProg)
 {
-    // A7f: generate from host-native IR. Translate here if the batch did not seal one.
+    // A87: Vulkan compiles from sealed NativeShader::Program only (GX keys stay at SealMaterial).
     NativeShader::Program localProg{};
     const NativeShader::Program* prog = nativeProg;
     if (!prog)
     {
+        if (!GxShaderFallbackAllowed())
+        {
+            err = "A87: missing sealed NativeShader::Program (no GX-key fallback)";
+            return false;
+        }
         if (!NativeShader::FromGxKeys(vsKey, psKey, localProg, &err))
             return false;
         prog = &localProg;
+        s_stats.a87GxFallback++;
     }
+    else
+        s_stats.a87NativeIr++;
     {
         const uint64_t tL0 = MonoNs();
         auto it = s_vsModuleCache.find(vh);
@@ -3541,38 +3561,48 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
     const bool a5oSh = ShaderPipeOptEnabled();
     const bool a5pLook = ShaderLookupOptEnabled();
     bool shResolved = false;
-    if (a5pLook && s_lastShKeyValid)
+    // A87: identity from sealed NativeShader IR (GX keys are not hashed on the Vulkan path).
+    // Missing IR matches pre-A87 FromGxKeys failure (a7fFail) — skip draw quietly (keep unsup=0).
+    if (!packet.shader && !GxShaderFallbackAllowed())
     {
-        const uint64_t tCmp0 = MonoNs();
-        const bool same = std::memcmp(&packet.vsKey, &s_lastVsKey, sizeof(VSKey)) == 0 &&
-                          std::memcmp(&packet.psKey, &s_lastPsKey, sizeof(PSKey)) == 0;
-        s_stats.shKeyCmpNs += MonoNs() - tCmp0;
-        if (same && s_lastVsMod && s_lastFsMod)
+        s_stats.a87MissingIrSkip++;
+        return true;
+    }
+    {
+        const uint64_t tHash0 = MonoNs();
+        if (packet.shader)
         {
-            vsHash = s_lastVsHash;
-            psHash = s_lastPsHash;
-            vsMod = s_lastVsMod;
-            fsMod = s_lastFsMod;
-            s_stats.shHashSkip++;
-            s_stats.shaderCacheHits += 2;
-            shResolved = true;
-            if (a5oSh)
-            {
-                s_stickyVsHash = vsHash;
-                s_stickyPsHash = psHash;
-                s_stickyVsMod = vsMod;
-                s_stickyFsMod = fsMod;
-                s_stickyShValid = true;
-                s_stats.shStickyHit++;
-            }
+            vsHash = NativeShader::Hash(packet.shader->vs);
+            psHash = NativeShader::Hash(packet.shader->ps);
+        }
+        else
+        {
+            vsHash = HashKeyBytes(&packet.vsKey, sizeof(packet.vsKey));
+            psHash = HashKeyBytes(&packet.psKey, sizeof(packet.psKey));
+        }
+        s_stats.shKeyHashNs += MonoNs() - tHash0;
+    }
+    if (a5pLook && s_lastShKeyValid && vsHash == s_lastVsHash && psHash == s_lastPsHash && s_lastVsMod &&
+        s_lastFsMod)
+    {
+        s_stats.shKeyCmpNs += 0; // hash compare already paid above
+        vsMod = s_lastVsMod;
+        fsMod = s_lastFsMod;
+        s_stats.shHashSkip++;
+        s_stats.shaderCacheHits += 2;
+        shResolved = true;
+        if (a5oSh)
+        {
+            s_stickyVsHash = vsHash;
+            s_stickyPsHash = psHash;
+            s_stickyVsMod = vsMod;
+            s_stickyFsMod = fsMod;
+            s_stickyShValid = true;
+            s_stats.shStickyHit++;
         }
     }
     if (!shResolved)
     {
-        const uint64_t tHash0 = MonoNs();
-        vsHash = HashKeyBytes(&packet.vsKey, sizeof(packet.vsKey));
-        psHash = HashKeyBytes(&packet.psKey, sizeof(packet.psKey));
-        s_stats.shKeyHashNs += MonoNs() - tHash0;
         if (a5oSh && s_stickyShValid && vsHash == s_stickyVsHash && psHash == s_stickyPsHash)
         {
             vsMod = s_stickyVsMod;
@@ -3607,7 +3637,7 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
         }
     }
     if (a5pLook && vsMod && fsMod)
-        RememberLastShaders(packet.vsKey, packet.psKey, vsHash, psHash, vsMod, fsMod);
+        RememberLastShaders(vsHash, psHash, vsMod, fsMod);
     (void)vsMod;
     (void)fsMod;
     s_stats.drawShaderNs += MonoNs() - tSh0;
@@ -4081,8 +4111,12 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
         s_lastDraw.pipelineHandle = (uint64_t)(uintptr_t)pipe;
         s_lastDraw.fenceHandle = (uint64_t)(uintptr_t)f->fence;
         s_lastDraw.fenceSubmitted = s_frameFenceSubmitted[s_frameIdx];
-        s_lastDraw.vsKeyHash = packet.hasShaderKeys ? fnv(&packet.vsKey, sizeof(packet.vsKey)) : 0;
-        s_lastDraw.psKeyHash = packet.hasShaderKeys ? fnv(&packet.psKey, sizeof(packet.psKey)) : 0;
+        s_lastDraw.vsKeyHash =
+            packet.shader ? NativeShader::Hash(packet.shader->vs)
+                          : (packet.hasShaderKeys ? fnv(&packet.vsKey, sizeof(packet.vsKey)) : 0);
+        s_lastDraw.psKeyHash =
+            packet.shader ? NativeShader::Hash(packet.shader->ps)
+                          : (packet.hasShaderKeys ? fnv(&packet.psKey, sizeof(packet.psKey)) : 0);
     }
     return true;
 }

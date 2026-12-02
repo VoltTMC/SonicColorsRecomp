@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-02 — A87: native shader IR authoritative for Vulkan
+
+**Direct `main`.** Sealed `NativeShader::Program` is the sole Vulkan shader compile/cache identity (`Hash(vs/ps)`); GX `FromGxKeys` stays at SealMaterial. `SCR_A87_GX_SHADER_FALLBACK=1` diagnostic only. A86 NativeTransform + A84/A85/A5l–A5p/A81/A5q intact. Tests `scr_a87_*`. Docs `A87_NATIVE_SHADER_MATERIAL_IR.md`. No whole-game FPS claim; Win Vulkan **UNVERIFIED**.
+
 ## 2026-12-02 — A86: native transform state for Vulkan draws
 
 **Direct `main`.** Authoritative `NativeTransform` XF mem store; FIFO/typed Imm+Idx writers update it (mirror `g_gx.xfmem` for compat). Flush binds `FloatMem()` by default (`SCR_A86_NATIVE_TRANSFORM=0` legacy). Seal/Vulkan unchanged aside from source pointer. A84/A85/A5l–A5p/A81/A5q intact. Tests `scr_a86_*`. Docs `A86_NATIVE_TRANSFORM_STATE.md`. No whole-game FPS claim; Win Vulkan **UNVERIFIED**.

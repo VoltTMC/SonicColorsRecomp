@@ -1201,6 +1201,57 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A87: native shader/material IR authoritative for Vulkan (no GX-key compile path).
+    set(SCR_A87_IR_SRCS runtime/render/native_shader_ir.cpp runtime/gx/shadergen_glsl.cpp)
+    set(SCR_A87_SEAL_SRCS
+        runtime/gx/native_render.cpp
+        runtime/render/native_resource_layout.cpp
+        runtime/render/native_resource_lifetime.cpp
+        runtime/render/native_frame.cpp
+        runtime/render/native_render_target.cpp
+        runtime/render/native_shader_parameters.cpp
+        runtime/gx/texture_decode.cpp
+        runtime/render/native_texture.cpp
+        runtime/render/native_shader_ir.cpp
+        runtime/render/native_vertex_layout.cpp
+        runtime/render/native_draw.cpp
+        runtime/render/native_pipeline.cpp
+        runtime/gx/shadergen_glsl.cpp)
+    foreach(a87_t scr_a87_native_shader_ir_semantics_test
+                  scr_a87_tev_direct_fifo_ir_equivalence_test
+                  scr_a87_tev_stage_lowering_test
+                  scr_a87_texture_coordinate_ir_test
+                  scr_a87_konst_selector_ir_test
+                  scr_a87_alpha_compare_ir_test
+                  scr_a87_fog_lighting_ir_test
+                  scr_a87_native_shader_fingerprint_completeness_test
+                  scr_a87_shader_cache_identity_test
+                  scr_a87_draw_shader_snapshot_isolation_test
+                  scr_a87_vulkan_no_gx_shader_dependency_test)
+        string(REPLACE "scr_" "" a87_dir "${a87_t}")
+        if(a87_t STREQUAL "scr_a87_vulkan_no_gx_shader_dependency_test")
+            set(a87_src tools/${a87_dir}/main.cpp)
+        elseif(a87_t STREQUAL "scr_a87_draw_shader_snapshot_isolation_test")
+            set(a87_src tools/${a87_dir}/main.cpp ${SCR_A87_SEAL_SRCS})
+        else()
+            set(a87_src tools/${a87_dir}/main.cpp ${SCR_A87_IR_SRCS})
+        endif()
+        add_executable(${a87_t} EXCLUDE_FROM_ALL ${a87_src})
+        target_include_directories(${a87_t} PRIVATE runtime)
+        if(LINUX)
+            target_compile_options(${a87_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a87_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_compile_options(${a87_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a87_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a87_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A7w: window handoff + swapchain / present correctness (mostly no GPU; SDL where noted).
     foreach(a7w_t scr_a7w_swapchain_extent_test scr_a7w_fullscreen_resize_test
                   scr_a7w_single_game_window_test scr_a7w_launcher_game_handoff_test

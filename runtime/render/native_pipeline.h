@@ -81,10 +81,11 @@ struct Description
     NativeRenderTarget::ColorFormat colorFormat = NativeRenderTarget::ColorFormat::B8G8R8A8_Unorm;
     NativeRenderTarget::DepthFormat depthFormat = NativeRenderTarget::DepthFormat::D32_Sfloat;
     uint8_t _pad0 = 0;
-    uint64_t vsKeyHash = 0; // accelerator + module-cache key (from VSKey bytes)
+    // A87: module-cache keys from NativeShader::Hash(vs/ps) — not raw VSKey/PSKey bytes.
+    uint64_t vsKeyHash = 0;
     uint64_t psKeyHash = 0;
     uint64_t layoutHash = 0;
-    uint64_t shaderHash = 0; // NativeShader::Hash when program present
+    uint64_t shaderHash = 0; // NativeShader::Hash(Program) when present
     const NativeShader::Program* shader = nullptr;
     const NativeVertex::Layout* layout = nullptr;
 
@@ -109,7 +110,7 @@ uint64_t Hash(const Description& d);
 const Description* Intern(const Description& d);
 
 // Build from a sealed GfxDrawBatch (geom/draw/material already sealed).
-// vsKeyHash/psKeyHash must match the module-cache hashes Vulkan will use.
+// vsKeyHash/psKeyHash must match Vulkan module-cache keys (NativeShader IR hashes).
 bool FromSealedBatch(const GfxDrawBatch& batch, uint64_t vsKeyHash, uint64_t psKeyHash,
                      Description& out, std::string* error = nullptr);
 

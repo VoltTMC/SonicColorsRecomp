@@ -74,6 +74,8 @@ bool FromGxKeys(const VSKey& vs, const PSKey& ps, Program& out, std::string* err
         return false;
     }
 
+    out.schemaVersion = 1;
+    out.reserved = 0;
     out.vs.attribMask = vs.components;
     out.vs.numTexGens = vs.numTexGens;
     out.vs.numColorChans = vs.numColorChans;
@@ -169,6 +171,8 @@ bool FromGxKeys(const VSKey& vs, const PSKey& ps, Program& out, std::string* err
 }
 
 uint64_t Hash(const Program& p) { return Fnv1a64(&p, sizeof(p)); }
+uint64_t Hash(const VertexProgram& vs) { return Fnv1a64(&vs, sizeof(vs)); }
+uint64_t Hash(const PixelProgram& ps) { return Fnv1a64(&ps, sizeof(ps)); }
 
 namespace
 {

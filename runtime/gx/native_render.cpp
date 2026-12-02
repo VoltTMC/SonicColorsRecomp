@@ -1039,6 +1039,8 @@ bool SealMaterial(GfxDrawBatch& batch)
     {
         NativeShader::Program prog{};
         std::string err;
+        // A87: prefer sealed IR. FromGxKeys can fail on impossible guest counts (same as
+        // A7f a7fFail); those draws skip in Vulkan without GX-key recompile.
         if (!NativeShader::FromGxKeys(dst.vsKey, dst.psKey, prog, &err))
         {
             s_stats.shaderIrFails++;
@@ -1237,9 +1239,13 @@ bool SealPipeline(GfxDrawBatch& batch)
         return false;
     }
 
-    // Same FNV-1a as VkGx HashKeyBytes (module-cache identity).
-    const uint64_t vsH = Fnv1a64Keys(&batch.vsKey, sizeof(batch.vsKey));
-    const uint64_t psH = Fnv1a64Keys(&batch.psKey, sizeof(batch.psKey));
+    // A87: module-cache / pipeline identity from sealed NativeShader IR hashes when present.
+    // Impossible guest keys (FromGxKeys fail) keep GX-key hashes so pipeline seal still works;
+    // Vulkan then skips the draw (no GX-key GLSL compile).
+    const uint64_t vsH = batch.nativeShader ? NativeShader::Hash(batch.nativeShader->vs)
+                                            : Fnv1a64Keys(&batch.vsKey, sizeof(batch.vsKey));
+    const uint64_t psH = batch.nativeShader ? NativeShader::Hash(batch.nativeShader->ps)
+                                            : Fnv1a64Keys(&batch.psKey, sizeof(batch.psKey));
 
     NativePipeline::Description desc{};
     std::string err;
@@ -1341,6 +1347,8 @@ bool NativeRender_AssembleDrawPacket(const GfxDrawBatch& sealedBatch, NativeDraw
     out.shaderParams = sealedBatch.shaderParams;
     out.vsKey = sealedBatch.vsKey;
     out.psKey = sealedBatch.psKey;
+    // A87: sealed IR is required for Vulkan compile; missing IR (FromGxKeys fail) still
+    // assembles so the draw can be skipped without aborting the seal chain.
     if (out.hasShaderParams) s_stats.paramSerialize++;
 
     out.usedMaps = sealedBatch.usedMaps;

@@ -5,8 +5,9 @@
 // representation. The Vulkan GLSL generator consumes NativeShaderProgram only —
 // not g_gx, BP/CP/XF registers, or raw GX key bitfields.
 //
-// VSKey/PSKey remain the GX-shaped adapter produced by BuildVSKey/BuildPSKey;
-// NativeShader_FromGxKeys is the sole bridge into this IR.
+// VSKey/PSKey remain the GX-shaped adapter produced by BuildVSKey/BuildPSKey at
+// the GX compatibility boundary. FromGxKeys is the sole bridge into this IR.
+// A87: Vulkan compiles sealed Program only — it must not call FromGxKeys.
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -135,6 +136,8 @@ struct PixelProgram
 // Immutable host shader-program identity (no Vulkan handles, no guest pointers).
 struct Program
 {
+    uint32_t schemaVersion = 1; // A87: bump when IR layout/semantics change
+    uint32_t reserved = 0;
     VertexProgram vs{};
     PixelProgram ps{};
 
@@ -158,8 +161,11 @@ void ResetStats();
 // GX-shaped keys → host IR (compatibility boundary). Fails only on impossible counts.
 bool FromGxKeys(const VSKey& vs, const PSKey& ps, Program& out, std::string* error = nullptr);
 
-// Deterministic FNV-1a over the canonical Program bytes (lookup accelerator only).
+// Deterministic FNV-1a over canonical IR bytes (lookup accelerator only).
+// A87: Vulkan module-cache / sticky identity uses Hash(vs) / Hash(ps), not VSKey/PSKey.
 uint64_t Hash(const Program& p);
+uint64_t Hash(const VertexProgram& vs);
+uint64_t Hash(const PixelProgram& ps);
 
 // Intern shared immutable copy; returns pointer valid until process exit / ResetIntern.
 // Equality is memcmp; hash collisions fall back to equality scan.

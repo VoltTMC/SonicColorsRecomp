@@ -171,6 +171,10 @@ struct VkGxStats
     uint64_t shHashSkip = 0;
     uint64_t shLastHit = 0;
     uint64_t shLastMiss = 0;
+    // A87: sealed NativeShader IR path vs diagnostic GX-key fallback
+    uint64_t a87NativeIr = 0;
+    uint64_t a87GxFallback = 0;
+    uint64_t a87MissingIrSkip = 0; // FromGxKeys failed at seal (same population as a7fFail)
     uint64_t pipeLastHit = 0;
     uint64_t pipeLastMiss = 0;
     uint64_t pipeCacheLoadNs = 0;
