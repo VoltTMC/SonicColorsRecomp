@@ -1,9 +1,12 @@
 #pragma once
-// A7k — Host-native graphics pipeline description (backend-independent).
+// A7k / A88 — Host-native graphics pipeline description (backend-independent).
 //
 // Captures immutable pipeline identity: shaders, vertex layout, topology, raster,
 // depth, blend, and colour-target compatibility. Viewport/scissor are dynamic
 // (not in this key). No Vk* handles and no GX register types.
+//
+// A88: blend/depth fields are host-semantic. GX BP CMODE0 / ZMode lower at the
+// SealPipeline boundary; Vulkan maps NativePipeline enums only.
 #include "native_draw.h"
 #include "native_render_target.h"
 #include "native_shader_ir.h"
@@ -25,7 +28,7 @@ enum class CullMode : uint8_t
     Back = 2,
 };
 
-// Host depth/stencil compare; numeric values match GX Z-mode encoding (0..7).
+// Host depth compare (Vulkan-ordered). GX Z-mode bits lower via FromGxDepthCompare.
 enum class CompareOp : uint8_t
 {
     Never = 0,
@@ -38,18 +41,19 @@ enum class CompareOp : uint8_t
     Always = 7,
 };
 
-// Host blend factors; numeric values match GX BP blend factor encoding (0..7).
+// Host blend factors after GX src/dst table + dest-alpha resolution (A88).
 enum class BlendFactor : uint8_t
 {
     Zero = 0,
     One = 1,
-    // Colour factors (src/dst differ in GX tables; stored as raw GX factor index).
-    DstColorOrSrcColor = 2,
-    InvDstColorOrInvSrcColor = 3,
-    SrcAlpha = 4,
-    InvSrcAlpha = 5,
-    DstAlpha = 6,
-    InvDstAlpha = 7,
+    SrcColor = 2,
+    OneMinusSrcColor = 3,
+    DstColor = 4,
+    OneMinusDstColor = 5,
+    SrcAlpha = 6,
+    OneMinusSrcAlpha = 7,
+    DstAlpha = 8,
+    OneMinusDstAlpha = 9,
 };
 
 enum class BlendOp : uint8_t
@@ -58,10 +62,32 @@ enum class BlendOp : uint8_t
     ReverseSubtract = 1,
 };
 
+// GX CMODE0 logic-op encoding (0..15). Sealed for identity; Vulkan applies only
+// when logicOpEnable is set (guest LOGIC mode). Blend mode remains the default path.
+enum class LogicOp : uint8_t
+{
+    Clear = 0,
+    And = 1,
+    AndReverse = 2,
+    Copy = 3,
+    AndInverted = 4,
+    Noop = 5,
+    Xor = 6,
+    Or = 7,
+    Nor = 8,
+    Equiv = 9,
+    Invert = 10,
+    OrReverse = 11,
+    CopyInverted = 12,
+    OrInverted = 13,
+    Nand = 14,
+    Set = 15,
+};
+
 // Immutable pipeline identity. Padding must be zeroed before Intern/Hash.
 struct Description
 {
-    uint8_t schemaVersion = 1;
+    uint8_t schemaVersion = 2; // A88: host blend factors + logic-op fields
     NativeDraw::Topology topology = NativeDraw::Topology::TriangleList;
     CullMode cull = CullMode::None;
     uint8_t frontFaceClockwise = 1; // Colors: CW fronts
@@ -70,10 +96,14 @@ struct Description
     CompareOp depthCompare = CompareOp::LessOrEqual;
     uint8_t blendEnable = 0;
     uint8_t blendSubtract = 0; // GX subtract bit → ReverseSubtract
-    uint8_t blendSrcFactor = 0;
-    uint8_t blendDstFactor = 0;
+    BlendFactor srcColorFactor = BlendFactor::Zero;
+    BlendFactor dstColorFactor = BlendFactor::Zero;
+    BlendFactor srcAlphaFactor = BlendFactor::Zero;
+    BlendFactor dstAlphaFactor = BlendFactor::Zero;
     BlendOp colorBlendOp = BlendOp::Add;
     BlendOp alphaBlendOp = BlendOp::Add;
+    uint8_t logicOpEnable = 0;
+    LogicOp logicOp = LogicOp::Copy;
     uint8_t colorWriteMask = 0xF;
     uint8_t hasDestAlpha = 0; // RGBA6 dest-alpha path
     uint8_t sampleCount = 1;
@@ -114,7 +144,17 @@ const Description* Intern(const Description& d);
 bool FromSealedBatch(const GfxDrawBatch& batch, uint64_t vsKeyHash, uint64_t psKeyHash,
                      Description& out, std::string* error = nullptr);
 
-// Decode GX BP blend (low 16) into host blend fields (no GX types retained).
+// GX BP CMODE0 (low 16) → raw factor indices (compat / tests). Prefer LowerBlendState.
 void DecodeBlendMode(uint16_t blendMode, uint8_t& enable, uint8_t& subtract, uint8_t& src, uint8_t& dst);
+
+// A88: GX Z-mode compare bits (0..7) → host CompareOp.
+CompareOp FromGxDepthCompare(uint8_t gxCmp);
+
+// A88: GX CMODE0 low-16 + dest-alpha capability → host blend/logic fields on `out`.
+// Fills blendEnable, blendSubtract, *Factor, *BlendOp, logicOpEnable, logicOp, hasDestAlpha.
+void LowerBlendState(uint16_t cmode0, bool hasDestAlpha, Description& out);
+
+// A88: colour-update / alpha-update bits → RGBA write mask (A only when hasDestAlpha).
+uint8_t LowerColorWriteMask(uint16_t cmode0, bool hasDestAlpha);
 
 } // namespace NativePipeline

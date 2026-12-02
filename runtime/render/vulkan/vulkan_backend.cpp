@@ -176,55 +176,36 @@ static VkFormat HostFormatToVk(NativeVertex::HostFormat f)
     return VK_FORMAT_UNDEFINED;
 }
 
-static VkBlendFactor GxBlendSrcToVk(uint32_t f, bool hasAlpha)
+// A88: map sealed NativePipeline blend/depth enums — no GX factor tables here.
+static VkBlendFactor NativeBlendFactorToVk(NativePipeline::BlendFactor f)
 {
-    switch (f & 7)
+    using BF = NativePipeline::BlendFactor;
+    switch (f)
     {
-    case 0: return VK_BLEND_FACTOR_ZERO;
-    case 1: return VK_BLEND_FACTOR_ONE;
-    case 2: return VK_BLEND_FACTOR_DST_COLOR;
-    case 3: return VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
-    case 4: return VK_BLEND_FACTOR_SRC_ALPHA;
-    case 5: return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-    case 6: return hasAlpha ? VK_BLEND_FACTOR_DST_ALPHA : VK_BLEND_FACTOR_ONE;
-    default: return hasAlpha ? VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA : VK_BLEND_FACTOR_ZERO;
+    case BF::Zero: return VK_BLEND_FACTOR_ZERO;
+    case BF::One: return VK_BLEND_FACTOR_ONE;
+    case BF::SrcColor: return VK_BLEND_FACTOR_SRC_COLOR;
+    case BF::OneMinusSrcColor: return VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+    case BF::DstColor: return VK_BLEND_FACTOR_DST_COLOR;
+    case BF::OneMinusDstColor: return VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
+    case BF::SrcAlpha: return VK_BLEND_FACTOR_SRC_ALPHA;
+    case BF::OneMinusSrcAlpha: return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    case BF::DstAlpha: return VK_BLEND_FACTOR_DST_ALPHA;
+    case BF::OneMinusDstAlpha: return VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
     }
-}
-static VkBlendFactor GxBlendDstToVk(uint32_t f, bool hasAlpha)
-{
-    switch (f & 7)
-    {
-    case 0: return VK_BLEND_FACTOR_ZERO;
-    case 1: return VK_BLEND_FACTOR_ONE;
-    case 2: return VK_BLEND_FACTOR_SRC_COLOR;
-    case 3: return VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
-    case 4: return VK_BLEND_FACTOR_SRC_ALPHA;
-    case 5: return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-    case 6: return hasAlpha ? VK_BLEND_FACTOR_DST_ALPHA : VK_BLEND_FACTOR_ONE;
-    default: return hasAlpha ? VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA : VK_BLEND_FACTOR_ZERO;
-    }
-}
-static VkBlendFactor GxBlendToAlphaFactor(VkBlendFactor c)
-{
-    switch (c)
-    {
-    case VK_BLEND_FACTOR_SRC_COLOR: return VK_BLEND_FACTOR_SRC_ALPHA;
-    case VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR: return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-    case VK_BLEND_FACTOR_DST_COLOR: return VK_BLEND_FACTOR_DST_ALPHA;
-    case VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR: return VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
-    default: return c;
-    }
+    return VK_BLEND_FACTOR_ZERO;
 }
 
-static VkCompareOp GxDepthCompareToVk(uint8_t cmp)
+static VkCompareOp NativeCompareOpToVk(NativePipeline::CompareOp cmp)
 {
     static const VkCompareOp kOps[8] = {
-        VK_COMPARE_OP_NEVER,           VK_COMPARE_OP_LESS,           VK_COMPARE_OP_EQUAL,
-        VK_COMPARE_OP_LESS_OR_EQUAL,   VK_COMPARE_OP_GREATER,        VK_COMPARE_OP_NOT_EQUAL,
+        VK_COMPARE_OP_NEVER,            VK_COMPARE_OP_LESS,           VK_COMPARE_OP_EQUAL,
+        VK_COMPARE_OP_LESS_OR_EQUAL,    VK_COMPARE_OP_GREATER,        VK_COMPARE_OP_NOT_EQUAL,
         VK_COMPARE_OP_GREATER_OR_EQUAL, VK_COMPARE_OP_ALWAYS,
     };
-    return kOps[cmp & 7];
+    return kOps[(uint8_t)cmp & 7];
 }
+
 
 struct FrameSlot
 {
@@ -1412,6 +1393,7 @@ static bool GxShaderFallbackAllowed()
             LOG_INFO("A87: GX_SHADER_FALLBACK=1 — Vulkan may FromGxKeys (diagnostic)");
         else
             LOG_INFO("A87: sealed NativeShader::Program required (default; no GX-key compile)");
+            LOG_INFO("A88: native blend/depth factors required (no GX tables in Vulkan pipe setup)");
     }
     return s != 0;
 }
@@ -1900,11 +1882,12 @@ static VkPipeline GetOrCreatePipe(const PipeKey& key, std::string& error)
     VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
     ds.depthTestEnable = key.depthTest ? VK_TRUE : VK_FALSE;
     ds.depthWriteEnable = key.depthWrite ? VK_TRUE : VK_FALSE;
-    ds.depthCompareOp = GxDepthCompareToVk((uint8_t)key.depthCompare);
+    ds.depthCompareOp = NativeCompareOpToVk(key.depthCompare);
 
     VkPipelineColorBlendAttachmentState ba{};
     ba.colorWriteMask = key.colorWriteMask & 0xF;
-    const bool hasAlpha = key.hasDestAlpha != 0;
+    // A88: sealed host factors. Preserve pre-A88 behaviour: logic-op mode does not
+    // enable Vk logic ops (blendEnable clear → no blend); subtract uses ONE/ONE.
     if (key.blendEnable)
     {
         ba.blendEnable = VK_TRUE;
@@ -1917,17 +1900,21 @@ static VkPipeline GetOrCreatePipe(const PipeKey& key, std::string& error)
         }
         else
         {
-            ba.srcColorBlendFactor = GxBlendSrcToVk(key.blendSrcFactor, hasAlpha);
-            ba.dstColorBlendFactor = GxBlendDstToVk(key.blendDstFactor, hasAlpha);
+            ba.srcColorBlendFactor = NativeBlendFactorToVk(key.srcColorFactor);
+            ba.dstColorBlendFactor = NativeBlendFactorToVk(key.dstColorFactor);
             ba.colorBlendOp = VK_BLEND_OP_ADD;
-            ba.srcAlphaBlendFactor = GxBlendToAlphaFactor(ba.srcColorBlendFactor);
-            ba.dstAlphaBlendFactor = GxBlendToAlphaFactor(ba.dstColorBlendFactor);
+            ba.srcAlphaBlendFactor = NativeBlendFactorToVk(key.srcAlphaFactor);
+            ba.dstAlphaBlendFactor = NativeBlendFactorToVk(key.dstAlphaFactor);
             ba.alphaBlendOp = VK_BLEND_OP_ADD;
         }
     }
     VkPipelineColorBlendStateCreateInfo cb{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
     cb.attachmentCount = 1;
     cb.pAttachments = &ba;
+    // logicOpEnable/logicOp are sealed for fingerprint identity; Vulkan leaves logic
+    // ops disabled to preserve pre-A88 guest-visible behaviour (blend path only).
+    (void)key.logicOpEnable;
+    (void)key.logicOp;
 
     VkDynamicState dyn[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
     VkPipelineDynamicStateCreateInfo dy{ VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
@@ -3495,7 +3482,7 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
         return true;
     }
     // A7k: sealed native pipeline identity required.
-    if (!packet.pipeline || packet.pipeline->schemaVersion != 1)
+    if (!packet.pipeline || packet.pipeline->schemaVersion != 2)
     {
         VkGx_NoteUnsupported("missing-native-pipeline");
         return true;

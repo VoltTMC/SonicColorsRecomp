@@ -4,6 +4,7 @@
 
 #include <memory>
 #include <unordered_map>
+#include <vector>
 
 namespace NativePipeline
 {
@@ -27,6 +28,51 @@ struct Bucket
     std::vector<std::unique_ptr<Description>> entries;
 };
 std::unordered_map<uint64_t, Bucket> s_intern;
+
+// GX src-factor table → host colour factor (hasDestAlpha resolves DstAlpha slots).
+BlendFactor LowerGxSrcFactor(uint8_t gx, bool hasDestAlpha)
+{
+    switch (gx & 7)
+    {
+    case 0: return BlendFactor::Zero;
+    case 1: return BlendFactor::One;
+    case 2: return BlendFactor::DstColor;
+    case 3: return BlendFactor::OneMinusDstColor;
+    case 4: return BlendFactor::SrcAlpha;
+    case 5: return BlendFactor::OneMinusSrcAlpha;
+    case 6: return hasDestAlpha ? BlendFactor::DstAlpha : BlendFactor::One;
+    default: return hasDestAlpha ? BlendFactor::OneMinusDstAlpha : BlendFactor::Zero;
+    }
+}
+
+// GX dst-factor table → host colour factor.
+BlendFactor LowerGxDstFactor(uint8_t gx, bool hasDestAlpha)
+{
+    switch (gx & 7)
+    {
+    case 0: return BlendFactor::Zero;
+    case 1: return BlendFactor::One;
+    case 2: return BlendFactor::SrcColor;
+    case 3: return BlendFactor::OneMinusSrcColor;
+    case 4: return BlendFactor::SrcAlpha;
+    case 5: return BlendFactor::OneMinusSrcAlpha;
+    case 6: return hasDestAlpha ? BlendFactor::DstAlpha : BlendFactor::One;
+    default: return hasDestAlpha ? BlendFactor::OneMinusDstAlpha : BlendFactor::Zero;
+    }
+}
+
+// Colour factor → corresponding alpha factor (pre-A88 Vulkan GxBlendToAlphaFactor).
+BlendFactor ColorFactorToAlpha(BlendFactor c)
+{
+    switch (c)
+    {
+    case BlendFactor::SrcColor: return BlendFactor::SrcAlpha;
+    case BlendFactor::OneMinusSrcColor: return BlendFactor::OneMinusSrcAlpha;
+    case BlendFactor::DstColor: return BlendFactor::DstAlpha;
+    case BlendFactor::OneMinusDstColor: return BlendFactor::OneMinusDstAlpha;
+    default: return c;
+    }
+}
 } // namespace
 
 bool Description::operator==(const Description& o) const
@@ -34,12 +80,14 @@ bool Description::operator==(const Description& o) const
     if (schemaVersion != o.schemaVersion || topology != o.topology || cull != o.cull ||
         frontFaceClockwise != o.frontFaceClockwise || depthTest != o.depthTest ||
         depthWrite != o.depthWrite || depthCompare != o.depthCompare || blendEnable != o.blendEnable ||
-        blendSubtract != o.blendSubtract || blendSrcFactor != o.blendSrcFactor ||
-        blendDstFactor != o.blendDstFactor || colorBlendOp != o.colorBlendOp ||
-        alphaBlendOp != o.alphaBlendOp || colorWriteMask != o.colorWriteMask ||
-        hasDestAlpha != o.hasDestAlpha || sampleCount != o.sampleCount || colorFormat != o.colorFormat ||
-        depthFormat != o.depthFormat || vsKeyHash != o.vsKeyHash || psKeyHash != o.psKeyHash ||
-        layoutHash != o.layoutHash || shaderHash != o.shaderHash)
+        blendSubtract != o.blendSubtract || srcColorFactor != o.srcColorFactor ||
+        dstColorFactor != o.dstColorFactor || srcAlphaFactor != o.srcAlphaFactor ||
+        dstAlphaFactor != o.dstAlphaFactor || colorBlendOp != o.colorBlendOp ||
+        alphaBlendOp != o.alphaBlendOp || logicOpEnable != o.logicOpEnable || logicOp != o.logicOp ||
+        colorWriteMask != o.colorWriteMask || hasDestAlpha != o.hasDestAlpha ||
+        sampleCount != o.sampleCount || colorFormat != o.colorFormat || depthFormat != o.depthFormat ||
+        vsKeyHash != o.vsKeyHash || psKeyHash != o.psKeyHash || layoutHash != o.layoutHash ||
+        shaderHash != o.shaderHash)
         return false;
     if (shader != o.shader)
     {
@@ -64,6 +112,34 @@ void DecodeBlendMode(uint16_t blendMode, uint8_t& enable, uint8_t& subtract, uin
     subtract = ((blendMode >> 11) & 1) ? 1 : 0;
     dst = (uint8_t)((blendMode >> 5) & 7);
     src = (uint8_t)((blendMode >> 8) & 7);
+}
+
+CompareOp FromGxDepthCompare(uint8_t gxCmp) { return static_cast<CompareOp>(gxCmp & 7); }
+
+uint8_t LowerColorWriteMask(uint16_t cmode0, bool hasDestAlpha)
+{
+    uint8_t mask = 0;
+    if ((cmode0 >> 3) & 1) mask |= 0x7; // RGB
+    if (((cmode0 >> 4) & 1) && hasDestAlpha) mask |= 0x8; // A only for RGBA6
+    return mask;
+}
+
+void LowerBlendState(uint16_t cmode0, bool hasDestAlpha, Description& out)
+{
+    uint8_t en = 0, sub = 0, src = 0, dst = 0;
+    DecodeBlendMode(cmode0, en, sub, src, dst);
+    out.blendEnable = en;
+    out.blendSubtract = sub;
+    out.hasDestAlpha = hasDestAlpha ? 1 : 0;
+    out.srcColorFactor = LowerGxSrcFactor(src, hasDestAlpha);
+    out.dstColorFactor = LowerGxDstFactor(dst, hasDestAlpha);
+    out.srcAlphaFactor = ColorFactorToAlpha(out.srcColorFactor);
+    out.dstAlphaFactor = ColorFactorToAlpha(out.dstColorFactor);
+    out.colorBlendOp = sub ? BlendOp::ReverseSubtract : BlendOp::Add;
+    out.alphaBlendOp = out.colorBlendOp;
+    // GX CMODE0: bit1 = logic enable, bits12..15 = logic op.
+    out.logicOpEnable = ((cmode0 >> 1) & 1) ? 1 : 0;
+    out.logicOp = static_cast<LogicOp>((cmode0 >> 12) & 0xF);
 }
 
 uint64_t Hash(const Description& d)
@@ -99,7 +175,7 @@ bool FromSealedBatch(const GfxDrawBatch& batch, uint64_t vsKeyHash, uint64_t psK
                      std::string* error)
 {
     std::memset(&out, 0, sizeof(out));
-    out.schemaVersion = 1;
+    out.schemaVersion = 2;
 
     if (batch.nativeDraw)
         out.topology = batch.nativeDraw->topology;
@@ -116,18 +192,13 @@ bool FromSealedBatch(const GfxDrawBatch& batch, uint64_t vsKeyHash, uint64_t psK
         if (error) *error = "NativePipeline: depthCompare out of range";
         return false;
     }
-    out.depthCompare = static_cast<CompareOp>(batch.depthCompare);
+    out.depthCompare = FromGxDepthCompare(batch.depthCompare);
 
-    uint8_t en = 0, sub = 0, src = 0, dst = 0;
-    DecodeBlendMode(batch.blendMode, en, sub, src, dst);
-    out.blendEnable = en;
-    out.blendSubtract = sub;
-    out.blendSrcFactor = src;
-    out.blendDstFactor = dst;
-    out.colorBlendOp = sub ? BlendOp::ReverseSubtract : BlendOp::Add;
-    out.alphaBlendOp = out.colorBlendOp;
+    const bool hasDestAlpha = batch.pixelFormat == 1;
+    // Prefer sealed colour-write mask from the batch (already lowered at Flush).
+    // Re-derive blend/logic from CMODE0 word on the batch.
+    LowerBlendState(batch.blendMode, hasDestAlpha, out);
     out.colorWriteMask = batch.colorWriteMask & 0xF;
-    out.hasDestAlpha = (batch.pixelFormat == 1) ? 1 : 0;
     out.sampleCount = 1;
     // A7s: colour/depth formats from published primary EFB (or defaults).
     if (const NativeRenderTarget::Target* rt = NativeRenderTarget::CurrentPrimary())
@@ -155,7 +226,7 @@ bool FromSealedBatch(const GfxDrawBatch& batch, uint64_t vsKeyHash, uint64_t psK
         if (error) *error = "NativePipeline: missing vertex layout";
         return false;
     }
-    if (out.schemaVersion != 1)
+    if (out.schemaVersion != 2)
     {
         s_stats.fails++;
         if (error) *error = "NativePipeline: bad schema";

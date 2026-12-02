@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-02 — A88: native blend/depth pipeline state for Vulkan
+
+**Direct `main`.** GX CMODE0/ZMode lower to host `BlendFactor`/`CompareOp` at SealPipeline; Vulkan drops `GxBlend*ToVk`/`GxDepthCompareToVk`. Schema v2. Logic-op bits sealed for identity (Vk logic still off = pre-A88 behaviour). A87–A86/A5l–A5p/A81/A5q intact. Tests `scr_a88_*`. Docs `A88_NATIVE_PIPELINE_STATE_IR.md`. No whole-game FPS claim; Win Vulkan **UNVERIFIED**.
+
 ## 2026-12-02 — A87: native shader IR authoritative for Vulkan
 
 **Direct `main`.** Sealed `NativeShader::Program` is the sole Vulkan shader compile/cache identity (`Hash(vs/ps)`); GX `FromGxKeys` stays at SealMaterial. `SCR_A87_GX_SHADER_FALLBACK=1` diagnostic only. A86 NativeTransform + A84/A85/A5l–A5p/A81/A5q intact. Tests `scr_a87_*`. Docs `A87_NATIVE_SHADER_MATERIAL_IR.md`. No whole-game FPS claim; Win Vulkan **UNVERIFIED**.

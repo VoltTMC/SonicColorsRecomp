@@ -91,7 +91,7 @@ int main()
     GfxDrawBatch a = MakeBatch(GfxTopo::TriList, GfxCull::Back, 0, 3, true, true, 0xF);
     Expect(NativeRender_SealDrawBatch(a), "seal a");
     Expect(NativeRender_PipelineIsSealed(a), "pipe sealed");
-    Expect(a.nativePipeline && a.nativePipeline->schemaVersion == 1, "schema");
+    Expect(a.nativePipeline && a.nativePipeline->schemaVersion == 2, "schema");
     Expect(a.nativePipeline->topology == NativeDraw::Topology::TriangleList, "topo");
     Expect(a.nativePipeline->cull == NativePipeline::CullMode::Back, "cull");
     Expect(a.nativePipeline->depthCompare == NativePipeline::CompareOp::LessOrEqual, "zcmp");
@@ -135,7 +135,7 @@ int main()
     Expect(a2.nativePipeline == a.nativePipeline, "equivalent reuses");
 
     // Dynamic viewport not in pipeline identity
-    Expect(a.nativePipeline->schemaVersion == 1, "vp not in key");
+    Expect(a.nativePipeline->schemaVersion == 2, "vp not in key");
 
     // Hash accelerator + equality
     Expect(NativePipeline::Hash(*a.nativePipeline) == NativePipeline::Hash(snap), "hash stable");

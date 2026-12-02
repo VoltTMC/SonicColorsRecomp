@@ -1130,7 +1130,7 @@ bool NativeRender_PipelineIsSealed(const GfxDrawBatch& batch)
            batch.nativePipeline->topology ==
                (batch.nativeDraw ? batch.nativeDraw->topology
                                  : NativeDraw::TopologyFromUint8((uint8_t)batch.topo)) &&
-           batch.nativePipeline->schemaVersion == 1;
+           batch.nativePipeline->schemaVersion == 2;
 }
 
 uint64_t NativeRender_HashShaderKeys(const VSKey& vs, const PSKey& ps)
@@ -1313,7 +1313,7 @@ bool NativeRender_AssembleDrawPacket(const GfxDrawBatch& sealedBatch, NativeDraw
         s_stats.packetFails++;
         return false;
     }
-    if (sealedBatch.nativeDraw->schemaVersion != 1 || sealedBatch.nativePipeline->schemaVersion != 1)
+    if (sealedBatch.nativeDraw->schemaVersion != 1 || sealedBatch.nativePipeline->schemaVersion != 2)
     {
         s_stats.packetFails++;
         return false;
@@ -1432,7 +1432,7 @@ bool NativeRender_DrawPacketIsComplete(const NativeDrawPacket& packet)
     if (packet.schemaVersion != 1 || !packet.sealed) return false;
     if (packet.indexCount == 0) return true;
     if (!(packet.verts && packet.indices && packet.layout && packet.draw && packet.pipeline &&
-          packet.draw->schemaVersion == 1 && packet.pipeline->schemaVersion == 1 &&
+          packet.draw->schemaVersion == 1 && packet.pipeline->schemaVersion == 2 &&
           packet.draw->indexCount == packet.indexCount &&
           packet.draw->vertexCount == packet.vertCount))
         return false;

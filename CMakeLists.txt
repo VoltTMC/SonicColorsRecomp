@@ -1252,6 +1252,62 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A88: native blend/depth pipeline state (no GX factor tables in Vulkan).
+    set(SCR_A88_PIPE_SRCS runtime/render/native_pipeline.cpp
+                          runtime/render/native_draw.cpp
+                          runtime/render/native_vertex_layout.cpp
+                          runtime/render/native_shader_ir.cpp
+                          runtime/gx/shadergen_glsl.cpp
+                          runtime/render/native_render_target.cpp
+                          runtime/render/native_resource_lifetime.cpp)
+    set(SCR_A88_SEAL_SRCS
+        runtime/gx/native_render.cpp
+        runtime/render/native_resource_layout.cpp
+        runtime/render/native_resource_lifetime.cpp
+        runtime/render/native_frame.cpp
+        runtime/render/native_render_target.cpp
+        runtime/render/native_shader_parameters.cpp
+        runtime/gx/texture_decode.cpp
+        runtime/render/native_texture.cpp
+        runtime/render/native_shader_ir.cpp
+        runtime/render/native_vertex_layout.cpp
+        runtime/render/native_draw.cpp
+        runtime/render/native_pipeline.cpp
+        runtime/gx/shadergen_glsl.cpp)
+    foreach(a88_t scr_a88_blend_state_translation_test
+                  scr_a88_depth_state_translation_test
+                  scr_a88_color_write_mask_translation_test
+                  scr_a88_logic_op_translation_test
+                  scr_a88_direct_fifo_pipeline_equivalence_test
+                  scr_a88_pipeline_fingerprint_completeness_test
+                  scr_a88_pipeline_state_canonicalisation_test
+                  scr_a88_draw_pipeline_snapshot_isolation_test
+                  scr_a88_vulkan_no_gx_blend_depth_dependency_test
+                  scr_a88_sticky_pipeline_cache_reuse_test)
+        string(REPLACE "scr_" "" a88_dir "${a88_t}")
+        if(a88_t STREQUAL "scr_a88_vulkan_no_gx_blend_depth_dependency_test")
+            set(a88_src tools/${a88_dir}/main.cpp)
+        elseif(a88_t STREQUAL "scr_a88_draw_pipeline_snapshot_isolation_test")
+            set(a88_src tools/${a88_dir}/main.cpp ${SCR_A88_SEAL_SRCS})
+        else()
+            set(a88_src tools/${a88_dir}/main.cpp ${SCR_A88_PIPE_SRCS})
+        endif()
+        add_executable(${a88_t} EXCLUDE_FROM_ALL ${a88_src})
+        target_include_directories(${a88_t} PRIVATE runtime)
+        if(LINUX)
+            target_compile_options(${a88_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a88_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_compile_options(${a88_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a88_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a88_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A7w: window handoff + swapchain / present correctness (mostly no GPU; SDL where noted).
     foreach(a7w_t scr_a7w_swapchain_extent_test scr_a7w_fullscreen_resize_test
                   scr_a7w_single_game_window_test scr_a7w_launcher_game_handoff_test
