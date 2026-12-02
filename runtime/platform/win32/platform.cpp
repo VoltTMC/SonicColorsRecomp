@@ -174,6 +174,7 @@ bool Platform_IsInstalledLayout()
 
 bool Platform_IsPortable()
 {
+    if (Platform_LauncherDataDir()) return false;
     if (s_portable) return true;
     if (const char* env = getenv("SCR_PORTABLE"))
         if (env[0] && env[0] != '0') return true;
@@ -188,6 +189,16 @@ bool Platform_IsPortable()
 
 fs::path Platform_UserDir()
 {
+    // RecompLauncher's data folder (wide, so any path the launcher passes works)
+    static const fs::path launcherData = [] {
+        const wchar_t* data = _wgetenv(L"RECOMPLAUNCHER_DATA");
+        if (!data || !*data) return fs::path();
+        fs::path d = data;
+        std::error_code ec;
+        fs::create_directories(d, ec);
+        return d;
+    }();
+    if (!launcherData.empty()) return launcherData;
     if (s_portable) return Platform_ExeDir();
     if (const char* env = getenv("SCR_PORTABLE"))
         if (env[0] && env[0] != '0') return Platform_ExeDir();
