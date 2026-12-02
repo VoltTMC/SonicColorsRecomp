@@ -147,12 +147,14 @@ struct GfxDrawBatch
     GfxTexBind tex[8]{};
     uint32_t usedMaps = 0; // bitmask of maps referenced by TEV / ind stages
 
+    // A91: typed pipeline semantics (authoritative for SealPipeline / FromSealedBatch).
+    NativePipeline::StateSnapshot pipelineSnap{};
+
     bool depthTest = true;
     bool depthWrite = true;
-    uint8_t depthCompare = 3; // GX Z mode bits 1..3; 3 = <= (matches D3D11 funcs[])
+    uint8_t depthCompare = 3; // legacy GX Z bits (diagnostic); prefer pipelineSnap
     bool blendEnable = false;
-    // A4j: full GX BP 0x41 blend (low 16) + color write mask. Vulkan previously forced
-    // SRC_ALPHA/INV_SRC_ALPHA and always wrote RGBA, diverging from D3D11 GetBlendState.
+    // Legacy CMODE0 word / write mask — diagnostic; prefer pipelineSnap.
     uint16_t blendMode = 0;   // BP(0x41) & 0xFFFF
     uint8_t colorWriteMask = 0xF; // RGBA bits; 0 = no color update
     uint8_t pixelFormat = 0;  // GX pixel format (1 = RGBA6 has dest alpha)

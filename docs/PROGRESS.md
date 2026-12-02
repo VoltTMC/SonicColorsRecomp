@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-02 — A91: typed pipeline StateSnapshot at Flush
+
+**Direct `main`.** GX CMODE0/ZMode/GEN_MODE lower into `NativePipeline::StateSnapshot` at Flush; SealPipeline applies the snapshot (no BP/`GfxCull` decode at seal). Schema 3 identity + A90 material path intact. Tests `scr_a91_*`. Docs `A91_NATIVE_PIPELINE_SNAPSHOT_CAPTURE.md`. No whole-game FPS claim; Win Vulkan **UNVERIFIED**.
+
 ## 2026-12-02 — A90: direct native shader sealing (no GX key round-trip)
 
 **Direct `main`.** Flush captures sealed `MaterialSnapshot`; SealMaterial uses `FromMaterialSnapshot` → `Program` (no `BuildVSKey`/`BuildPSKey`/`FromGxKeys` on normal path). A87 IR/cache identity unchanged; `FromGxKeys` oracle + `SCR_A87_GX_SHADER_FALLBACK` diagnostic-only. A89–A86/A5l–A5p/A81/A5q intact. Tests `scr_a90_*`. Docs `A90_DIRECT_NATIVE_SHADER_SEALING.md`. No whole-game FPS claim; Win Vulkan **UNVERIFIED**.

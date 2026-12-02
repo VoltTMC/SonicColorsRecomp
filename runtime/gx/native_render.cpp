@@ -828,6 +828,7 @@ struct MaterialSlot
     uint16_t blendMode = 0;
     uint8_t colorWriteMask = 0xF;
     uint8_t pixelFormat = 0;
+    NativePipeline::StateSnapshot pipelineSnap{};
     bool hasShaderKeys = false;
     HostShaderIdentity* id = nullptr;
     const NativeShader::Program* nativeShader = nullptr;
@@ -865,6 +866,7 @@ bool ParamsMatchSlot(const GfxDrawBatch& batch, const MaterialSlot& s)
     if (std::memcmp(&batch.ps, &s.ps, sizeof(PSConstants)) != 0) return false;
     if (!s.hasShaderParams || !batch.hasShaderParams || batch.shaderParams != s.shaderParams)
         return false;
+    if (!(batch.pipelineSnap == s.pipelineSnap)) return false;
     return batch.topo == s.topo && batch.cull == s.cull && batch.depthTest == s.depthTest &&
            batch.depthWrite == s.depthWrite && batch.depthCompare == s.depthCompare &&
            batch.blendEnable == s.blendEnable && batch.blendMode == s.blendMode &&
@@ -895,6 +897,7 @@ void ApplyMaterialSlot(GfxDrawBatch& batch, const MaterialSlot& s)
     batch.blendMode = s.blendMode;
     batch.colorWriteMask = s.colorWriteMask;
     batch.pixelFormat = s.pixelFormat;
+    batch.pipelineSnap = s.pipelineSnap;
 }
 
 void PruneShaderIds()
@@ -1033,6 +1036,7 @@ bool SealMaterial(GfxDrawBatch& batch)
     dst.blendMode = batch.blendMode;
     dst.colorWriteMask = batch.colorWriteMask;
     dst.pixelFormat = batch.pixelFormat;
+    dst.pipelineSnap = batch.pipelineSnap;
     dst.hasShaderKeys = true;
 
     // A90: MaterialSnapshot → Program directly (no FromGxKeys on normal path).

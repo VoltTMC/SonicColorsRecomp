@@ -17,7 +17,11 @@ int main()
     const uint8_t zDirect = 0x13; // compare on, <= , write on → bits
     const uint8_t zFifo = zDirect;
 
+    // Value-init alone does not zero padding; Hash is FNV over sizeof(Description).
     NativePipeline::Description a{}, b{};
+    std::memset(&a, 0, sizeof(a));
+    std::memset(&b, 0, sizeof(b));
+    a.schemaVersion = b.schemaVersion = 3;
     NativePipeline::LowerBlendState(cmodeDirect, true, a);
     NativePipeline::LowerBlendState(cmodeFifo, true, b);
     a.colorWriteMask = NativePipeline::LowerColorWriteMask(cmodeDirect, true);

@@ -5,9 +5,10 @@
 // depth, blend, and colour-target compatibility. Viewport/scissor are dynamic
 // (not in this key). No Vk* handles and no GX register types.
 //
-// A88: blend/depth fields are host-semantic. GX BP CMODE0 / ZMode lower at the
-// SealPipeline boundary; Vulkan maps NativePipeline enums only.
-// A89: cull is host-semantic. GX GEN_MODE cull bits / GfxCull lower at SealPipeline;
+// A88: blend/depth fields are host-semantic. GX BP CMODE0 / ZMode lower into
+// host BlendFactor / CompareOp (A91: at CapturePipelineSnapshot; SealPipeline
+// consumes StateSnapshot only). Vulkan maps NativePipeline enums only.
+// A89/A91: cull is host-semantic. GX GEN_MODE / GfxCull lower at capture;
 // Vulkan maps CullMode only (no GfxCullHwMode).
 #include "native_draw.h"
 #include "native_render_target.h"
@@ -89,6 +90,40 @@ enum class LogicOp : uint8_t
     Set = 15,
 };
 
+// A91: typed pipeline semantics captured at Flush (no BP words / GfxCull).
+// SealPipeline / FromSealedBatch consume this; GX lowering helpers remain for
+// CapturePipelineSnapshot and legacy tests.
+struct StateSnapshot
+{
+    uint8_t schemaVersion = 1;
+    uint8_t sealed = 0;
+    uint8_t _pad0[2]{};
+    CullMode cull = CullMode::None;
+    uint8_t frontFaceClockwise = 1;
+    uint8_t depthTest = 1;
+    uint8_t depthWrite = 1;
+    CompareOp depthCompare = CompareOp::LessOrEqual;
+    uint8_t blendEnable = 0;
+    uint8_t blendSubtract = 0;
+    BlendFactor srcColorFactor = BlendFactor::Zero;
+    BlendFactor dstColorFactor = BlendFactor::Zero;
+    BlendFactor srcAlphaFactor = BlendFactor::Zero;
+    BlendFactor dstAlphaFactor = BlendFactor::Zero;
+    BlendOp colorBlendOp = BlendOp::Add;
+    BlendOp alphaBlendOp = BlendOp::Add;
+    uint8_t logicOpEnable = 0;
+    LogicOp logicOp = LogicOp::Copy;
+    uint8_t colorWriteMask = 0xF;
+    uint8_t hasDestAlpha = 0;
+    uint8_t pixelFormat = 0; // guest pixel format (1 = RGBA6 dest-alpha)
+
+    bool operator==(const StateSnapshot& o) const
+    {
+        return std::memcmp(this, &o, sizeof(*this)) == 0;
+    }
+    bool operator!=(const StateSnapshot& o) const { return !(*this == o); }
+};
+
 // Immutable pipeline identity. Padding must be zeroed before Intern/Hash.
 struct Description
 {
@@ -146,24 +181,38 @@ const Description* Intern(const Description& d);
 
 // Build from a sealed GfxDrawBatch (geom/draw/material already sealed).
 // vsKeyHash/psKeyHash must match Vulkan module-cache keys (NativeShader IR hashes).
+// A91: raster/blend/depth/cull come from batch.pipelineSnap (typed); no GX decode.
 bool FromSealedBatch(const GfxDrawBatch& batch, uint64_t vsKeyHash, uint64_t psKeyHash,
                      Description& out, std::string* error = nullptr);
+
+// A91: apply typed capture into Description raster/blend/depth fields.
+void ApplyStateSnapshot(const StateSnapshot& snap, Description& out);
+
+// A91: GX BP/GEN_MODE → typed StateSnapshot (Flush / CapturePipelineSnapshot).
+// zmode = BP(0x40) & 0x1F; cmode0 = BP(0x41) & 0xFFFF; gxCull = GEN_MODE bits 14..15.
+void CaptureStateSnapshot(uint16_t cmode0, uint8_t zmode, uint32_t gxCull, uint8_t pixelFormat,
+                          StateSnapshot& out);
+
+// A91: tests that only fill legacy GfxDrawBatch fields → StateSnapshot.
+void SnapshotFromLegacyBatch(const GfxDrawBatch& batch, StateSnapshot& out);
+
+uint64_t Hash(const StateSnapshot& snap);
 
 // GX BP CMODE0 (low 16) → raw factor indices (compat / tests). Prefer LowerBlendState.
 void DecodeBlendMode(uint16_t blendMode, uint8_t& enable, uint8_t& subtract, uint8_t& src, uint8_t& dst);
 
-// A88: GX Z-mode compare bits (0..7) → host CompareOp.
+// A88: GX Z-mode compare bits (0..7) → host CompareOp. Capture-boundary only.
 CompareOp FromGxDepthCompare(uint8_t gxCmp);
 
 // A89: GX GEN_MODE cull bits (0=none, 1=cull back, 2=cull front, 3=all→None;
-// cull-all is early-out at Flush and never seals).
+// cull-all is early-out at Flush and never seals). Capture-boundary only.
 CullMode FromGxCullBits(uint32_t gxCull);
 
-// A89: Flush-time GfxCull (None/Front/Back) → host CullMode.
+// A89: Flush-time GfxCull (None/Front/Back) → host CullMode. Capture / legacy tests.
 CullMode FromGfxCull(uint8_t gfxCull);
 
 // A88: GX CMODE0 low-16 + dest-alpha capability → host blend/logic fields on `out`.
-// Fills blendEnable, blendSubtract, *Factor, *BlendOp, logicOpEnable, logicOp, hasDestAlpha.
+// Capture-boundary / tests only — not called from SealPipeline on the normal path.
 void LowerBlendState(uint16_t cmode0, bool hasDestAlpha, Description& out);
 
 // A88: colour-update / alpha-update bits → RGBA write mask (A only when hasDestAlpha).

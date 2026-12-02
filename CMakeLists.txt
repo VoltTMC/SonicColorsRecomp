@@ -1378,6 +1378,45 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A91: typed pipeline StateSnapshot at Flush (SealPipeline no GX BP/GfxCull decode).
+    foreach(a91_t scr_a91_pipeline_snapshot_capture_test
+                  scr_a91_blend_depth_cull_snapshot_test
+                  scr_a91_direct_fifo_pipeline_snapshot_equivalence_test
+                  scr_a91_pipeline_fingerprint_from_snapshot_test
+                  scr_a91_draw_pipeline_snapshot_isolation_test
+                  scr_a91_seal_no_gx_pipeline_decode_test
+                  scr_a91_vulkan_no_gx_pipeline_decode_test
+                  scr_a91_sticky_pipeline_snapshot_reuse_test
+                  scr_a91_a90_material_unchanged_test)
+        string(REPLACE "scr_" "" a91_dir "${a91_t}")
+        if(a91_t STREQUAL "scr_a91_seal_no_gx_pipeline_decode_test" OR
+           a91_t STREQUAL "scr_a91_vulkan_no_gx_pipeline_decode_test")
+            set(a91_src tools/${a91_dir}/main.cpp)
+        elseif(a91_t STREQUAL "scr_a91_a90_material_unchanged_test")
+            set(a91_src tools/${a91_dir}/main.cpp ${SCR_A87_IR_SRCS})
+        elseif(a91_t STREQUAL "scr_a91_pipeline_fingerprint_from_snapshot_test" OR
+               a91_t STREQUAL "scr_a91_draw_pipeline_snapshot_isolation_test" OR
+               a91_t STREQUAL "scr_a91_sticky_pipeline_snapshot_reuse_test")
+            set(a91_src tools/${a91_dir}/main.cpp ${SCR_A88_SEAL_SRCS})
+        else()
+            set(a91_src tools/${a91_dir}/main.cpp ${SCR_A88_PIPE_SRCS})
+        endif()
+        add_executable(${a91_t} EXCLUDE_FROM_ALL ${a91_src})
+        target_include_directories(${a91_t} PRIVATE runtime)
+        if(LINUX)
+            target_compile_options(${a91_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a91_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_compile_options(${a91_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a91_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a91_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A7w: window handoff + swapchain / present correctness (mostly no GPU; SDL where noted).
     foreach(a7w_t scr_a7w_swapchain_extent_test scr_a7w_fullscreen_resize_test
                   scr_a7w_single_game_window_test scr_a7w_launcher_game_handoff_test

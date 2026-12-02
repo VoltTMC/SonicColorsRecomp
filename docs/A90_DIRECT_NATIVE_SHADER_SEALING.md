@@ -61,9 +61,9 @@ SDK writes and FIFO/display-list BP/XF decode converge on the same registers; `C
 | `SealMaterial` → `FromGxKeys` | **Removed**; uses `FromMaterialSnapshot` |
 | `FromGxKeys` | Oracle / `SCR_A87_GX_SHADER_FALLBACK` only |
 | Vulkan shader compile | Sealed `Program` only (A87); no BP / `g_gx` / Build*Key |
-| A88 blend/depth snapshots | Still at Flush→SealPipeline boundary |
-| A89 cull conversion | Still at Flush→SealPipeline (`FromGfxCull`) |
-| GX compat at Flush | Still translates guest BP/XF into snapshot + blend/depth/cull/params |
+| A88/A91 blend/depth | Typed `StateSnapshot` at Flush; SealPipeline applies snapshot |
+| A89/A91 cull | Typed `CullMode` in `StateSnapshot` at Flush |
+| GX compat at Flush | Still translates guest BP/XF into material + pipeline snapshots |
 | Mutable `g_gx` in Vulkan Draw | Not consulted for shader/pipeline identity |
 
 Do **not** claim the renderer is GX-independent: compatibility translation remains at the Flush/seal boundary. Vulkan execution consumes sealed native IR only.

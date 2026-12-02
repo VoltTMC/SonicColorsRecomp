@@ -159,6 +159,79 @@ void LowerBlendState(uint16_t cmode0, bool hasDestAlpha, Description& out)
     out.logicOp = static_cast<LogicOp>((cmode0 >> 12) & 0xF);
 }
 
+void ApplyStateSnapshot(const StateSnapshot& snap, Description& out)
+{
+    out.cull = snap.cull;
+    out.frontFaceClockwise = snap.frontFaceClockwise ? 1 : 0;
+    out.depthTest = snap.depthTest ? 1 : 0;
+    out.depthWrite = snap.depthWrite ? 1 : 0;
+    out.depthCompare = snap.depthCompare;
+    out.blendEnable = snap.blendEnable ? 1 : 0;
+    out.blendSubtract = snap.blendSubtract ? 1 : 0;
+    out.srcColorFactor = snap.srcColorFactor;
+    out.dstColorFactor = snap.dstColorFactor;
+    out.srcAlphaFactor = snap.srcAlphaFactor;
+    out.dstAlphaFactor = snap.dstAlphaFactor;
+    out.colorBlendOp = snap.colorBlendOp;
+    out.alphaBlendOp = snap.alphaBlendOp;
+    out.logicOpEnable = snap.logicOpEnable ? 1 : 0;
+    out.logicOp = snap.logicOp;
+    out.colorWriteMask = snap.colorWriteMask & 0xF;
+    out.hasDestAlpha = snap.hasDestAlpha ? 1 : 0;
+}
+
+void CaptureStateSnapshot(uint16_t cmode0, uint8_t zmode, uint32_t gxCull, uint8_t pixelFormat,
+                          StateSnapshot& out)
+{
+    std::memset(&out, 0, sizeof(out));
+    out.schemaVersion = 1;
+    out.pixelFormat = pixelFormat;
+    const bool hasDestAlpha = pixelFormat == 1;
+    Description tmp{};
+    LowerBlendState(cmode0, hasDestAlpha, tmp);
+    out.blendEnable = tmp.blendEnable;
+    out.blendSubtract = tmp.blendSubtract;
+    out.srcColorFactor = tmp.srcColorFactor;
+    out.dstColorFactor = tmp.dstColorFactor;
+    out.srcAlphaFactor = tmp.srcAlphaFactor;
+    out.dstAlphaFactor = tmp.dstAlphaFactor;
+    out.colorBlendOp = tmp.colorBlendOp;
+    out.alphaBlendOp = tmp.alphaBlendOp;
+    out.logicOpEnable = tmp.logicOpEnable;
+    out.logicOp = tmp.logicOp;
+    out.hasDestAlpha = hasDestAlpha ? 1 : 0;
+    out.colorWriteMask = LowerColorWriteMask(cmode0, hasDestAlpha);
+    out.depthTest = (zmode & 1) ? 1 : 0;
+    out.depthWrite = (zmode & 0x10) ? 1 : 0;
+    out.depthCompare = FromGxDepthCompare((uint8_t)((zmode >> 1) & 7));
+    out.cull = FromGxCullBits(gxCull);
+    out.frontFaceClockwise = 1;
+    out.sealed = 1;
+}
+
+void SnapshotFromLegacyBatch(const GfxDrawBatch& batch, StateSnapshot& out)
+{
+    // Tests that fill GfxCull / blendMode / depthCompare without CaptureStateSnapshot.
+    const uint16_t cmode = batch.blendMode;
+    const uint8_t zm = (uint8_t)((batch.depthTest ? 1u : 0u) | ((batch.depthCompare & 7u) << 1) |
+                                 (batch.depthWrite ? 0x10u : 0u));
+    // Recover GX cull bits from GfxCull for CaptureStateSnapshot equivalence.
+    uint32_t gxCull = 0;
+    if (batch.cull == GfxCull::Back) gxCull = 1;
+    else if (batch.cull == GfxCull::Front) gxCull = 2;
+    CaptureStateSnapshot(cmode, zm, gxCull, batch.pixelFormat, out);
+    // Prefer Flush-lowered colour write mask (may be 0 = no colour update).
+    out.colorWriteMask = batch.colorWriteMask & 0xF;
+    // Depth/cull: re-apply so GfxCull::Front/Back and depth bits match prior seal.
+    out.cull = FromGfxCull(static_cast<uint8_t>(batch.cull));
+    out.depthTest = batch.depthTest ? 1 : 0;
+    out.depthWrite = batch.depthWrite ? 1 : 0;
+    out.depthCompare = FromGxDepthCompare(batch.depthCompare);
+    out.sealed = 1;
+}
+
+uint64_t Hash(const StateSnapshot& snap) { return Fnv1a64(&snap, sizeof(snap)); }
+
 uint64_t Hash(const Description& d)
 {
     // Lookup accelerator only. Interned shader/layout pointers are stable identities.
@@ -199,24 +272,24 @@ bool FromSealedBatch(const GfxDrawBatch& batch, uint64_t vsKeyHash, uint64_t psK
     else
         out.topology = NativeDraw::TopologyFromUint8((uint8_t)batch.topo);
 
-    // A89: explicit GfxCull → host CullMode (Flush already applied GfxCullFromGx).
-    out.cull = FromGfxCull(static_cast<uint8_t>(batch.cull));
-    out.frontFaceClockwise = 1;
-    out.depthTest = batch.depthTest ? 1 : 0;
-    out.depthWrite = batch.depthWrite ? 1 : 0;
-    if (batch.depthCompare > 7)
+    // A91: typed StateSnapshot is authoritative (no LowerBlendState / FromGfxCull here).
+    StateSnapshot snap = batch.pipelineSnap;
+    if (!snap.sealed)
+        SnapshotFromLegacyBatch(batch, snap);
+    if (!snap.sealed)
+    {
+        s_stats.fails++;
+        if (error) *error = "NativePipeline: missing pipeline StateSnapshot";
+        return false;
+    }
+    if (static_cast<uint8_t>(snap.depthCompare) > 7)
     {
         s_stats.fails++;
         if (error) *error = "NativePipeline: depthCompare out of range";
         return false;
     }
-    out.depthCompare = FromGxDepthCompare(batch.depthCompare);
+    ApplyStateSnapshot(snap, out);
 
-    const bool hasDestAlpha = batch.pixelFormat == 1;
-    // Prefer sealed colour-write mask from the batch (already lowered at Flush).
-    // Re-derive blend/logic from CMODE0 word on the batch.
-    LowerBlendState(batch.blendMode, hasDestAlpha, out);
-    out.colorWriteMask = batch.colorWriteMask & 0xF;
     out.sampleCount = 1;
     // A7s: colour/depth formats from published primary EFB (or defaults).
     if (const NativeRenderTarget::Target* rt = NativeRenderTarget::CurrentPrimary())

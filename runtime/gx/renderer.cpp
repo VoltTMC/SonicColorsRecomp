@@ -822,20 +822,18 @@ static bool FlushVulkan()
 
     uint32_t zm = BP(0x40) & 0x1F;
     if (g_dbgNoDepth) zm &= ~1u;
-    batch.depthTest = (zm & 1) != 0;
-    batch.depthWrite = (zm & 0x10) != 0;
-    batch.depthCompare = (uint8_t)((zm >> 1) & 7);
     const uint32_t bm = BP(0x41);
-    batch.blendEnable = (bm & 1) != 0;
-    batch.blendMode = (uint16_t)(bm & 0xFFFF);
     batch.pixelFormat = (uint8_t)PixelFormat();
-    {
-        // Match D3D11 GetBlendState write mask exactly.
-        uint8_t mask = 0;
-        if ((bm >> 3) & 1) mask |= 0x7; // RGB
-        if (((bm >> 4) & 1) && batch.pixelFormat == 1) mask |= 0x8; // A only for RGBA6
-        batch.colorWriteMask = mask;
-    }
+    // A91: typed pipeline capture at GX boundary (SealPipeline must not re-decode BP).
+    NativePipeline::CaptureStateSnapshot((uint16_t)(bm & 0xFFFF), (uint8_t)(zm & 0x1F), cullKey,
+                                         batch.pixelFormat, batch.pipelineSnap);
+    // Legacy diagnostic fields (packet dumps / older tests) — derived from same capture inputs.
+    batch.depthTest = batch.pipelineSnap.depthTest != 0;
+    batch.depthWrite = batch.pipelineSnap.depthWrite != 0;
+    batch.depthCompare = static_cast<uint8_t>(batch.pipelineSnap.depthCompare);
+    batch.blendEnable = batch.pipelineSnap.blendEnable != 0;
+    batch.blendMode = (uint16_t)(bm & 0xFFFF);
+    batch.colorWriteMask = batch.pipelineSnap.colorWriteMask;
     // A4i probe: force Always depth for far/world-space verts (candidate skydome).
     {
         static int s_farZ = -1;
@@ -854,6 +852,9 @@ static bool FlushVulkan()
                 batch.depthTest = true;
                 batch.depthCompare = 7; // Always
                 batch.depthWrite = false;
+                batch.pipelineSnap.depthTest = 1;
+                batch.pipelineSnap.depthCompare = NativePipeline::CompareOp::Always;
+                batch.pipelineSnap.depthWrite = 0;
             }
         }
     }

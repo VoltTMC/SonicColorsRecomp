@@ -1407,6 +1407,7 @@ static bool GxShaderFallbackAllowed()
         LOG_INFO("A88: native blend/depth factors required (no GX tables in Vulkan pipe setup)");
         LOG_INFO("A89: native CullMode required (no GfxCullHwMode in Vulkan pipe setup)");
         LOG_INFO("A90: SealMaterial uses MaterialSnapshot→FromMaterialSnapshot (no FromGxKeys)");
+        LOG_INFO("A91: SealPipeline uses StateSnapshot (no BP/GfxCull decode in seal)");
     }
     return s != 0;
 }
