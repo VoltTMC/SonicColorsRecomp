@@ -121,6 +121,18 @@ void GX_ReplayCommands(const uint8_t* data, size_t n);
 // Blocks until GPU thread drains; returned lock keeps GPU idle for renderer work.
 std::unique_lock<std::mutex> GX_SyncGPU();
 
+// A98: watchdog / liveness — FIFO ring + decode watermarks (no side effects).
+struct GXFifoLiveness
+{
+    size_t localW = 0;
+    size_t ringW = 0;
+    size_t ringR = 0;
+    size_t decodedW = 0;
+    int cpuWaiting = 0;
+    int gpuSleeping = 0;
+};
+GXFifoLiveness GX_FifoLiveness();
+
 void Render_SetReplayIsolation(bool on);
 bool Render_ReplayIsolationActive();
 void Render_ForceXfDirty();

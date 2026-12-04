@@ -47,8 +47,14 @@ uint32_t Reg(uint32_t reg);
 const uint32_t* RegMem();
 uint64_t Generation();
 
-// Apply one guest BP word (reg<<24 | val). Handles mask, partial write, mirror,
-// and semantic material/pipeline updates. Does not Flush / OnBP (caller does).
+// Peek/prepare one guest BP word: consumes mask (0xFE commits immediately).
+// Does NOT store ordinary regs — caller must Flush with prior state, then CommitReg.
+ApplyResult PrepareWord(uint32_t word);
+
+// Commit prepared ordinary BP value + mirror + semantic updates.
+void CommitReg(uint32_t reg, uint32_t value24);
+
+// ApplyWord = PrepareWord + CommitReg when changed (tests / paths without Flush).
 ApplyResult ApplyWord(uint32_t word);
 
 // Force a register value (konst revert in Render_OnBP). Updates mirror + semantics.

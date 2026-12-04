@@ -1471,6 +1471,37 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A98: BP Flush-before-commit liveness + watchdog progress counters.
+    set(SCR_A98_BP_SRCS runtime/render/native_bp.cpp ${SCR_A88_PIPE_SRCS})
+    foreach(a98_t scr_a98_bp_flush_before_commit_test
+                  scr_a98_gen_mode_cull_pending_draw_order_test
+                  scr_a98_prepare_commit_mirror_test
+                  scr_a98_watchdog_progress_counters_test
+                  scr_a98_a97_bp_ownership_regression_test
+                  scr_a98_pe_read_publishes_gather_test)
+        string(REPLACE "scr_" "" a98_dir "${a98_t}")
+        if(a98_t STREQUAL "scr_a98_watchdog_progress_counters_test" OR
+           a98_t STREQUAL "scr_a98_pe_read_publishes_gather_test")
+            set(a98_src tools/${a98_dir}/main.cpp)
+        else()
+            set(a98_src tools/${a98_dir}/main.cpp ${SCR_A98_BP_SRCS})
+        endif()
+        add_executable(${a98_t} EXCLUDE_FROM_ALL ${a98_src})
+        target_include_directories(${a98_t} PRIVATE runtime)
+        if(LINUX)
+            target_compile_options(${a98_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a98_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_compile_options(${a98_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a98_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a98_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A97: NativeBP owns BP regs + material/pipeline semantic state.
     set(SCR_A97_BP_SRCS runtime/render/native_bp.cpp ${SCR_A88_PIPE_SRCS})
     set(SCR_A97_BP_XF_SRCS ${SCR_A97_BP_SRCS} runtime/render/native_transform.cpp)

@@ -10,6 +10,9 @@
 #include "../perf.h"
 #include "../gx/video.h"
 #include "../gx/gx_state.h"
+#include "../gx/gfx_native.h"
+#include "../render/native_bp.h"
+#include "../render/native_transform.h"
 #include "../debug/decoupled_present.h"
 #include "../debug/a80_frame_health.h"
 #include "../region.h"
@@ -137,6 +140,18 @@ static void WatchdogThread()
         {
             A80_OnWatchdogStall(g_framesPresented);
             LOG_INFO("watchdog: no new frames; guest at: {}", s);
+            {
+                // A98: report wait dependencies without advancing queues or skipping work.
+                const GXFifoLiveness fl = GX_FifoLiveness();
+                const NativeBP::Stats& bp = NativeBP::GetStats();
+                const NativeTransform::Stats& xf = NativeTransform::GetStats();
+                LOG_INFO("A98-liveness: xfb={} fifoW={} ringW={} ringR={} decodedW={} "
+                         "cpuWait={} gpuSleep={} typedPending={} "
+                         "bpWrites={} bpGen={} xfRegW={} xfMemW={}",
+                         g_framesPresented, fl.localW, fl.ringW, fl.ringR, fl.decodedW,
+                         fl.cpuWaiting, fl.gpuSleeping, GfxNative_TypedPending(),
+                         bp.writes, bp.generation, xf.regWrites, xf.writes);
+            }
             LOG_INFO("  exceptions: ext={} dec={}  PI cause={:08x} mask={:08x}  VI fields={}  curThread={:08x}", g_excCount[4], g_excCount[8],
                      PI_Read32(0), PI_Read32(4), g_viFieldCount, Read32(0x800000E4));
             extern uint16_t VI_Read16(uint32_t off);

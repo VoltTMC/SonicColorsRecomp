@@ -236,7 +236,7 @@ uint32_t Reg(uint32_t reg)
 const uint32_t* RegMem() { return s_live.regs; }
 uint64_t Generation() { return s_live.generation; }
 
-ApplyResult ApplyWord(uint32_t word)
+ApplyResult PrepareWord(uint32_t word)
 {
     ApplyResult r{};
     const uint32_t reg = word >> 24;
@@ -268,27 +268,13 @@ ApplyResult ApplyWord(uint32_t word)
     const uint32_t nv = (old & ~mask) | (val & mask);
     r.oldValue = old;
     r.newValue = nv;
-    s_live.stats.writes++;
-
-    if (nv == old)
-    {
-        s_live.stats.identicalSkips++;
-        r.applied = true;
-        r.changed = false;
-        return r;
-    }
-
-    s_live.regs[reg] = nv;
-    g_gx.bp[reg] = nv; // compatibility mirror
-    s_live.generation++;
-    s_live.stats.generation = s_live.generation;
-    UpdateSemantics(reg, nv);
     r.applied = true;
-    r.changed = true;
+    r.changed = (nv != old);
+    if (!r.changed) s_live.stats.identicalSkips++;
     return r;
 }
 
-void ForceReg(uint32_t reg, uint32_t value24)
+void CommitReg(uint32_t reg, uint32_t value24)
 {
     if (reg >= kBpRegCount)
     {
@@ -296,17 +282,28 @@ void ForceReg(uint32_t reg, uint32_t value24)
         return;
     }
     const uint32_t nv = value24 & 0xFFFFFF;
+    s_live.stats.writes++;
     if (s_live.regs[reg] == nv)
     {
         g_gx.bp[reg] = nv;
         return;
     }
     s_live.regs[reg] = nv;
-    g_gx.bp[reg] = nv;
+    g_gx.bp[reg] = nv; // compatibility mirror
     s_live.generation++;
     s_live.stats.generation = s_live.generation;
     UpdateSemantics(reg, nv);
 }
+
+ApplyResult ApplyWord(uint32_t word)
+{
+    ApplyResult r = PrepareWord(word);
+    if (r.isMask || !r.applied || r.reg >= kBpRegCount) return r;
+    if (r.changed) CommitReg(r.reg, r.newValue);
+    return r;
+}
+
+void ForceReg(uint32_t reg, uint32_t value24) { CommitReg(reg, value24); }
 
 void Reset()
 {

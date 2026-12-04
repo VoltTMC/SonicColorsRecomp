@@ -590,6 +590,13 @@ bool GfxNative_DecodeProfEnabled()
     return s_decodeProf != 0;
 }
 
+uint32_t GfxNative_TypedPending()
+{
+    const uint32_t w = s_typedW.load(std::memory_order_acquire);
+    const uint32_t r = s_typedR.load(std::memory_order_acquire);
+    return w - r;
+}
+
 const GfxNativeStats& GfxNative_Stats() { return s_stats; }
 
 void GfxNative_StatsReset()

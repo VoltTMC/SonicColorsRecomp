@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-04 — A98: runtime liveness (A97 XFB hang)
+
+**Direct `main`.** Fixed A97 deterministic ~1293-XFB hang: BP `PrepareWord`→`Flush`→`CommitReg` (no cull-all before pending flush). PE status read publishes incomplete gather + sync. Watchdog `A98-liveness` counters. Tests `scr_a98_*` (Linux + Wine). RTX: `--vk-smoke` OK; one TR1 run to **10201** XFB outdoor; intermittent drained-FIFO softlock remains (retries stopped for wall-time). Evidence `out/a98_repro/`. Docs `A98_RUNTIME_LIVENESS.md`. No FPS claim; Win Vulkan **UNVERIFIED**.
+
 ## 2026-12-04 — A97: native BP state ownership
 
 **Direct `main`.** `NativeBP` owns BP regs + write-time material/pipeline semantics; FIFO/DL/typed Imm → `ApplyWord`; `CaptureMaterialSnapshot` / pipeline capture leave live `g_gx.bp` decode. Mirror + `SyncFromMirror` for isolation. Tests `scr_a97_*` (Linux 19 + Wine 5) + regression 147. RTX 3080: `--vk-smoke` OK; TR1 hung ~1201 XFB before outdoor shots (known liveness; not fixed here) `unsup=0` `a87GxFb=0`; evidence `out/a97_repro/`. Docs `A97_NATIVE_BP_STATE_OWNERSHIP.md`. No whole-game FPS claim; Win Vulkan **UNVERIFIED**.

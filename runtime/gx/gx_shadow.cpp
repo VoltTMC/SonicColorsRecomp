@@ -183,8 +183,10 @@ void GxShadow_LogProfile(const char* tag)
 
 void GX_ApplyBpWord(uint32_t word)
 {
-    // A97: NativeBP owns register + mask + material/pipeline semantics; g_gx.bp is mirror.
-    const NativeBP::ApplyResult ar = NativeBP::ApplyWord(word);
+    // A97/A98: NativeBP owns regs + semantics. Prepare (no store) → Flush with
+    // prior state → Commit. Pre-A98 ApplyWord-before-Flush could seal/discard
+    // pending draws under the *new* GEN_MODE (e.g. cull-all) and starve PE finish.
+    const NativeBP::ApplyResult ar = NativeBP::PrepareWord(word);
     const uint32_t reg = ar.reg;
 
     if (ar.isMask)
@@ -226,10 +228,8 @@ void GX_ApplyBpWord(uint32_t word)
         return;
     }
 
-    // Never skip special/trigger; also never skip when shadow was invalid
-    // (re-establish by applying).
-    // A5f: when deferred, skip empty Flush (no pending geometry) — canonical
-    // BP/`__gx` still update below; derived keys rebuild at the next consumer.
+    // Flush pending geometry under the *previous* BP/NativeBP state, then commit.
+    // A5f: when deferred, skip empty Flush (no pending geometry).
     if (nv != old || special)
     {
         if (GxDefer_Enabled() && !Render_HasPendingDraw())
@@ -237,10 +237,7 @@ void GX_ApplyBpWord(uint32_t word)
         else
             Render_Flush();
     }
-    // Register store already committed by NativeBP::ApplyWord when nv!=old.
-    // Re-establish identical value into mirror when shadow was invalid.
-    if (nv == old)
-        NativeBP::ForceReg(reg, nv);
+    NativeBP::CommitReg(reg, nv);
     {
         std::lock_guard lk(s_mu);
         if (!wasValid) s_reestablish++;

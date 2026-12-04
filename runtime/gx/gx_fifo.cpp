@@ -43,6 +43,9 @@ static uint16_t s_peIntCtrl = 0;   // bit0 token enable, bit1 finish enable
 // PE flags are set by the GPU thread and acknowledged by the CPU thread
 static std::recursive_mutex s_peMutex;
 
+void GX_FifoPublishPending();
+std::unique_lock<std::mutex> GX_SyncGPU();
+
 static void PE_UpdateInterrupts()
 {
     std::lock_guard lk(s_peMutex);
@@ -52,6 +55,15 @@ static void PE_UpdateInterrupts()
 
 uint16_t PE_Read16(uint32_t off)
 {
+    // A98: guest often polls PE finish/token after DrawDone lands in an incomplete
+    // gather-pipe group. Publish (pad to 32) + sync so the GPU raises PE before
+    // the CPU observes status — otherwise localW can sit a few bytes ahead of
+    // ringW while the guest spins with gpuSleep=1 / typedPending=0.
+    if (off == 0x0A || off == 0x0E)
+    {
+        GX_FifoPublishPending();
+        (void)GX_SyncGPU();
+    }
     switch (off)
     {
     case 0x0A:
@@ -89,8 +101,6 @@ void PE_Write16(uint32_t off, uint16_t v)
 // ------------------------------------------------------------------ CP registers (memory-mapped)
 static uint16_t s_cpRegs[0x40];
 static uint32_t s_cpFifoBase, s_cpFifoEnd, s_cpHiWM, s_cpLoWM, s_cpRWDist, s_cpWptr, s_cpRptr, s_cpBreak;
-
-std::unique_lock<std::mutex> GX_SyncGPU();
 
 uint16_t CP_Read16(uint32_t off)
 {
@@ -877,6 +887,18 @@ void GX_Init()
 
 // ---- A5a hooks for typed direct XF (gfx_direct.cpp) ----
 size_t GX_FifoBytesWritten() { return s_localW; }
+
+GXFifoLiveness GX_FifoLiveness()
+{
+    GXFifoLiveness L{};
+    L.localW = s_localW;
+    L.ringW = s_ringW.load(std::memory_order_acquire);
+    L.ringR = s_ringR.load(std::memory_order_acquire);
+    L.decodedW = s_fifoDecodedW;
+    L.cpuWaiting = s_cpuWaiting.load(std::memory_order_relaxed);
+    L.gpuSleeping = s_gpuSleeping.load(std::memory_order_relaxed) ? 1 : 0;
+    return L;
+}
 void GX_FifoPublishPending()
 {
     if (s_gatherCount)
