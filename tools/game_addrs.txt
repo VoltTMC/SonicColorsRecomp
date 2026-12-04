@@ -16,6 +16,8 @@ VIGetRetraceCount            func 80354530  # was fn_80354530; lwz r3, SDA; blr 
 # FrameLoopWait post-EQ-spin VI barriers (still ~60 Hz after EQ bypass — see docs/FRAME_RATE.md)
 VIFlushAndWait               func 80354320  # drain pending VI regs (IRQ-paced)
 VIWaitNextRetrace            func 80353360  # spin until retrace counter bumps
+OSSleepThread                func 80343E90  # A100: VI wait-queue sleep/wake liveness
+OSWakeupThread               func 80343F80  # was fn_80343F80; wakes OSSleepThread queue
 OSExceptionTable             data 808F38EC
 # Frame pacing (fn_800126EC): steady-state addi r0,2 before VIGetRetraceCount wait loop
 FrameRateWait                code 80012774

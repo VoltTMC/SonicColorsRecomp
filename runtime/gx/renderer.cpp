@@ -43,6 +43,7 @@
 #include "../debug/a3b_camera_interp.h"
 #include "../debug/a3u_player_composite.h"
 #include "../debug/a80_frame_health.h"
+#include "../debug/a100_frame_progress.h"
 #include "../audio/music_mod.h"
 #include "../input/gamepad.h"
 
@@ -1750,6 +1751,8 @@ static void DoEFBCopy()
                 NoteStageForShots();
                 extern void Perf_OnXfbCopy();
                 Perf_OnXfbCopy();
+                A100_OnToXfb(g_framesPresented, destAddr);
+                A100_OnPresent(g_framesPresented);
                 if (g_screenshotEvery && g_framesPresented >= g_screenshotStart &&
                     (g_framesPresented % (uint32_t)g_screenshotEvery) == 0)
                 {

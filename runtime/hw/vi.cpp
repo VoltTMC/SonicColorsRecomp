@@ -1,6 +1,8 @@
 // Video Interface: beam timing and display interrupts (DI0-DI3).
 #include "hw.h"
 #include "../cpu/cpu.h"
+#include "../debug/a100_frame_progress.h"
+#include "../kernel/memory.h"
 #include "../kernel/scheduler.h"
 #include "../log.h"
 
@@ -8,6 +10,7 @@ static uint16_t s_regs[0x80];   // 0x100 bytes of 16-bit registers
 static uint64_t s_t0;           // timebase at half-line 0 of the current timing config
 static int s_evt = -1;
 uint32_t g_viFieldCount = 0;
+extern uint32_t g_viGuestSda;   // r13 from VI HLE — SDA base for retrace mirror
 
 static uint16_t& R(uint32_t off) { return s_regs[(off & 0xFF) / 2]; }
 
@@ -93,14 +96,25 @@ static void OnEvent(uint64_t absHl, int64_t)
 {
     uint32_t total = TotalHalfLines();
     uint32_t hl = (uint32_t)(absHl % total);
-    if (hl == 0 || hl == total / 2)
+    bool di = false;
+    bool field = (hl == 0 || hl == total / 2);
+    if (field)
         g_viFieldCount++;
     for (int i = 0; i < 4; i++)
     {
         if (TargetHalfLine(i) == hl)
+        {
             R(0x30 + 4 * i) |= 0x8000;
+            di = true;
+        }
     }
     UpdateInterrupts();
+    // A100: mirror host field into guest SDA retrace (r13−22868) so VIWaitNextRetrace's
+    // post-wake compare and any direct SDA readers stay coherent when the guest ISR lags.
+    if (field && g_viGuestSda >= 0x80000000u && g_viGuestSda < 0x81800000u)
+        Write32(g_viGuestSda - 22868, g_viFieldCount);
+    if (field || di)
+        A100_OnViRetrace(g_viFieldCount, di);
     ScheduleNext();
 }
 

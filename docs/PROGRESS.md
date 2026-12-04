@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-04 — A100: guest VI/XFB frame-progression liveness
+
+**Direct `main`.** Case C→A softlock: VI waiter (prio-14 render / `fn_8063A4C8`) left READY on SDA−22904 after `OSWakeupThread` while a higher-prio thread kept the CPU. Fix: after VI-queue wake, `SelectThread(0)`; `VIGetRetraceCount` uses host `g_viFieldCount` + IRQ deliver after IdleWait; `VI::OnEvent` mirrors SDA retrace; `VIWaitNextRetrace` stays SDK sleep path. Tests `scr_a100_*` (Linux + Wine). RTX: `--vk-smoke` OK; outdoor r1 **10201** XFB (`out/a100_repro/`); further outdoor acceptance runs skipped on request. Docs `A100_GUEST_VI_XFB_LIVENESS.md`. Win Vulkan **UNVERIFIED**.
+
 ## 2026-12-04 — A99: GPU FIFO liveness (typed-ready drain / SyncGPU)
 
 **Direct `main`.** Fixed host FIFO/GPU sleep invariants: empty-ring drains typed-ready; `GX_SyncGPU` pads gather and waits for typed empty; unconditional wake; `ReserveSlot` no longer holds `s_gpuLock` while typed full. Watchdog `A99-liveness` (+gather/PE). Tests `scr_a99_*` (Linux + Wine) + A98/A97–A5p regression. RTX: `--vk-smoke` OK; 6 TR1 outdoor attempts all stall with **legitimate** drained idle (`gpuSleep=1`, `typedPending=0`, `gather=0`) — guest softlock remains (0/6 ≥10k; A98’s 10201 not counted). Evidence `out/a99_repro/`. Docs `A99_GPU_FIFO_LIVENESS.md`. No FPS claim; Win Vulkan **UNVERIFIED**.

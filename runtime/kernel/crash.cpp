@@ -15,6 +15,7 @@
 #include "../render/native_transform.h"
 #include "../debug/decoupled_present.h"
 #include "../debug/a80_frame_health.h"
+#include "../debug/a100_frame_progress.h"
 #include "../region.h"
 
 #include <algorithm>
@@ -139,13 +140,14 @@ static void WatchdogThread()
         if (g_framesPresented == lastFrames)
         {
             A80_OnWatchdogStall(g_framesPresented);
+            A100_DumpStall(g_framesPresented);
             LOG_INFO("watchdog: no new frames; guest at: {}", s);
             {
                 // A98: report wait dependencies without advancing queues or skipping work.
                 const GXFifoLiveness fl = GX_FifoLiveness();
                 const NativeBP::Stats& bp = NativeBP::GetStats();
                 const NativeTransform::Stats& xf = NativeTransform::GetStats();
-                LOG_INFO("A99-liveness: xfb={} fifoW={} ringW={} ringR={} decodedW={} "
+                LOG_INFO("A100-liveness: xfb={} fifoW={} ringW={} ringR={} decodedW={} "
                          "gather={} cpuWait={} gpuSleep={} typedPending={} "
                          "peFin={} peTok={} peCtrl={:x} "
                          "bpWrites={} bpGen={} xfRegW={} xfMemW={}",

@@ -1,9 +1,17 @@
 // High-level replacements for a few SDK functions that only exist for debugging output.
 #include "memory.h"
+#include "scheduler.h"
 #include "../log.h"
 #include "../game_addrs.h"
+#include "../debug/a100_frame_progress.h"
+#include "../cpu/cpu.h"
+#include "../cpu/ppc_context.h"
+#include "../perf.h"
 
 #include <string>
+
+extern uint32_t g_viFieldCount;
+extern "C" void ppc_check_irq(PPCContext& ctx, uint8_t* base);
 
 // Minimal guest printf: pulls integer arguments from r[firstGpr..10] then the
 // stack overflow area, floating point arguments from f1..f8.
@@ -125,16 +133,37 @@ PPC_OVERRIDE(OSFatal)
     FATAL("OSFatal (called from {:08x}): {}", ctx.lr, s);
 }
 
+// Guest SDA (r13) captured from VI calls — used by VI::OnEvent to mirror host fields.
+uint32_t g_viGuestSda = 0;
+
+static constexpr uint32_t kSelectThread = 0x80343140;
+
+static void YieldGuestThreads(PPCContext& ctx, uint8_t* base)
+{
+    // SelectThread(0) while RUNNING demotes current to READY, enqueues it on the
+    // run queue, and switches to the highest-priority READY peer (see 80343190).
+    // Do not force WAITING here — that orphans the fiber off every queue.
+    PPCFunc sel = ppc_lookup(kSelectThread);
+    if (!sel) return;
+    const uint32_t save3 = ctx.r[3];
+    ctx.r[3] = 0;
+    sel(ctx, base);
+    ctx.r[3] = save3;
+}
+
+static bool SdaOk(uint32_t sda)
+{
+    return sda >= 0x80000000u && sda < 0x81800000u;
+}
+
 // u32 VIGetRetraceCount(void). The game paces frames by spinning on this until enough
 // retraces have passed; once the value stops changing, sleep until the next interrupt
 // instead of burning a host core.
-#include "scheduler.h"
-#include "../perf.h"
 PPC_OVERRIDE(VIGetRetraceCount)
 {
     static uint32_t last = ~0u, repeats = 0;
-    PPC_ORIGINAL(VIGetRetraceCount);
-    // --frame-rate 0: end FrameLoopWait's EQ spin without blocking on the next VI.
+    if (ctx.r[13])
+        g_viGuestSda = ctx.r[13];
     if (Perf_UncappedFrameWaitActive())
     {
         ctx.r[3] = 0x7FFFFFFFu;
@@ -143,6 +172,8 @@ PPC_OVERRIDE(VIGetRetraceCount)
         Perf_OnViSpinSample(false);
         return;
     }
+    // Host field is the guest-visible count (A99: SDA/ISR lagged while host VI ran).
+    ctx.r[3] = g_viFieldCount;
     if (ctx.r[3] != last)
     {
         last = ctx.r[3];
@@ -152,8 +183,11 @@ PPC_OVERRIDE(VIGetRetraceCount)
     else
     {
         Perf_OnViSpinSample(true);
-        if (++repeats > 64 && (ctx.msr & 0x8000))
+        if (++repeats > 64 && (ctx.msr & MSR_EE))
+        {
             Sched_IdleWait();
+            ppc_check_irq(ctx, base);
+        }
     }
 }
 
@@ -171,15 +205,32 @@ PPC_OVERRIDE(VIFlushAndWait)
     PPC_ORIGINAL(VIFlushAndWait);
 }
 
-// FrameLoopWait tail: busy-wait until SDA retrace counter (same as VIGetRetraceCount)
-// increments. Skipped when uncapped so guest∶present can exceed 60 Hz.
+// Keep SDK OSSleepThread path (SelectThread + ISR callbacks). Host-backed VIWait
+// repeatedly wedged boot at xfb=0. Uncapped FrameLoopWait still skips.
 PPC_OVERRIDE(VIWaitNextRetrace)
 {
+    if (ctx.r[13])
+        g_viGuestSda = ctx.r[13];
     if (Perf_UncappedFrameWaitActive())
     {
+        A100_OnViWaitEnter(/*hostBacked=*/false, /*uncappedSkip=*/true);
+        A100_OnViWaitExit();
         Perf_OnViPostWaitSample(true);
         return;
     }
+    A100_OnViWaitEnter(/*hostBacked=*/false, /*uncappedSkip=*/false);
     Perf_OnViPostWaitSample(false);
     PPC_ORIGINAL(VIWaitNextRetrace);
+    A100_OnViWaitExit();
+}
+
+// A100 Case C: after waking the VI wait queue, force SelectThread so a READY
+// waiter (often the prio-14 render loop at fn_8063A4C8) actually gets the CPU.
+// A99 stalls left that thread READY on SDA−22904 while a higher-prio thread ran.
+PPC_OVERRIDE(OSWakeupThread)
+{
+    const uint32_t queue = ctx.r[3];
+    PPC_ORIGINAL(OSWakeupThread);
+    if (SdaOk(g_viGuestSda) && queue == g_viGuestSda - 22904u)
+        YieldGuestThreads(ctx, base);
 }

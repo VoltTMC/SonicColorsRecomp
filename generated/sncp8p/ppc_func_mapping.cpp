@@ -38529,6 +38529,8 @@ static const PPCFunc Originals[] = {
 	fn_80354530_impl,   // VIGetRetraceCount
 	fn_80354320_impl,   // VIFlushAndWait
 	fn_80353360_impl,   // VIWaitNextRetrace
+	nullptr,   // OSSleepThread
+	fn_80343F80_impl,   // OSWakeupThread
 	nullptr,   // OSExceptionTable
 	nullptr,   // FrameRateWait
 	fn_800126EC_impl,   // FrameLoopWait
@@ -38608,6 +38610,6 @@ static const uint32_t Deltas[] = {
 
 // last three: the HOME menu module recompiled at its boot-time link address (tools/rso.py),
 // text begin, end and FNV-1a hash; used only once the module in memory matches
-extern const PPCRegionCode Code = { "SNCP8P", 0, FuncMappings, Originals, 82, Deltas, 0, 0, 0 };
+extern const PPCRegionCode Code = { "SNCP8P", 0, FuncMappings, Originals, 84, Deltas, 0, 0, 0 };
 
 }   // namespace sncp8p
