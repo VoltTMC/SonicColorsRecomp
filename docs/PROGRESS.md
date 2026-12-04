@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-04 — A103: NativeBP unchanged-write fast path
+
+**Direct `main`.** Profiled NativeBP BP processing after A102 and split prepare / commit / mirror / semantic / generation work. Landed default-on `SCR_A103_BP_FASTPATH`: store BP words and update compatibility mirrors immediately, but skip semantic decode + generation bumps when the effective material/pipeline state is unchanged. Added explicit BP role classification (`Persistent` / `SideEffect` / `Mixed` / `None`) plus separate `materialGeneration` / `pipelineGeneration` for A102 reuse correctness. Matched ~80 Mi TR1 RTX means: `topDecodeMs` **-4.1%**, `bpMs` **-4.5%**, `drawMs` **-3.7%**, `bpCommitMs` **-35%**, `bpSemanticMs` **-75%**, `bpGenMs` **-83%**; ~32k semantic no-ops avoided. Tests `scr_a103_*` + 162 relevant regression bins Linux, MinGW build + Wine OK. Runtime after: `unsup=0` `a7tAttMiss=0` `a87GxFb=0`; VI/XFB softlock still intermittent; iGPU / Win Vulkan **UNVERIFIED**. Docs `A103_NATIVE_BP_HOT_PATH.md`. Evidence `out/a103_repro/`.
+
 ## 2026-12-04 — A102: MaterialSnapshot generation reuse (post-A101)
 
 **Direct `main`.** Post-A101 TR1 RTX baseline: FIFO/BP still dominates; material capture is a small `drawMs` slice. Audited A5f (empty Flush/OnBP) — **kept opt-in** (no matched topDecode/draw win; NativeBP commits already immediate). Landed default-on `SCR_A102_MAT_REUSE`: reuse sealed `MaterialSnapshot` when `NativeBP::Generation` + `NativeTransform::RegGeneration` + components match. Early outdoor hit ~6.6%; late outdoor ~43%. Tests `scr_a102_*` (Linux + Wine) + A101/A99–A90/A81/A5 regression (104 bins). Outdoor after_r2 **3001** XFB `unsup=0`. No FPS claim; A100 softlock intermittent; iGPU/Win Vulkan **UNVERIFIED**. Docs `A102_POST_A101_STATE_REUSE.md`. Evidence `out/a102_repro/`. Also filed `BLACK_KNIGHT_PERFORMANCE_COMPARISON.md`.

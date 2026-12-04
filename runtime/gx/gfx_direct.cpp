@@ -668,10 +668,11 @@ void GfxNative_LogStats(const char* tag)
     }
     {
         const NativeBP::Stats& bp = NativeBP::GetStats();
-        LOG_INFO("A97-{}: bpWrites={} bpMask={} bpIdentSkip={} bpInvalid={} semanticUp={} "
-                 "matCap={} pipeCap={} gen={}",
-                 tag ? tag : "stats", bp.writes, bp.maskWrites, bp.identicalSkips, bp.invalid,
-                 bp.semanticUpdates, bp.materialCaptures, bp.pipelineCaptures, bp.generation);
+        LOG_INFO("A97-{}: bpWrites={} bpMask={} bpMasked={} bpIdentSkip={} bpInvalid={} semanticUp={} "
+                 "semanticNoop={} matCap={} pipeCap={} gen={} matGen={} pipeGen={}",
+                 tag ? tag : "stats", bp.writes, bp.maskWrites, bp.maskedWrites, bp.identicalSkips, bp.invalid,
+                 bp.semanticUpdates, bp.semanticNoops, bp.materialCaptures,
+                 bp.pipelineCaptures, bp.generation, bp.materialGeneration, bp.pipelineGeneration);
     }
     LOG_INFO("A5j-{}: dispatchRuns={} dispatchCmds={} dispatchMs={:.1f} noteMs={:.1f} "
              "xfIdxInclusiveMs={:.1f}",
@@ -687,6 +688,7 @@ void GfxNative_LogStats(const char* tag)
     GxShadow_LogProfile(tag);
     GxDefer_LogStats(tag);
     Render_LogMatSnapStats(tag);
+    NativeBP::LogProfile(tag);
 }
 
 bool GfxNative_EnqueueXfImm(uint32_t addr, uint32_t count, const uint32_t* words, bool wordsAreBE)

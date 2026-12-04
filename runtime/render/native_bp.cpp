@@ -2,18 +2,24 @@
 
 #include "../gx/gx_state.h"
 
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace NativeBP
 {
 namespace
 {
+using clock = std::chrono::steady_clock;
 
 struct State
 {
     uint32_t regs[kBpRegCount]{};
     uint32_t maskValue = 0xFFFFFF;
     uint64_t generation = 1;
+    uint64_t materialGeneration = 1;
+    uint64_t pipelineGeneration = 1;
     // BP-derived material fields (A90 CaptureMaterialSnapshot pixel/TEV/GEN_MODE half).
     uint32_t numTexGens = 0;
     uint32_t numColorChans = 0;
@@ -34,9 +40,127 @@ struct State
     uint32_t perPixelDepth = 0;
     NativePipeline::StateSnapshot pipe{};
     Stats stats{};
+    RegStats regStats[kBpRegCount]{};
 };
 
 State s_live{};
+
+struct SemanticDelta
+{
+    bool material = false;
+    bool pipeline = false;
+};
+
+int s_profile = -1;
+int s_fastPath = -1;
+
+bool ProfileEnabled()
+{
+    if (s_profile >= 0) return s_profile != 0;
+    const char* e = std::getenv("SCR_A103_BP_PROFILE");
+    s_profile = (e && e[0] && e[0] != '0') ? 1 : 0;
+    return s_profile != 0;
+}
+
+bool FastPathEnabled()
+{
+    if (s_fastPath >= 0) return s_fastPath != 0;
+    const char* e = std::getenv("SCR_A103_BP_FASTPATH");
+    s_fastPath = !(e && e[0] == '0') ? 1 : 0;
+    return s_fastPath != 0;
+}
+
+RegRole ClassifyInternal(uint32_t reg)
+{
+    switch (reg)
+    {
+    case 0x45:
+    case 0x47:
+    case 0x48:
+    case 0x52:
+    case 0x65:
+    case 0x66:
+        return RegRole::SideEffect;
+    default:
+        break;
+    }
+    if (reg >= 0xE0 && reg <= 0xE7) return RegRole::Mixed;
+    switch (reg)
+    {
+    case 0x00:
+    case 0x27:
+    case 0x40:
+    case 0x41:
+    case 0x42:
+    case 0x43:
+    case 0xE8:
+    case 0xF1:
+    case 0xF3:
+    case 0xF5:
+        return RegRole::Persistent;
+    default:
+        break;
+    }
+    if ((reg >= 0x10 && reg <= 0x1F) || (reg >= 0x28 && reg <= 0x2F) || (reg >= 0xC0 && reg <= 0xDF) ||
+        (reg >= 0xF6 && reg <= 0xFD))
+        return RegRole::Persistent;
+    return RegRole::None;
+}
+
+uint32_t GenModeMaterialBits(uint32_t v)
+{
+    return (v & 0x7F) | (((v >> 10) & 0x1FF) << 10);
+}
+
+uint32_t GenModePipelineBits(uint32_t v)
+{
+    return (v >> 14) & 3;
+}
+
+bool MaterialSemanticChanged(uint32_t reg, uint32_t old, uint32_t nv)
+{
+    switch (reg)
+    {
+    case 0x00: return GenModeMaterialBits(old) != GenModeMaterialBits(nv);
+    case 0x27: return s_live.numIndStages != 0 && ((old ^ nv) & 0xFFFFFF) != 0;
+    case 0x42: return ((old ^ nv) & 0x100) != 0;
+    case 0x43: return ((old ^ nv) & 0x7) != 0;
+    case 0xE8: return ((old ^ nv) & 0x400) != 0;
+    case 0xF1: return ((old ^ nv) & 0x00F00000) != 0;
+    case 0xF3: return ((old ^ nv) & 0x00FF0000) != 0;
+    case 0xF5: return ((old ^ nv) & 0xF) != 0;
+    default: break;
+    }
+    if (reg >= 0x10 && reg <= 0x1F) return ((old ^ nv) & 0x1FFFFF) != 0;
+    if (reg >= 0x28 && reg <= 0x2F)
+    {
+        const uint32_t slot = reg - 0x28;
+        return (slot * 2 < s_live.numTevStages) && (((old ^ nv) & 0xFFFFFF) != 0);
+    }
+    if (reg >= 0xC0 && reg <= 0xDF) return ((old ^ nv) & 0xFFFFFF) != 0;
+    if (reg >= 0xF6 && reg <= 0xFD) return ((old ^ nv) & 0xFFFFFF) != 0;
+    return false;
+}
+
+bool PipelineSemanticChanged(uint32_t reg, uint32_t old, uint32_t nv)
+{
+    switch (reg)
+    {
+    case 0x00: return GenModePipelineBits(old) != GenModePipelineBits(nv);
+    case 0x40: return ((old ^ nv) & 0x1F) != 0;
+    case 0x41: return ((old ^ nv) & 0xFFFF) != 0;
+    case 0x43: return ((old ^ nv) & 0x7) != 0;
+    default: return false;
+    }
+}
+
+SemanticDelta ClassifySemanticDelta(uint32_t reg, uint32_t old, uint32_t nv)
+{
+    SemanticDelta d{};
+    d.material = MaterialSemanticChanged(reg, old, nv);
+    d.pipeline = PipelineSemanticChanged(reg, old, nv);
+    return d;
+}
 
 void RebuildPipelineSnap()
 {
@@ -213,7 +337,14 @@ void RebuildAllSemantics()
 } // namespace
 
 Stats& GetStats() { return s_live.stats; }
-void ResetStats() { s_live.stats = Stats{}; s_live.stats.generation = s_live.generation; }
+void ResetStats()
+{
+    s_live.stats = Stats{};
+    s_live.stats.generation = s_live.generation;
+    s_live.stats.materialGeneration = s_live.materialGeneration;
+    s_live.stats.pipelineGeneration = s_live.pipelineGeneration;
+    std::memset(s_live.regStats, 0, sizeof(s_live.regStats));
+}
 
 uint32_t MaskValue() { return s_live.maskValue; }
 
@@ -235,9 +366,18 @@ uint32_t Reg(uint32_t reg)
 
 const uint32_t* RegMem() { return s_live.regs; }
 uint64_t Generation() { return s_live.generation; }
+uint64_t MaterialGeneration() { return s_live.materialGeneration; }
+uint64_t PipelineGeneration() { return s_live.pipelineGeneration; }
+RegRole Classify(uint32_t reg) { return ClassifyInternal(reg); }
+const RegStats* RegProfile() { return s_live.regStats; }
+void NoteSideEffect(uint32_t reg)
+{
+    if (reg < kBpRegCount) s_live.regStats[reg].sideEffects++;
+}
 
 ApplyResult PrepareWord(uint32_t word)
 {
+    const auto t0 = ProfileEnabled() ? clock::now() : clock::time_point{};
     ApplyResult r{};
     const uint32_t reg = word >> 24;
     const uint32_t val = word & 0xFFFFFF;
@@ -246,6 +386,7 @@ ApplyResult PrepareWord(uint32_t word)
     uint32_t mask = s_live.maskValue;
     s_live.maskValue = 0xFFFFFF;
     g_gx.bpMaskValue = 0xFFFFFF;
+    if (mask != 0xFFFFFF) s_live.stats.maskedWrites++;
 
     if (reg == 0xFE)
     {
@@ -256,6 +397,8 @@ ApplyResult PrepareWord(uint32_t word)
         r.changed = true;
         s_live.stats.maskWrites++;
         s_live.stats.writes++;
+        if (ProfileEnabled())
+            s_live.stats.prepareNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - t0).count();
         return r;
     }
     if (reg >= kBpRegCount)
@@ -271,28 +414,96 @@ ApplyResult PrepareWord(uint32_t word)
     r.applied = true;
     r.changed = (nv != old);
     if (!r.changed) s_live.stats.identicalSkips++;
+    else s_live.stats.rawChangedWrites++;
+    if (reg < kBpRegCount)
+    {
+        s_live.regStats[reg].writes++;
+        if (mask != 0xFFFFFF) s_live.regStats[reg].maskedWrites++;
+        if (r.changed) s_live.regStats[reg].effectiveChanges++;
+        else s_live.regStats[reg].sameValueSkips++;
+    }
+    if (ProfileEnabled())
+        s_live.stats.prepareNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - t0).count();
     return r;
 }
 
 void CommitReg(uint32_t reg, uint32_t value24)
 {
+    const auto t0 = ProfileEnabled() ? clock::now() : clock::time_point{};
     if (reg >= kBpRegCount)
     {
         s_live.stats.invalid++;
         return;
     }
     const uint32_t nv = value24 & 0xFFFFFF;
+    const uint32_t old = s_live.regs[reg];
     s_live.stats.writes++;
-    if (s_live.regs[reg] == nv)
+    if (old == nv)
     {
+        const auto tm = ProfileEnabled() ? clock::now() : clock::time_point{};
         g_gx.bp[reg] = nv;
+        if (ProfileEnabled())
+        {
+            s_live.stats.mirrorNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - tm).count();
+            s_live.stats.commitNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - t0).count();
+        }
         return;
     }
     s_live.regs[reg] = nv;
-    g_gx.bp[reg] = nv; // compatibility mirror
-    s_live.generation++;
-    s_live.stats.generation = s_live.generation;
-    UpdateSemantics(reg, nv);
+    {
+        const auto tm = ProfileEnabled() ? clock::now() : clock::time_point{};
+        g_gx.bp[reg] = nv; // compatibility mirror
+        if (ProfileEnabled())
+            s_live.stats.mirrorNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - tm).count();
+    }
+
+    const SemanticDelta delta = FastPathEnabled() ? ClassifySemanticDelta(reg, old, nv) : SemanticDelta{ true, true };
+    if (FastPathEnabled() && !(delta.material || delta.pipeline))
+    {
+        if (ClassifyInternal(reg) == RegRole::Persistent)
+        {
+            s_live.stats.semanticNoops++;
+            s_live.regStats[reg].semanticNoops++;
+        }
+        if (ProfileEnabled())
+            s_live.stats.commitNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - t0).count();
+        return;
+    }
+
+    {
+        const auto ts = ProfileEnabled() ? clock::now() : clock::time_point{};
+        s_live.regStats[reg].semanticCalls++;
+        UpdateSemantics(reg, nv);
+        if (ProfileEnabled())
+        {
+            const uint64_t ns =
+                (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - ts).count();
+            s_live.stats.semanticNs += ns;
+            s_live.regStats[reg].semanticNs += ns;
+        }
+    }
+    {
+        const auto tg = ProfileEnabled() ? clock::now() : clock::time_point{};
+        s_live.generation++;
+        s_live.stats.generation = s_live.generation;
+        s_live.regStats[reg].genBumps++;
+        if (delta.material)
+        {
+            s_live.materialGeneration++;
+            s_live.stats.materialGeneration = s_live.materialGeneration;
+            s_live.regStats[reg].materialGenBumps++;
+        }
+        if (delta.pipeline)
+        {
+            s_live.pipelineGeneration++;
+            s_live.stats.pipelineGeneration = s_live.pipelineGeneration;
+            s_live.regStats[reg].pipelineGenBumps++;
+        }
+        if (ProfileEnabled())
+            s_live.stats.generationNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - tg).count();
+    }
+    if (ProfileEnabled())
+        s_live.stats.commitNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - t0).count();
 }
 
 ApplyResult ApplyWord(uint32_t word)
@@ -312,7 +523,11 @@ void Reset()
     s_live.maskValue = 0xFFFFFF;
     g_gx.bpMaskValue = 0xFFFFFF;
     s_live.generation++;
+    s_live.materialGeneration++;
+    s_live.pipelineGeneration++;
     s_live.stats.generation = s_live.generation;
+    s_live.stats.materialGeneration = s_live.materialGeneration;
+    s_live.stats.pipelineGeneration = s_live.pipelineGeneration;
     RebuildAllSemantics();
 }
 
@@ -321,7 +536,11 @@ void SyncFromMirror()
     std::memcpy(s_live.regs, g_gx.bp, sizeof(s_live.regs));
     s_live.maskValue = g_gx.bpMaskValue;
     s_live.generation++;
+    s_live.materialGeneration++;
+    s_live.pipelineGeneration++;
     s_live.stats.generation = s_live.generation;
+    s_live.stats.materialGeneration = s_live.materialGeneration;
+    s_live.stats.pipelineGeneration = s_live.pipelineGeneration;
     RebuildAllSemantics();
 }
 
@@ -358,5 +577,31 @@ uint32_t ZMode() { return s_live.regs[0x40]; }
 uint32_t Cmode0() { return s_live.regs[0x41]; }
 uint32_t PixelFormat() { return s_live.pixelFormat; }
 uint32_t GxCullBits() { return (s_live.regs[0x00] >> 14) & 3; }
+
+void LogProfile(const char* tag)
+{
+    if (!ProfileEnabled()) return;
+    const char* t = tag ? tag : "stats";
+    std::printf("[I] A103-%s: bpPrepareMs=%.3f commitMs=%.3f mirrorMs=%.3f semanticMs=%.3f genMs=%.3f "
+                "rawChanged=%llu semanticNoops=%llu gen=%llu matGen=%llu pipeGen=%llu\n",
+                t, s_live.stats.prepareNs / 1e6, s_live.stats.commitNs / 1e6, s_live.stats.mirrorNs / 1e6,
+                s_live.stats.semanticNs / 1e6, s_live.stats.generationNs / 1e6,
+                (unsigned long long)s_live.stats.rawChangedWrites, (unsigned long long)s_live.stats.semanticNoops,
+                (unsigned long long)s_live.generation, (unsigned long long)s_live.materialGeneration,
+                (unsigned long long)s_live.pipelineGeneration);
+    for (uint32_t reg = 0; reg < kBpRegCount; reg++)
+    {
+        const RegStats& rs = s_live.regStats[reg];
+        if (!(rs.writes || rs.semanticCalls || rs.sideEffects || rs.semanticNoops)) continue;
+        std::printf("[I] A103-%s: reg=%02x role=%d writes=%llu changed=%llu masked=%llu same=%llu sem=%llu "
+                    "semNoop=%llu sideFx=%llu gen=%llu matGen=%llu pipeGen=%llu semMs=%.3f\n",
+                    t, reg, (int)ClassifyInternal(reg), (unsigned long long)rs.writes,
+                    (unsigned long long)rs.effectiveChanges, (unsigned long long)rs.maskedWrites,
+                    (unsigned long long)rs.sameValueSkips, (unsigned long long)rs.semanticCalls,
+                    (unsigned long long)rs.semanticNoops, (unsigned long long)rs.sideEffects,
+                    (unsigned long long)rs.genBumps, (unsigned long long)rs.materialGenBumps,
+                    (unsigned long long)rs.pipelineGenBumps, rs.semanticNs / 1e6);
+    }
+}
 
 } // namespace NativeBP

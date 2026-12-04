@@ -382,7 +382,7 @@ static void CaptureMaterialSnapshot(NativeShader::MaterialSnapshot& snap)
 {
     using clock = std::chrono::steady_clock;
     const auto t0 = clock::now();
-    const uint64_t bpGen = NativeBP::Generation();
+    const uint64_t bpGen = NativeBP::MaterialGeneration();
     const uint64_t xfRegGen = NativeTransform::RegGeneration();
     if (MatReuseEnabled() && s_cachedSnap.sealed && bpGen == s_cachedBpGen &&
         xfRegGen == s_cachedXfRegGen && s_batchComponents == s_cachedSnapComponents)
@@ -1555,11 +1555,13 @@ void Render_OnBP(uint32_t reg, uint32_t oldValue, uint32_t newValue)
 {
     if (reg == 0x52)
     {
+        NativeBP::NoteSideEffect(reg);
         DoEFBCopy();
         return;
     }
     if (reg == 0x65)   // TLUT load
     {
+        NativeBP::NoteSideEffect(reg);
         uint32_t ramAddr = (NativeBP::Reg(0x64) & 0xFFFFFF) << 5;
         uint32_t tmemAddr = (newValue & 0x3FF) << 9;
         uint32_t count = ((newValue >> 10) & 0x7FF) * 32;
@@ -1569,6 +1571,7 @@ void Render_OnBP(uint32_t reg, uint32_t oldValue, uint32_t newValue)
     }
     if (reg >= 0xE0 && reg <= 0xE7)
     {
+        NativeBP::NoteSideEffect(reg);
         // TEV color/konst registers: type bit 23 selects konst
         uint32_t idx = (reg - 0xE0) >> 1;
         bool isKonst = (newValue >> 23) & 1;

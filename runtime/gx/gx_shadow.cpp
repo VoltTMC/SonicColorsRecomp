@@ -247,15 +247,19 @@ void GX_ApplyBpWord(uint32_t word)
     switch (reg)
     {
     case 0x45:
+        NativeBP::NoteSideEffect(reg);
         if (nv & 2) GX_PE_Finish();
         break;
     case 0x47:
+        NativeBP::NoteSideEffect(reg);
         GX_PE_Token((uint16_t)nv, false);
         break;
     case 0x48:
+        NativeBP::NoteSideEffect(reg);
         GX_PE_Token((uint16_t)nv, true);
         break;
     case 0x66:
+        NativeBP::NoteSideEffect(reg);
         Render_InvalidateTextureCache();
         break;
     default:

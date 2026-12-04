@@ -1495,6 +1495,34 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A103: NativeBP unchanged-write fast paths / BP role classification.
+    foreach(a103_t scr_a103_semantic_fastpath_test
+                   scr_a103_masked_write_fastpath_test
+                   scr_a103_bp_role_classification_test)
+        string(REPLACE "scr_" "" a103_dir "${a103_t}")
+        if(a103_t STREQUAL "scr_a103_semantic_fastpath_test" OR
+           a103_t STREQUAL "scr_a103_masked_write_fastpath_test" OR
+           a103_t STREQUAL "scr_a103_bp_role_classification_test")
+            add_executable(${a103_t} EXCLUDE_FROM_ALL tools/${a103_dir}/main.cpp
+                           runtime/render/native_bp.cpp ${SCR_A88_PIPE_SRCS})
+            target_include_directories(${a103_t} PRIVATE runtime)
+        else()
+            add_executable(${a103_t} EXCLUDE_FROM_ALL tools/${a103_dir}/main.cpp)
+        endif()
+        if(LINUX)
+            target_compile_options(${a103_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a103_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_compile_options(${a103_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a103_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a103_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A102: A5f remains opt-in; MaterialSnapshot gen-reuse default-on (SCR_A102_MAT_REUSE).
     foreach(a102_t scr_a102_a5f_defaults_on_test
                    scr_a102_material_snapshot_gen_reuse_test

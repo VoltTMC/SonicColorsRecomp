@@ -14,6 +14,29 @@ namespace NativeBP
 
 constexpr uint32_t kBpRegCount = 0x100;
 
+enum class RegRole : uint8_t
+{
+    None = 0,
+    Persistent,
+    SideEffect,
+    Mixed,
+};
+
+struct RegStats
+{
+    uint64_t writes = 0;
+    uint64_t effectiveChanges = 0;
+    uint64_t maskedWrites = 0;
+    uint64_t sameValueSkips = 0;
+    uint64_t semanticCalls = 0;
+    uint64_t semanticNoops = 0;
+    uint64_t sideEffects = 0;
+    uint64_t genBumps = 0;
+    uint64_t materialGenBumps = 0;
+    uint64_t pipelineGenBumps = 0;
+    uint64_t semanticNs = 0;
+};
+
 struct Stats
 {
     uint64_t writes = 0;
@@ -21,9 +44,19 @@ struct Stats
     uint64_t identicalSkips = 0;
     uint64_t invalid = 0;
     uint64_t semanticUpdates = 0;
+    uint64_t semanticNoops = 0;
     uint64_t materialCaptures = 0;
     uint64_t pipelineCaptures = 0;
-    uint64_t generation = 1;
+    uint64_t generation = 1;          // any semantic BP state
+    uint64_t materialGeneration = 1;  // MaterialSnapshot dependencies
+    uint64_t pipelineGeneration = 1;  // NativePipeline::StateSnapshot dependencies
+    uint64_t prepareNs = 0;
+    uint64_t commitNs = 0;
+    uint64_t mirrorNs = 0;
+    uint64_t semanticNs = 0;
+    uint64_t generationNs = 0;
+    uint64_t rawChangedWrites = 0;
+    uint64_t maskedWrites = 0;
 };
 
 struct ApplyResult
@@ -46,6 +79,12 @@ void SetMaskValue(uint32_t mask);
 uint32_t Reg(uint32_t reg);
 const uint32_t* RegMem();
 uint64_t Generation();
+uint64_t MaterialGeneration();
+uint64_t PipelineGeneration();
+RegRole Classify(uint32_t reg);
+const RegStats* RegProfile(); // [256]
+void LogProfile(const char* tag);
+void NoteSideEffect(uint32_t reg);
 
 // Peek/prepare one guest BP word: consumes mask (0xFE commits immediately).
 // Does NOT store ordinary regs — caller must Flush with prior state, then CommitReg.
