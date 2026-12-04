@@ -1,6 +1,7 @@
 #pragma once
-// A5f: dirty derived-state tracking for coalescing PSKey/VSKey rebuilds.
-// Canonical BP/`__gx` updates remain immediate in GX_ApplyBpWord.
+// A5f: dirty derived-state tracking for coalescing empty Flush/OnBP and key dirty flags.
+// Canonical BP / NativeBP::CommitReg updates remain immediate in GX_ApplyBpWord.
+// A102: remains opt-in (SCR_A5F_DEFERRED_BP=1). MaterialSnapshot reuse is SCR_A102_MAT_REUSE.
 #include <cstdint>
 
 // Opt-in: SCR_A5F_DEFERRED_BP=1

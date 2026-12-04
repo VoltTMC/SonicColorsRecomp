@@ -686,6 +686,7 @@ void GfxNative_LogStats(const char* tag)
              s.flushSubmitNs / 1e6, s.flushBodyNs / 1e6, s.flushVk, s.flushD3d);
     GxShadow_LogProfile(tag);
     GxDefer_LogStats(tag);
+    Render_LogMatSnapStats(tag);
 }
 
 bool GfxNative_EnqueueXfImm(uint32_t addr, uint32_t count, const uint32_t* words, bool wordsAreBE)

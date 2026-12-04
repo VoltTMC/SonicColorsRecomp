@@ -141,6 +141,9 @@ void Render_SetReplayIsolation(bool on);
 bool Render_ReplayIsolationActive();
 void Render_ForceXfDirty();
 void Render_Flush();  // submit pending host draw batch
+// A102: MaterialSnapshot generation-reuse cache (SCR_A102_MAT_REUSE).
+void Render_InvalidateMaterialSnapCache();
+void Render_LogMatSnapStats(const char* tag);
 // A5k: mark the next Render_Flush as originating from GX_ApplyIndexedXf (profiling + opt path).
 void Render_SetFlushOriginIndexedXf(bool fromIndexedXf);
 // True if Flush would submit geometry (non-empty index buffer).

@@ -1495,6 +1495,33 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A102: A5f remains opt-in; MaterialSnapshot gen-reuse default-on (SCR_A102_MAT_REUSE).
+    foreach(a102_t scr_a102_a5f_defaults_on_test
+                   scr_a102_material_snapshot_gen_reuse_test
+                   scr_a102_deferred_immediate_regs_test)
+        string(REPLACE "scr_" "" a102_dir "${a102_t}")
+        if(a102_t STREQUAL "scr_a102_material_snapshot_gen_reuse_test")
+            add_executable(${a102_t} EXCLUDE_FROM_ALL tools/${a102_dir}/main.cpp
+                           runtime/render/native_bp.cpp runtime/render/native_transform.cpp
+                           ${SCR_A88_PIPE_SRCS})
+            target_include_directories(${a102_t} PRIVATE runtime)
+        else()
+            add_executable(${a102_t} EXCLUDE_FROM_ALL tools/${a102_dir}/main.cpp)
+        endif()
+        if(LINUX)
+            target_compile_options(${a102_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a102_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_compile_options(${a102_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a102_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a102_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A101: default-on A5a–A5e GX SDK→typed transport (CPU submission).
     foreach(a101_t scr_a101_a5ae_defaults_on_test
                    scr_a101_typed_fifo_avoid_equivalence_test

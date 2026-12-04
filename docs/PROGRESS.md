@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-04 — A102: MaterialSnapshot generation reuse (post-A101)
+
+**Direct `main`.** Post-A101 TR1 RTX baseline: FIFO/BP still dominates; material capture is a small `drawMs` slice. Audited A5f (empty Flush/OnBP) — **kept opt-in** (no matched topDecode/draw win; NativeBP commits already immediate). Landed default-on `SCR_A102_MAT_REUSE`: reuse sealed `MaterialSnapshot` when `NativeBP::Generation` + `NativeTransform::RegGeneration` + components match. Early outdoor hit ~6.6%; late outdoor ~43%. Tests `scr_a102_*` (Linux + Wine) + A101/A99–A90/A81/A5 regression (104 bins). Outdoor after_r2 **3001** XFB `unsup=0`. No FPS claim; A100 softlock intermittent; iGPU/Win Vulkan **UNVERIFIED**. Docs `A102_POST_A101_STATE_REUSE.md`. Evidence `out/a102_repro/`. Also filed `BLACK_KNIGHT_PERFORMANCE_COMPARISON.md`.
+
 ## 2026-12-04 — A101: default-on A5a–A5e GX submission CPU
 
 **Direct `main`.** Matched TR1 RTX profiles showed unused A5a–A5e SDK→typed adapters (still opt-in) as the largest avoidable FIFO encode/decode cost after A5g–A5k/A5l–A5p defaults. Flip `SCR_A5A_DIRECT` / `A5C_DIRECT_BP` / `A5D_DIRECT_HOT|KSEL` / `A5E_DIRECT_TEXOBJ` to default-on (`!= '0'`). ~79 Mi fifo: `topDecodeMs` **−18%**, Imm XF cat **−56%**, avoided bytes **×22**. Tests `scr_a101_*` (Linux + Wine) + A100–A81/A5 regression. Outdoor r1 ≥3k XFB `unsup=0`. No whole-game FPS claim; A100 softlock intermittent; iGPU not re-measured; Win Vulkan **UNVERIFIED**. Docs `A101_GX_SUBMISSION_CPU_OPTIMISATION.md`. Evidence `out/a101_repro/`.

@@ -328,17 +328,71 @@ void Renderer_Init()
 static uint32_t BP(uint32_t r) { return NativeBP::Reg(r); }
 
 static NativeShader::MaterialSnapshot s_cachedSnap{};
+static uint64_t s_cachedBpGen = 0;
+static uint64_t s_cachedXfRegGen = 0;
+static uint32_t s_cachedSnapComponents = 0xFFFFFFFFu;
+static int s_matReuseEnabled = -1; // SCR_A102_MAT_REUSE default ON (!= '0')
+static uint64_t s_matSnapReuseHits = 0;
+static uint64_t s_matSnapRebuilds = 0;
+static uint64_t s_matSnapReuseNs = 0;
+static uint64_t s_matSnapBuildNs = 0;
 static uint32_t PixelFormat() { return NativeBP::PixelFormat(); }
+
+static bool MatReuseEnabled()
+{
+    if (s_matReuseEnabled < 0)
+    {
+        const char* e = std::getenv("SCR_A102_MAT_REUSE");
+        s_matReuseEnabled = !(e && e[0] == '0') ? 1 : 0;
+        if (s_matReuseEnabled)
+            LOG_INFO("A102: SCR_A102_MAT_REUSE=1 (default) — MaterialSnapshot reuse on BP+XF-reg gen match");
+    }
+    return s_matReuseEnabled != 0;
+}
+
+void Render_InvalidateMaterialSnapCache()
+{
+    s_cachedSnap.sealed = 0;
+    s_cachedBpGen = 0;
+    s_cachedXfRegGen = 0;
+    s_cachedSnapComponents = 0xFFFFFFFFu;
+}
+
+void Render_LogMatSnapStats(const char* tag)
+{
+    LOG_INFO("A102-{}: matReuse={} matRebuild={} hitRate={:.1f}% reuseMs={:.1f} buildMs={:.1f} "
+             "bpGen={} xfRegGen={} components={:x} sealed={}",
+             tag ? tag : "stats", s_matSnapReuseHits, s_matSnapRebuilds,
+             (s_matSnapReuseHits + s_matSnapRebuilds)
+                 ? (100.0 * (double)s_matSnapReuseHits /
+                    (double)(s_matSnapReuseHits + s_matSnapRebuilds))
+                 : 0.0,
+             s_matSnapReuseNs / 1e6, s_matSnapBuildNs / 1e6, s_cachedBpGen, s_cachedXfRegGen,
+             s_cachedSnapComponents, (unsigned)s_cachedSnap.sealed);
+}
 
 // A90/A97: sealed MaterialSnapshot at Flush — BP fields from NativeBP write-time
 // semantics; XF from NativeTransform. No live g_gx.bp decode on the normal path.
+// A102: reuse when NativeBP::Generation + NativeTransform::RegGeneration + components
+// match. Dependencies covered: all FillMaterialBpFields inputs (via NativeBP gen),
+// XF dualTex/texMtx/postMtx/chan regs (via RegGeneration), and batch components.
+// Texture binds are outside MaterialSnapshot (resolved after capture). Env diagnostic
+// overlays (SCR_A4I_NO_*) are session-constant. Snapshot is value-copied into the batch.
 static void CaptureMaterialSnapshot(NativeShader::MaterialSnapshot& snap)
 {
-    const bool vsOk = !GxDefer_VsKeyNeedsRebuild(s_batchComponents);
-    const bool psOk = !GxDefer_PsKeyNeedsRebuild();
-    if (vsOk && psOk && s_cachedSnap.sealed)
+    using clock = std::chrono::steady_clock;
+    const auto t0 = clock::now();
+    const uint64_t bpGen = NativeBP::Generation();
+    const uint64_t xfRegGen = NativeTransform::RegGeneration();
+    if (MatReuseEnabled() && s_cachedSnap.sealed && bpGen == s_cachedBpGen &&
+        xfRegGen == s_cachedXfRegGen && s_batchComponents == s_cachedSnapComponents)
     {
-        snap = s_cachedSnap;
+        snap = s_cachedSnap; // value copy — draw isolation
+        ++s_matSnapReuseHits;
+        s_matSnapReuseNs +=
+            (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - t0).count();
+        GxDefer_NoteVsKeyBuilt(s_batchComponents);
+        GxDefer_NotePsKeyBuilt();
         return;
     }
 
@@ -426,6 +480,12 @@ static void CaptureMaterialSnapshot(NativeShader::MaterialSnapshot& snap)
     snap.sealed = 1;
 
     s_cachedSnap = snap;
+    s_cachedBpGen = bpGen;
+    s_cachedXfRegGen = xfRegGen;
+    s_cachedSnapComponents = s_batchComponents;
+    ++s_matSnapRebuilds;
+    s_matSnapBuildNs +=
+        (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - t0).count();
     GxDefer_NoteVsKeyBuilt(s_batchComponents);
     GxDefer_NotePsKeyBuilt();
 }
@@ -629,6 +689,7 @@ void Render_ResetHostDrawState()
     s_xfDirtyBegin = 0;
     s_xfDirtyEnd = 0;
     InvalidateHostBindCache();
+    Render_InvalidateMaterialSnapCache();
 }
 uint8_t* Render_TmemPtr() { return s_tmem; }
 size_t Render_TmemSize() { return sizeof(s_tmem); }

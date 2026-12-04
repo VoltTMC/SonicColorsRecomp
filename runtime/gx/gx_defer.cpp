@@ -35,9 +35,12 @@ void ResolveEnabled()
     if (s_enabledResolved)
         return;
     s_enabledResolved = true;
+    // A102 decision: remain opt-in. Empty Flush/OnBP skip did not beat post-A101 FIFO/BP
+    // CPU in matched TR1 windows; NativeBP commits stay immediate either way.
+    // MaterialSnapshot reuse is separate (SCR_A102_MAT_REUSE, default-on).
     s_enabled = EnvTruthy(std::getenv("SCR_A5F_DEFERRED_BP"));
     if (s_enabled)
-        LOG_INFO("A5f: SCR_A5F_DEFERRED_BP=1 — skip empty Flush/OnBP; coalesce PSKey/VSKey");
+        LOG_INFO("A5f: SCR_A5F_DEFERRED_BP=1 — skip empty Flush/OnBP; coalesce key dirty flags");
 }
 } // namespace
 
@@ -135,6 +138,9 @@ void GxDefer_InvalidateAll(const char* /*why*/)
     s_vsKeyValid = false;
     s_vsComponents = 0xFFFFFFFFu;
     ++s_stats.invalidations;
+    // A102: also drop MaterialSnapshot reuse cache on bulk invalidation.
+    extern void Render_InvalidateMaterialSnapCache();
+    Render_InvalidateMaterialSnapCache();
 }
 
 bool GxDefer_NeedsImmediateOnBp(uint32_t reg)
