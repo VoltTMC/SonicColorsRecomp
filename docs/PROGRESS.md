@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-04 — A101: default-on A5a–A5e GX submission CPU
+
+**Direct `main`.** Matched TR1 RTX profiles showed unused A5a–A5e SDK→typed adapters (still opt-in) as the largest avoidable FIFO encode/decode cost after A5g–A5k/A5l–A5p defaults. Flip `SCR_A5A_DIRECT` / `A5C_DIRECT_BP` / `A5D_DIRECT_HOT|KSEL` / `A5E_DIRECT_TEXOBJ` to default-on (`!= '0'`). ~79 Mi fifo: `topDecodeMs` **−18%**, Imm XF cat **−56%**, avoided bytes **×22**. Tests `scr_a101_*` (Linux + Wine) + A100–A81/A5 regression. Outdoor r1 ≥3k XFB `unsup=0`. No whole-game FPS claim; A100 softlock intermittent; iGPU not re-measured; Win Vulkan **UNVERIFIED**. Docs `A101_GX_SUBMISSION_CPU_OPTIMISATION.md`. Evidence `out/a101_repro/`.
+
 ## 2026-12-04 — A100: guest VI/XFB frame-progression liveness
 
 **Direct `main`.** Case C→A softlock: VI waiter (prio-14 render / `fn_8063A4C8`) left READY on SDA−22904 after `OSWakeupThread` while a higher-prio thread kept the CPU. Fix: after VI-queue wake, `SelectThread(0)`; `VIGetRetraceCount` uses host `g_viFieldCount` + IRQ deliver after IdleWait; `VI::OnEvent` mirrors SDA retrace; `VIWaitNextRetrace` stays SDK sleep path. Tests `scr_a100_*` (Linux + Wine). RTX: `--vk-smoke` OK; outdoor r1 **10201** XFB (`out/a100_repro/`); further outdoor acceptance runs skipped on request. Docs `A100_GUEST_VI_XFB_LIVENESS.md`. Win Vulkan **UNVERIFIED**.

@@ -1495,6 +1495,26 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A101: default-on A5a–A5e GX SDK→typed transport (CPU submission).
+    foreach(a101_t scr_a101_a5ae_defaults_on_test
+                   scr_a101_typed_fifo_avoid_equivalence_test
+                   scr_a101_direct_bp_side_effect_policy_test)
+        string(REPLACE "scr_" "" a101_dir "${a101_t}")
+        add_executable(${a101_t} EXCLUDE_FROM_ALL tools/${a101_dir}/main.cpp)
+        if(LINUX)
+            target_compile_options(${a101_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a101_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_compile_options(${a101_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a101_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a101_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A100: guest VI/XFB frame-progress — host-backed VI wait + stage counters.
     foreach(a100_t scr_a100_vi_wait_host_backed_test
                    scr_a100_frame_progress_counters_test

@@ -74,40 +74,42 @@ static inline void AtomicAddU64(uint64_t& v, uint64_t n)
 
 void EnsureFlags()
 {
+    // A101: A5a–A5e SDK→typed adapters default ON (`!= '0'`), matching A5g–A5k.
+    // Set env=0 to restore legacy FIFO encode/decode for that family.
     if (s_direct < 0)
     {
         const char* e = std::getenv("SCR_A5A_DIRECT");
-        s_direct = (e && e[0] == '1') ? 1 : 0;
+        s_direct = (e && e[0] == '0') ? 0 : 1;
         if (s_direct)
-            LOG_INFO("A5a/A5b: DIRECT=1 — Pos/Nrm/TexMtxImm → typed XF (SNCP8P 8036EE10/EE90/EF50)");
+            LOG_INFO("A5a/A101: DIRECT=1 (default) — Pos/Nrm/TexMtxImm → typed XF (SNCP8P 8036EE10/EE90/EF50)");
     }
     if (s_directBp < 0)
     {
         const char* e = std::getenv("SCR_A5C_DIRECT_BP");
-        s_directBp = (e && e[0] == '1') ? 1 : 0;
+        s_directBp = (e && e[0] == '0') ? 0 : 1;
         if (s_directBp)
-            LOG_INFO("A5c: DIRECT_BP=1 — Blend/Z/TEV/PE → typed BP (SNCP8P D500–E080)");
+            LOG_INFO("A5c/A101: DIRECT_BP=1 (default) — Blend/Z/TEV/PE → typed BP (SNCP8P D500–E080)");
     }
     if (s_directHot < 0)
     {
         const char* e = std::getenv("SCR_A5D_DIRECT_HOT");
-        s_directHot = (e && e[0] == '1') ? 1 : 0;
+        s_directHot = (e && e[0] == '0') ? 0 : 1;
         if (s_directHot)
-            LOG_INFO("A5d: DIRECT_HOT=1 — IND_IMASK/SU_SCALE/TX_INVAL (SNCP8P D400/D430/C930/C9C0/CA40/A8B0)");
+            LOG_INFO("A5d/A101: DIRECT_HOT=1 (default) — IND_IMASK/SU_SCALE/TX_INVAL (SNCP8P D400/D430/C930/C9C0/CA40/A8B0)");
     }
     if (s_directKsel < 0)
     {
         const char* e = std::getenv("SCR_A5D_DIRECT_KSEL");
-        s_directKsel = (e && e[0] == '1') ? 1 : 0;
+        s_directKsel = (e && e[0] == '0') ? 0 : 1;
         if (s_directKsel)
-            LOG_INFO("A5d: DIRECT_KSEL=1 — GXSetTevSwapMode → KSEL 0xF6 (SNCP8P D2B0)");
+            LOG_INFO("A5d/A101: DIRECT_KSEL=1 (default) — GXSetTevSwapMode → KSEL 0xF6 (SNCP8P D2B0)");
     }
     if (s_directTexObj < 0)
     {
         const char* e = std::getenv("SCR_A5E_DIRECT_TEXOBJ");
-        s_directTexObj = (e && e[0] == '1') ? 1 : 0;
+        s_directTexObj = (e && e[0] == '0') ? 0 : 1;
         if (s_directTexObj)
-            LOG_INFO("A5e: DIRECT_TEXOBJ=1 — GXLoadTexObj/PreLoaded/LoadTlut (SNCP8P C5C0/C730/C7C0)");
+            LOG_INFO("A5e/A101: DIRECT_TEXOBJ=1 (default) — GXLoadTexObj/PreLoaded/LoadTlut (SNCP8P C5C0/C730/C7C0)");
     }
     // A83: indexed-XF family defaults ON (`!= '0'`). FIFO/DL still used for recording
     // and for opcodes without SDK adapters (0x30/0x38). Set env=0 to restore legacy.

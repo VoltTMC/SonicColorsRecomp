@@ -6,21 +6,21 @@
 
 #include <cstdint>
 
-// Opt-in: SCR_A5A_DIRECT=1 routes selected GX SDK XF calls through typed GX-thread
-// commands instead of write-gather FIFO bytes. Default off (legacy reference).
+// A101 / A5a: SCR_A5A_DIRECT — selected GX SDK XF Imm loads → typed GX-thread commands
+// instead of write-gather FIFO bytes. Default ON (`!= '0'`); set env=0 for legacy FIFO.
 bool GfxNative_DirectEnabled();
 
-// Opt-in: SCR_A5C_DIRECT_BP=1 routes selected BP-backed GX SDK calls (TEV/blend/Z)
-// through typed BP commands. Default off. Independent of SCR_A5A_DIRECT.
+// A101 / A5c: SCR_A5C_DIRECT_BP — selected BP-backed GX SDK calls (TEV/blend/Z)
+// → typed BP. Default ON. Independent of SCR_A5A_DIRECT.
 bool GfxNative_DirectBpEnabled();
 
-// A5d opt-in: SCR_A5D_DIRECT_HOT=1 — IND_IMASK flush/mask, SU 0x30/0x31 scale, TX_INVAL 0x66.
-// SCR_A5D_DIRECT_KSEL=1 — GXSetTevSwapMode (KSEL 0xF6 swap fields). Default off.
+// A101 / A5d: SCR_A5D_DIRECT_HOT — IND_IMASK flush/mask, SU 0x30/0x31 scale, TX_INVAL 0x66.
+// SCR_A5D_DIRECT_KSEL — GXSetTevSwapMode (KSEL 0xF6 swap fields). Default ON.
 bool GfxNative_DirectHotEnabled();
 bool GfxNative_DirectKselEnabled();
 
-// A5e opt-in: SCR_A5E_DIRECT_TEXOBJ=1 — GXLoadTexObj / PreLoaded / GXLoadTlut → typed BP.
-// Does not decode/upload textures; only replaces FIFO TX unit BP writes. Default off.
+// A101 / A5e: SCR_A5E_DIRECT_TEXOBJ — GXLoadTexObj / PreLoaded / GXLoadTlut → typed BP.
+// Does not decode/upload textures; only replaces FIFO TX unit BP writes. Default ON.
 bool GfxNative_DirectTexObjEnabled();
 
 // A83 / A5g: SCR_A5G_DIRECT_INDEXED_XF — GXLoadPosMtxIndx / GXLoadNrmMtxIndx3x3 → typed
