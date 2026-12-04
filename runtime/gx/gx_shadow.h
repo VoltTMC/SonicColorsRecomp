@@ -1,7 +1,7 @@
 #pragma once
-// A5c: coherent host BP shadow validity / classification around g_gx.bp[].
+// A5c: coherent host BP shadow validity / classification (A97: around NativeBP).
 // Guest-visible __gx (SNCP8P lbl_807FA960 via __GXData @ 808FC248) remains authoritative
-// for game-readable SDK fields; g_gx.bp[] mirrors hardware BP after FIFO or direct apply.
+// for game-readable SDK fields; g_gx.bp[] is a compatibility mirror after FIFO/direct apply.
 #include <cstdint>
 
 // SNCP8P GXData object (size 0x600). Pointer held at .sdata2:808FC248.
@@ -53,7 +53,7 @@ uint64_t GxShadow_Generation();
 GxBpClass GxShadow_Classify(uint32_t reg);
 bool GxShadow_IsSpecial(uint32_t reg); // Special or Trigger
 
-// Shared BP apply (FIFO decode + typed direct). Updates g_gx.bp, side effects, Render_OnBP.
+// Shared BP apply (FIFO decode + typed direct). Updates NativeBP (+ mirror), side effects, OnBP.
 void GX_ApplyBpWord(uint32_t word);
 
 void GxShadow_NoteDirectBp(uint32_t reg);

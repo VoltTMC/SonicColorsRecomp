@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-04 — A97: native BP state ownership
+
+**Direct `main`.** `NativeBP` owns BP regs + write-time material/pipeline semantics; FIFO/DL/typed Imm → `ApplyWord`; `CaptureMaterialSnapshot` / pipeline capture leave live `g_gx.bp` decode. Mirror + `SyncFromMirror` for isolation. Tests `scr_a97_*` (Linux 19 + Wine 5) + regression 147. RTX 3080: `--vk-smoke` OK; TR1 hung ~1201 XFB before outdoor shots (known liveness; not fixed here) `unsup=0` `a87GxFb=0`; evidence `out/a97_repro/`. Docs `A97_NATIVE_BP_STATE_OWNERSHIP.md`. No whole-game FPS claim; Win Vulkan **UNVERIFIED**.
+
 ## 2026-12-02 — A94: native XF register ownership
 
 **Direct `main`.** `NativeTransform` owns XF regs (`0x1000–0x10FF`) via `WriteRegWords`/`Reg*`; FIFO/typed Imm writers + Flush/material/VS/viewport/MATINDEX capture migrated off live `g_gx.xfregs` (mirror only). A86 mem + A93 indexed path intact. Tests `scr_a94_*` (Linux 17 + Wine 17) + regression 130. RTX 3080: `--vk-smoke` OK; outdoor `stg110` `unsup=0` `compatApply=0` A81 black-rect 0/77 late; evidence `out/a94_repro/`. Docs `A94_NATIVE_XF_REGISTER_OWNERSHIP.md`. No whole-game FPS claim; Win Vulkan **UNVERIFIED**.

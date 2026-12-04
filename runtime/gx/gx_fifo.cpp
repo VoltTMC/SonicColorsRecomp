@@ -12,6 +12,7 @@
 #include "../log.h"
 #include "../platform/platform.h"
 #include "../render/native_transform.h"
+#include "../render/native_bp.h"
 
 #include <atomic>
 #include <cstdint>
@@ -863,10 +864,13 @@ void GX_Init()
 {
     memset(&g_gx, 0, sizeof(g_gx));
     g_gx.bpMaskValue = 0xFFFFFF;
+    NativeBP::Reset();
+    NativeBP::ResetStats();
     NativeTransform::ResetRegs();
     std::memset(NativeTransform::Live().mem, 0, sizeof(NativeTransform::Live().mem));
     NativeTransform::ResetStats();
     LOG_INFO("A94: NativeTransform owns XF regs (0x1000–0x10FF); g_gx.xfregs is mirror");
+    LOG_INFO("A97: NativeBP owns BP regs + material/pipeline semantics; g_gx.bp is mirror");
     GxShadow_InvalidateAll("GX_Init");
     s_fifo.reserve(1 << 20);
 }

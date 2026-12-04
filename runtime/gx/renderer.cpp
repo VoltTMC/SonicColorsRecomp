@@ -12,7 +12,9 @@
 #include "gfx_native.h"
 #include "hires.h"
 #include "../render/native_transform.h"
+#include "../render/native_bp.h"
 #include "../render/native_shader_ir.h"
+#include "../render/native_pipeline.h"
 #include "../platform/window.h"
 #include "../tas/tas.h"
 #include "../debug/a2g_natural_trace.h"
@@ -320,14 +322,15 @@ void Renderer_Init()
     }
 }
 
-// ------------------------------------------------------------------ state → MaterialSnapshot (A90)
-static uint32_t BP(uint32_t r) { return g_gx.bp[r]; }
+// ------------------------------------------------------------------ state → MaterialSnapshot (A90/A97)
+// A97: BP material/pipeline semantics from NativeBP (not live g_gx.bp decode).
+static uint32_t BP(uint32_t r) { return NativeBP::Reg(r); }
 
 static NativeShader::MaterialSnapshot s_cachedSnap{};
-static uint32_t PixelFormat() { return BP(0x43) & 7; }
+static uint32_t PixelFormat() { return NativeBP::PixelFormat(); }
 
-// A90: capture guest BP/XF shader semantics into a sealed MaterialSnapshot.
-// Replaces BuildVSKey/BuildPSKey on the normal Flush path.
+// A90/A97: sealed MaterialSnapshot at Flush — BP fields from NativeBP write-time
+// semantics; XF from NativeTransform. No live g_gx.bp decode on the normal path.
 static void CaptureMaterialSnapshot(NativeShader::MaterialSnapshot& snap)
 {
     const bool vsOk = !GxDefer_VsKeyNeedsRebuild(s_batchComponents);
@@ -341,10 +344,9 @@ static void CaptureMaterialSnapshot(NativeShader::MaterialSnapshot& snap)
     memset(&snap, 0, sizeof(snap));
     snap.schemaVersion = 1;
 
-    // Vertex half (historical BuildVSKey)
     snap.components = s_batchComponents;
-    snap.numTexGens = BP(0x00) & 15;
-    snap.numColorChans = (BP(0x00) >> 4) & 7;
+    // A97: TEV / GEN_MODE / alpha / fog / pixel from NativeBP semantic store.
+    NativeBP::FillMaterialBpFields(snap);
     // A94: material XF regs from NativeTransform (not live g_gx.xfregs).
     snap.dualTex = NativeTransform::Reg(XF_DUALTEX) & 1;
     for (uint32_t i = 0; i < snap.numTexGens && i < 8; i++)
@@ -359,25 +361,6 @@ static void CaptureMaterialSnapshot(NativeShader::MaterialSnapshot& snap)
     for (int c = 0; c < 4; c++)
         if (!(snap.chan[c] & 2)) snap.chan[c] &= 0x41;
 
-    // Pixel half (historical BuildPSKey)
-    uint32_t gen = BP(0x00);
-    snap.psNumTexGens = gen & 15;
-    snap.numTevStages = ((gen >> 10) & 15) + 1;
-    snap.numIndStages = (gen >> 16) & 7;
-    for (uint32_t i = 0; i < snap.numTevStages; i++)
-    {
-        snap.colorComb[i] = BP(0xC0 + 2 * i) & 0xFFFFFF;
-        snap.alphaComb[i] = BP(0xC1 + 2 * i) & 0xFFFFFF;
-        snap.tevInd[i] = BP(0x10 + i) & 0x1FFFFF;
-    }
-    for (uint32_t i = 0; i < 8; i++)
-    {
-        snap.tevOrder[i] = (i * 2 < snap.numTevStages) ? BP(0x28 + i) & 0xFFFFFF : 0;
-        snap.ksel[i] = BP(0xF6 + i) & 0xFFFFFF;
-    }
-    snap.indOrder = snap.numIndStages ? BP(0x27) & 0xFFFFFF : 0;
-    uint32_t af = BP(0xF3);
-    snap.alphaFunc = ((af >> 16) & 7) | (((af >> 19) & 7) << 3) | (((af >> 22) & 3) << 6);
     {
         static int s_noA = -1;
         if (s_noA < 0)
@@ -387,11 +370,6 @@ static void CaptureMaterialSnapshot(NativeShader::MaterialSnapshot& snap)
         }
         if (s_noA) snap.alphaFunc = 7 | (7 << 3) | (0 << 6);
     }
-    snap.zTexType = (BP(0xF5) & 3) | (((BP(0xF5) >> 2) & 3) << 2);
-    uint32_t fogc = BP(0xF1);
-    uint32_t fsel = (fogc >> 21) & 7;
-    snap.fogType = fsel | (((fogc >> 20) & 1) << 3) | (((BP(0xE8) >> 10) & 1) << 4);
-    if (fsel < 2) snap.fogType = 0;
     {
         static int s_noFog = -1;
         if (s_noFog < 0)
@@ -444,10 +422,6 @@ static void CaptureMaterialSnapshot(NativeShader::MaterialSnapshot& snap)
             }
         }
     }
-    snap.pixelFormat = PixelFormat();
-    snap.dstAlphaEnable = (BP(0x42) >> 8) & 1;
-    bool zEnable = BP(0x40) & 1;
-    snap.perPixelDepth = ((snap.zTexType >> 2) & 3) != 0 && zEnable ? 1 : 0;
     snap.sealed = 1;
 
     s_cachedSnap = snap;
@@ -822,13 +796,22 @@ static bool FlushVulkan()
     s_xfDirtyBegin = 0;
     s_xfDirtyEnd = 0;
 
-    uint32_t zm = BP(0x40) & 0x1F;
+    uint32_t zm = NativeBP::ZMode() & 0x1F;
     if (g_dbgNoDepth) zm &= ~1u;
-    const uint32_t bm = BP(0x41);
-    batch.pixelFormat = (uint8_t)PixelFormat();
-    // A91: typed pipeline capture at GX boundary (SealPipeline must not re-decode BP).
-    NativePipeline::CaptureStateSnapshot((uint16_t)(bm & 0xFFFF), (uint8_t)(zm & 0x1F), cullKey,
-                                         batch.pixelFormat, batch.pipelineSnap);
+    const uint32_t bm = NativeBP::Cmode0();
+    batch.pixelFormat = (uint8_t)NativeBP::PixelFormat();
+    // A91/A97: typed pipeline from NativeBP semantic state (no live g_gx.bp decode).
+    if (g_dbgNoDepth)
+    {
+        NativePipeline::CaptureStateSnapshot((uint16_t)(bm & 0xFFFF), (uint8_t)(zm & 0x1F), cullKey,
+                                             batch.pixelFormat, batch.pipelineSnap);
+    }
+    else
+    {
+        batch.pipelineSnap = NativeBP::PipelineSnap();
+        // Cull early-out at Flush uses the same GEN_MODE bits NativeBP lowered.
+        batch.pipelineSnap.cull = NativePipeline::FromGxCullBits(cullKey);
+    }
     // Legacy diagnostic fields (packet dumps / older tests) — derived from same capture inputs.
     batch.depthTest = batch.pipelineSnap.depthTest != 0;
     batch.depthWrite = batch.pipelineSnap.depthWrite != 0;
@@ -1515,7 +1498,7 @@ void Render_OnBP(uint32_t reg, uint32_t oldValue, uint32_t newValue)
     }
     if (reg == 0x65)   // TLUT load
     {
-        uint32_t ramAddr = (g_gx.bp[0x64] & 0xFFFFFF) << 5;
+        uint32_t ramAddr = (NativeBP::Reg(0x64) & 0xFFFFFF) << 5;
         uint32_t tmemAddr = (newValue & 0x3FF) << 9;
         uint32_t count = ((newValue >> 10) & 0x7FF) * 32;
         if (tmemAddr + count <= sizeof(s_tmem))
@@ -1540,7 +1523,7 @@ void Render_OnBP(uint32_t reg, uint32_t oldValue, uint32_t newValue)
                 g_tevKonst[idx][1] = (newValue >> 12) & 0xFF;
             }
             // konst writes do not change the color register itself
-            g_gx.bp[reg] = oldValue;
+            NativeBP::ForceReg(reg, oldValue);
         }
         return;
     }

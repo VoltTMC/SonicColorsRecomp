@@ -4,6 +4,7 @@
 #include "gx_defer.h"
 #include "gx_state.h"
 #include "../log.h"
+#include "../render/native_bp.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -182,13 +183,12 @@ void GxShadow_LogProfile(const char* tag)
 
 void GX_ApplyBpWord(uint32_t word)
 {
-    const uint32_t reg = word >> 24;
-    const uint32_t val = word & 0xFFFFFF;
-    uint32_t mask = g_gx.bpMaskValue;
-    g_gx.bpMaskValue = 0xFFFFFF;
-    if (reg == 0xFE)
+    // A97: NativeBP owns register + mask + material/pipeline semantics; g_gx.bp is mirror.
+    const NativeBP::ApplyResult ar = NativeBP::ApplyWord(word);
+    const uint32_t reg = ar.reg;
+
+    if (ar.isMask)
     {
-        g_gx.bpMaskValue = val;
         if (GxShadow_BpProfileEnabled())
         {
             std::lock_guard lk(s_mu);
@@ -200,8 +200,8 @@ void GX_ApplyBpWord(uint32_t word)
     }
     if (reg >= 0x100) return;
 
-    const uint32_t old = g_gx.bp[reg];
-    const uint32_t nv = (old & ~mask) | (val & mask);
+    const uint32_t old = ar.oldValue;
+    const uint32_t nv = ar.newValue;
     const bool special = GxShadow_IsSpecial(reg);
     const bool wasValid = s_valid[reg] != 0;
 
@@ -237,7 +237,10 @@ void GX_ApplyBpWord(uint32_t word)
         else
             Render_Flush();
     }
-    g_gx.bp[reg] = nv;
+    // Register store already committed by NativeBP::ApplyWord when nv!=old.
+    // Re-establish identical value into mirror when shadow was invalid.
+    if (nv == old)
+        NativeBP::ForceReg(reg, nv);
     {
         std::lock_guard lk(s_mu);
         if (!wasValid) s_reestablish++;

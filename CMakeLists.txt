@@ -1471,6 +1471,55 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A97: NativeBP owns BP regs + material/pipeline semantic state.
+    set(SCR_A97_BP_SRCS runtime/render/native_bp.cpp ${SCR_A88_PIPE_SRCS})
+    set(SCR_A97_BP_XF_SRCS ${SCR_A97_BP_SRCS} runtime/render/native_transform.cpp)
+    foreach(a97_t scr_a97_native_bp_register_ownership_test
+                  scr_a97_bp_mask_partial_write_test
+                  scr_a97_fifo_dl_bp_equivalence_test
+                  scr_a97_direct_sdk_fifo_bp_equivalence_test
+                  scr_a97_consecutive_tev_updates_test
+                  scr_a97_ksel_swap_updates_test
+                  scr_a97_alpha_compare_indirect_state_test
+                  scr_a97_fog_pixel_format_semantics_test
+                  scr_a97_blend_depth_logicop_state_test
+                  scr_a97_gen_mode_fields_test
+                  scr_a97_multi_register_semantic_consistency_test
+                  scr_a97_material_snapshot_a90_equivalence_test
+                  scr_a97_pipeline_snapshot_a91_equivalence_test
+                  scr_a97_snapshot_isolation_across_draws_test
+                  scr_a97_bp_xf_ordering_test
+                  scr_a97_no_live_gx_bp_material_pipeline_capture_test
+                  scr_a97_compatibility_mirror_sync_test
+                  scr_a97_shader_pipeline_fingerprint_completeness_test
+                  scr_a97_vulkan_no_gx_bp_dependency_test)
+        string(REPLACE "scr_" "" a97_dir "${a97_t}")
+        if(a97_t STREQUAL "scr_a97_no_live_gx_bp_material_pipeline_capture_test" OR
+           a97_t STREQUAL "scr_a97_vulkan_no_gx_bp_dependency_test")
+            set(a97_src tools/${a97_dir}/main.cpp)
+        elseif(a97_t STREQUAL "scr_a97_bp_xf_ordering_test")
+            set(a97_src tools/${a97_dir}/main.cpp ${SCR_A97_BP_XF_SRCS})
+        elseif(a97_t STREQUAL "scr_a97_shader_pipeline_fingerprint_completeness_test")
+            set(a97_src tools/${a97_dir}/main.cpp ${SCR_A97_BP_SRCS})
+        else()
+            set(a97_src tools/${a97_dir}/main.cpp ${SCR_A97_BP_SRCS})
+        endif()
+        add_executable(${a97_t} EXCLUDE_FROM_ALL ${a97_src})
+        target_include_directories(${a97_t} PRIVATE runtime)
+        if(LINUX)
+            target_compile_options(${a97_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a97_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_compile_options(${a97_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a97_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a97_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A94: NativeTransform owns XF register file (0x1000–0x10FF).
     foreach(a94_t scr_a94_native_xf_register_write_read_test
                   scr_a94_xf_register_range_validation_test

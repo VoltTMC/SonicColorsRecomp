@@ -9,6 +9,7 @@
 #include "../log.h"
 #include "../platform/platform.h"
 #include "../render/native_transform.h"
+#include "../render/native_bp.h"
 
 #include <atomic>
 #include <cstring>
@@ -635,6 +636,13 @@ void GfxNative_LogStats(const char* tag)
                  "drawBindNative={} drawBindLegacy={}",
                  tag ? tag : "stats", nt.regWrites, nt.regWordsWritten, nt.regReads, nt.regInvalid,
                  nt.regIdenticalSkips, nt.drawBindNative, nt.drawBindLegacy);
+    }
+    {
+        const NativeBP::Stats& bp = NativeBP::GetStats();
+        LOG_INFO("A97-{}: bpWrites={} bpMask={} bpIdentSkip={} bpInvalid={} semanticUp={} "
+                 "matCap={} pipeCap={} gen={}",
+                 tag ? tag : "stats", bp.writes, bp.maskWrites, bp.identicalSkips, bp.invalid,
+                 bp.semanticUpdates, bp.materialCaptures, bp.pipelineCaptures, bp.generation);
     }
     LOG_INFO("A5j-{}: dispatchRuns={} dispatchCmds={} dispatchMs={:.1f} noteMs={:.1f} "
              "xfIdxInclusiveMs={:.1f}",

@@ -14,6 +14,7 @@
 #include "../log.h"
 #include "../platform/platform.h"
 #include "../render/native_transform.h"
+#include "../render/native_bp.h"
 
 #include <cmath>
 #include <cstdio>
@@ -528,6 +529,7 @@ void RunScratchReplay(A2bArchivePacket& pkt, const A2cPassReport& pass, A2cRepla
         Render_SetReplayIsolation(false);
         g_gx = gxSaved;
         NativeTransform::SyncRegsFromMirror(); // A94: bulk g_gx restore
+        NativeBP::SyncFromMirror(); // A97: bulk g_gx.bp restore
         memcpy(Render_TmemPtr(), tmemSaved.data(), tmemSaved.size());
         memcpy(g_tevKonst, tevSaved, sizeof(tevSaved));
         RestoreGuest(ramSaves);
@@ -547,6 +549,7 @@ void RunScratchReplay(A2bArchivePacket& pkt, const A2cPassReport& pass, A2cRepla
     auto replayOnce = [&](bool doCompare) -> uint32_t {
         g_gx = pkt.gxStart;
         NativeTransform::SyncRegsFromMirror(); // A94: bulk g_gx restore
+        NativeBP::SyncFromMirror(); // A97: bulk g_gx.bp restore
         Render_ResetHostDrawState();
         if (!Render_ScratchBeginFromIncoming(pkt.efbIncomingSlot, &sw, &sh))
             return 0;
@@ -1120,6 +1123,7 @@ void RunCrossFrameReplay(A2bArchivePacket& producer, A2bArchivePacket& consumer,
         Render_ScratchDropEfbCopies();
         g_gx = gxSaved;
         NativeTransform::SyncRegsFromMirror(); // A94: bulk g_gx restore
+        NativeBP::SyncFromMirror(); // A97: bulk g_gx.bp restore
         memcpy(Render_TmemPtr(), tmemSaved.data(), tmemSaved.size());
         memcpy(g_tevKonst, tevSaved, sizeof(tevSaved));
         RestoreGuest(ramSavesCons);
@@ -1145,6 +1149,7 @@ void RunCrossFrameReplay(A2bArchivePacket& producer, A2bArchivePacket& consumer,
     uint32_t sw = 0, sh = 0;
     g_gx = producer.gxStart;
     NativeTransform::SyncRegsFromMirror(); // A94: bulk g_gx restore
+    NativeBP::SyncFromMirror(); // A97: bulk g_gx.bp restore
     Render_ResetHostDrawState();
     if (!Render_ScratchBeginFromIncomingEx(producer.efbIncomingSlot, false, &sw, &sh))
     {
@@ -1190,6 +1195,7 @@ void RunCrossFrameReplay(A2bArchivePacket& producer, A2bArchivePacket& consumer,
     ApplyResourcesToGuest(consumer, ramSavesCons);
     g_gx = consumer.gxStart;
     NativeTransform::SyncRegsFromMirror(); // A94: bulk g_gx restore
+    NativeBP::SyncFromMirror(); // A97: bulk g_gx.bp restore
     Render_ResetHostDrawState();
     if (!Render_ScratchBeginFromIncomingEx(consumer.efbIncomingSlot, true, &sw, &sh))
     {
@@ -1737,6 +1743,7 @@ bool A2c_DecoupledMidPresent(float alpha, uint32_t* outColorHash, uint32_t* outD
         Render_SetReplayIsolation(false);
         g_gx = gxSaved;
         NativeTransform::SyncRegsFromMirror(); // A94: bulk g_gx restore
+        NativeBP::SyncFromMirror(); // A97: bulk g_gx.bp restore
         memcpy(Render_TmemPtr(), tmemSaved.data(), tmemSaved.size());
         memcpy(g_tevKonst, tevSaved, sizeof(tevSaved));
         if (applyRam) RestoreGuest(ramSaves);
@@ -1770,6 +1777,7 @@ bool A2c_DecoupledMidPresent(float alpha, uint32_t* outColorHash, uint32_t* outD
 
     g_gx = pkt.gxStart;
     NativeTransform::SyncRegsFromMirror(); // A94: bulk g_gx restore
+    NativeBP::SyncFromMirror(); // A97: bulk g_gx.bp restore
     Render_ResetHostDrawState();
     bool began = false;
     if (a3uSeg)
@@ -1802,6 +1810,7 @@ bool A2c_DecoupledMidPresent(float alpha, uint32_t* outColorHash, uint32_t* outD
         if (const GXState* gxP = (const GXState*)A3u_GxAtPlayer())
             g_gx = *gxP;
             NativeTransform::SyncRegsFromMirror(); // A94: bulk g_gx restore
+            NativeBP::SyncFromMirror(); // A97: bulk g_gx.bp restore
         const uint8_t* planPtr = nullptr;
         size_t planBytes = 0;
         if (A3u_EnsureSparsePlan(pkt.summary.xfbIndex, pkt.cmd.data(), pkt.cmd.size(), &planPtr,
