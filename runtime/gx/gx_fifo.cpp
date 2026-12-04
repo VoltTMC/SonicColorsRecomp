@@ -709,13 +709,29 @@ static void GpuThread()
         size_t w = s_ringW.load(std::memory_order_acquire);
         if (w == r)
         {
+            // A99: typed Imm/idx cmds can be ready after the ring has caught up
+            // (SkipPipeBytes does not advance localW/ringW). Drain them before sleep;
+            // otherwise WakeGpu alone leaves the GPU looping on an empty ring forever
+            // while typedPending>0 and the guest waits for PE/CP effects.
+            if (GfxNative_TypedReady(s_fifoDecodedW))
+            {
+                std::lock_guard lk(s_gpuLock);
+                ProcessFifoAndTyped();
+                if (s_cpuWaiting.load()) s_cpuWake->Set();
+                continue;
+            }
             if (s_cpuWaiting.load()) s_cpuWake->Set();
             // brief spin before sleeping: commands usually arrive in quick bursts
-            for (int i = 0; i < 2000 && s_ringW.load(std::memory_order_acquire) == r; i++) YieldProcessor();
-            if (s_ringW.load(std::memory_order_acquire) == r)
+            for (int i = 0; i < 2000 && s_ringW.load(std::memory_order_acquire) == r &&
+                            !GfxNative_TypedReady(s_fifoDecodedW);
+                 i++)
+                YieldProcessor();
+            if (s_ringW.load(std::memory_order_acquire) == r && !GfxNative_TypedReady(s_fifoDecodedW))
             {
                 s_gpuSleeping.store(true);
-                if (s_ringW.load(std::memory_order_acquire) == r) s_gpuWake->Wait(2);
+                // Recheck after publishing sleep flag so Publish/WakeGpu cannot race past us.
+                if (s_ringW.load(std::memory_order_acquire) == r && !GfxNative_TypedReady(s_fifoDecodedW))
+                    s_gpuWake->Wait(2);
                 s_gpuSleeping.store(false);
             }
             continue;
@@ -734,6 +750,7 @@ static void GpuThread()
         // Pre-A84 drained against the ring publish watermark *before* ProcessFifo, so
         // direct indexed XF could read stale CP_ARRAY_BASE/STRIDE from the same batch.
         ProcessFifoAndTyped();
+        if (s_cpuWaiting.load()) s_cpuWake->Set();
     }
 }
 
@@ -746,7 +763,8 @@ void GX_ReplayCommands(const uint8_t* data, size_t n)
 static inline void Publish()
 {
     s_ringW.store(s_localW, std::memory_order_release);
-    if (s_gpuSleeping.load()) s_gpuWake->Set();
+    // A99: unconditional wake — see GX_FifoWakeGpu.
+    if (s_threadStarted) s_gpuWake->Set();
 }
 
 // Blocks until the GPU thread has executed everything written so far. The returned
@@ -757,10 +775,21 @@ std::unique_lock<std::mutex> GX_SyncGPU()
     extern void Perf_OnGxSyncBegin();
     extern void Perf_OnGxSyncEnd();
     Perf_OnGxSyncBegin();
-    Publish();
+    // Pad incomplete gather then publish — bare Publish left localW-ringW gaps that
+    // PE pollers only closed after A98; SyncGPU must close them too.
+    GX_FifoPublishPending();
     s_cpuWaiting++;
-    while (s_ringR.load(std::memory_order_acquire) != s_localW)
+    for (;;)
     {
+        const size_t target = s_localW;
+        while (s_ringR.load(std::memory_order_acquire) != target)
+        {
+            s_gpuWake->Set();
+            s_cpuWake->Wait(1);
+        }
+        // A99: ring catch-up is not full GPU sync. SkipPipeBytes-backed typed cmds
+        // can remain ready with ringW==ringR; wait until the typed queue is empty.
+        if (GfxNative_TypedPending() == 0) break;
         s_gpuWake->Set();
         s_cpuWake->Wait(1);
     }
@@ -854,8 +883,7 @@ void GPFifo_Write32(uint32_t v) { uint8_t b[4] = { (uint8_t)(v >> 24), (uint8_t)
 // presenting.
 void GX_FlushPipe()
 {
-    if (s_threadStarted) Publish();
-    else ProcessFifo();
+    GX_FifoPublishPending();
 }
 
 // Starts the GPU thread (after the renderer is initialised).
@@ -895,8 +923,15 @@ GXFifoLiveness GX_FifoLiveness()
     L.ringW = s_ringW.load(std::memory_order_acquire);
     L.ringR = s_ringR.load(std::memory_order_acquire);
     L.decodedW = s_fifoDecodedW;
+    L.gatherCount = s_gatherCount;
     L.cpuWaiting = s_cpuWaiting.load(std::memory_order_relaxed);
     L.gpuSleeping = s_gpuSleeping.load(std::memory_order_relaxed) ? 1 : 0;
+    {
+        std::lock_guard lk(s_peMutex);
+        L.peFinishInt = s_peFinishInt ? 1 : 0;
+        L.peTokenInt = s_peTokenInt ? 1 : 0;
+        L.peIntCtrl = s_peIntCtrl;
+    }
     return L;
 }
 void GX_FifoPublishPending()
@@ -926,7 +961,9 @@ void GX_FifoSkipPipeBytes(uint32_t bytes)
 bool GX_FifoRecordingToRAM() { return RecordingToRAM(); }
 void GX_FifoWakeGpu()
 {
-    if (s_threadStarted && s_gpuSleeping.load()) s_gpuWake->Set();
-    else if (!s_threadStarted)
-        ProcessFifo();
+    // A99: always signal when the GPU thread exists. Gating on s_gpuSleeping lost
+    // wakeups when typed work was published between the empty-ring check and the
+    // sleep-flag store (producer saw sleeping=0 and skipped Set).
+    if (s_threadStarted) s_gpuWake->Set();
+    else ProcessFifo();
 }

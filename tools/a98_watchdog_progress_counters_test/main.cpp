@@ -10,8 +10,11 @@ int main() {
         std::ifstream in(p);
         if (!in) continue;
         std::string s((std::istreambuf_iterator<char>(in)), {});
-        if (s.find("A98-liveness") == std::string::npos) return Fail("missing A98-liveness log");
+        // A99 extended the stall line; accept A99 tag (supersedes A98-liveness).
+        if (s.find("A99-liveness") == std::string::npos && s.find("A98-liveness") == std::string::npos)
+            return Fail("missing A98/A99-liveness log");
         if (s.find("fifoW") == std::string::npos) return Fail("fifoW");
+        if (s.find("typedPending") == std::string::npos) return Fail("typedPending");
         std::printf("scr_a98_watchdog_progress_counters_test OK\n");
         return 0;
     }

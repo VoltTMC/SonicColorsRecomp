@@ -7,6 +7,12 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # XAUTHORITY is required for some SDL/X11 fallbacks even under Wayland.
 XA="${XAUTHORITY:-}"
 if [[ -z "$XA" && -f "$HOME/.Xauthority" ]]; then XA="$HOME/.Xauthority"; fi
+# Plasma/other compositors often keep the cookie under $XDG_RUNTIME_DIR/xauth_*.
+if [[ -z "$XA" || ! -f "$XA" ]]; then
+  for f in "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"/xauth_*; do
+    if [[ -f "$f" ]]; then XA="$f"; break; fi
+  done
+fi
 exec env -i \
   HOME="$HOME" USER="${USER:-$(id -un)}" \
   DISPLAY="${DISPLAY:-:0}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" \

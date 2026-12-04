@@ -171,15 +171,27 @@ void EnsureFlags()
 bool ReserveSlot(uint32_t& outW)
 {
     GX_FifoPublishPending();
-    uint32_t w = s_typedW.load(std::memory_order_relaxed);
-    uint32_t r = s_typedR.load(std::memory_order_acquire);
-    if (w - r >= kTypedCap)
+    // A99: never take s_gpuLock while waiting for typed space — holding the lock
+    // prevents GpuThread from draining the typed queue (especially on an empty ring).
+    for (int attempt = 0; attempt < 256; attempt++)
     {
-        auto lk = GX_SyncGPU();
-        (void)lk;
-        r = s_typedR.load(std::memory_order_acquire);
-        if (w - r >= kTypedCap) return false;
+        const uint32_t w = s_typedW.load(std::memory_order_relaxed);
+        const uint32_t r = s_typedR.load(std::memory_order_acquire);
+        if (w - r < kTypedCap)
+        {
+            outW = w;
+            return true;
+        }
+        GX_FifoPublishPending();
+        GX_FifoWakeGpu();
+        for (int y = 0; y < 256 && (s_typedW.load(std::memory_order_relaxed) -
+                                    s_typedR.load(std::memory_order_acquire)) >= kTypedCap;
+             y++)
+            YieldProcessor();
     }
+    const uint32_t w = s_typedW.load(std::memory_order_relaxed);
+    const uint32_t r = s_typedR.load(std::memory_order_acquire);
+    if (w - r >= kTypedCap) return false;
     outW = w;
     return true;
 }
@@ -588,6 +600,14 @@ bool GfxNative_DecodeProfEnabled()
 {
     EnsureFlags();
     return s_decodeProf != 0;
+}
+
+bool GfxNative_TypedReady(size_t fifoBytesDecoded)
+{
+    const uint32_t r = s_typedR.load(std::memory_order_relaxed);
+    const uint32_t w = s_typedW.load(std::memory_order_acquire);
+    if (r == w) return false;
+    return s_typed[r % kTypedCap].afterFifoW <= fifoBytesDecoded;
 }
 
 uint32_t GfxNative_TypedPending()

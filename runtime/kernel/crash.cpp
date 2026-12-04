@@ -145,11 +145,13 @@ static void WatchdogThread()
                 const GXFifoLiveness fl = GX_FifoLiveness();
                 const NativeBP::Stats& bp = NativeBP::GetStats();
                 const NativeTransform::Stats& xf = NativeTransform::GetStats();
-                LOG_INFO("A98-liveness: xfb={} fifoW={} ringW={} ringR={} decodedW={} "
-                         "cpuWait={} gpuSleep={} typedPending={} "
+                LOG_INFO("A99-liveness: xfb={} fifoW={} ringW={} ringR={} decodedW={} "
+                         "gather={} cpuWait={} gpuSleep={} typedPending={} "
+                         "peFin={} peTok={} peCtrl={:x} "
                          "bpWrites={} bpGen={} xfRegW={} xfMemW={}",
                          g_framesPresented, fl.localW, fl.ringW, fl.ringR, fl.decodedW,
-                         fl.cpuWaiting, fl.gpuSleeping, GfxNative_TypedPending(),
+                         fl.gatherCount, fl.cpuWaiting, fl.gpuSleeping, GfxNative_TypedPending(),
+                         fl.peFinishInt, fl.peTokenInt, fl.peIntCtrl,
                          bp.writes, bp.generation, xf.regWrites, xf.writes);
             }
             LOG_INFO("  exceptions: ext={} dec={}  PI cause={:08x} mask={:08x}  VI fields={}  curThread={:08x}", g_excCount[4], g_excCount[8],

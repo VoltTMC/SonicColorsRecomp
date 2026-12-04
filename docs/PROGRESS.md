@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-04 — A99: GPU FIFO liveness (typed-ready drain / SyncGPU)
+
+**Direct `main`.** Fixed host FIFO/GPU sleep invariants: empty-ring drains typed-ready; `GX_SyncGPU` pads gather and waits for typed empty; unconditional wake; `ReserveSlot` no longer holds `s_gpuLock` while typed full. Watchdog `A99-liveness` (+gather/PE). Tests `scr_a99_*` (Linux + Wine) + A98/A97–A5p regression. RTX: `--vk-smoke` OK; 6 TR1 outdoor attempts all stall with **legitimate** drained idle (`gpuSleep=1`, `typedPending=0`, `gather=0`) — guest softlock remains (0/6 ≥10k; A98’s 10201 not counted). Evidence `out/a99_repro/`. Docs `A99_GPU_FIFO_LIVENESS.md`. No FPS claim; Win Vulkan **UNVERIFIED**.
+
 ## 2026-12-04 — A98: runtime liveness (A97 XFB hang)
 
 **Direct `main`.** Fixed A97 deterministic ~1293-XFB hang: BP `PrepareWord`→`Flush`→`CommitReg` (no cull-all before pending flush). PE status read publishes incomplete gather + sync. Watchdog `A98-liveness` counters. Tests `scr_a98_*` (Linux + Wine). RTX: `--vk-smoke` OK; one TR1 run to **10201** XFB outdoor; intermittent drained-FIFO softlock remains (retries stopped for wall-time). Evidence `out/a98_repro/`. Docs `A98_RUNTIME_LIVENESS.md`. No FPS claim; Win Vulkan **UNVERIFIED**.

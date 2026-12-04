@@ -121,15 +121,19 @@ void GX_ReplayCommands(const uint8_t* data, size_t n);
 // Blocks until GPU thread drains; returned lock keeps GPU idle for renderer work.
 std::unique_lock<std::mutex> GX_SyncGPU();
 
-// A98: watchdog / liveness — FIFO ring + decode watermarks (no side effects).
+// A98/A99: watchdog / liveness — FIFO ring + decode watermarks (no side effects).
 struct GXFifoLiveness
 {
     size_t localW = 0;
     size_t ringW = 0;
     size_t ringR = 0;
     size_t decodedW = 0;
+    uint32_t gatherCount = 0; // incomplete write-gather group (incl. SkipPipeBytes)
     int cpuWaiting = 0;
     int gpuSleeping = 0;
+    int peFinishInt = 0;
+    int peTokenInt = 0;
+    uint16_t peIntCtrl = 0;
 };
 GXFifoLiveness GX_FifoLiveness();
 

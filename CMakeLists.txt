@@ -1471,6 +1471,30 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A99: GPU/FIFO liveness — typed-ready drain, SyncGPU typed wait, wake protocol.
+    foreach(a99_t scr_a99_typed_ready_empty_ring_drain_test
+                  scr_a99_syncgpu_waits_typed_test
+                  scr_a99_wake_before_sleep_flag_test
+                  scr_a99_reserve_slot_no_gpu_lock_test
+                  scr_a99_idle_sleep_legitimate_test
+                  scr_a99_pe_gather_a98_regression_test)
+        string(REPLACE "scr_" "" a99_dir "${a99_t}")
+        add_executable(${a99_t} EXCLUDE_FROM_ALL tools/${a99_dir}/main.cpp)
+        target_include_directories(${a99_t} PRIVATE runtime)
+        if(LINUX)
+            target_compile_options(${a99_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a99_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_compile_options(${a99_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a99_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a99_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A98: BP Flush-before-commit liveness + watchdog progress counters.
     set(SCR_A98_BP_SRCS runtime/render/native_bp.cpp ${SCR_A88_PIPE_SRCS})
     foreach(a98_t scr_a98_bp_flush_before_commit_test

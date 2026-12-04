@@ -229,6 +229,11 @@ bool GfxNative_PeekTypedAfterFifoW(size_t& outAfterFifoW);
 // A98: typed queue depth (W-R) for watchdog liveness.
 uint32_t GfxNative_TypedPending();
 
+// A99: true if the typed head is ready to apply at the given decoded watermark
+// (afterFifoW <= fifoBytesDecoded). Used so the GPU thread does not sleep while
+// typed-only work remains after the FIFO ring has caught up.
+bool GfxNative_TypedReady(size_t fifoBytesDecoded);
+
 void GfxNative_NoteGather(uint64_t bytes, uint64_t ns);
 // topLevel: false when RunCommands is executing a display list body.
 void GfxNative_NoteDecode(uint64_t bytes, uint64_t cmds, uint64_t ns, bool topLevel);
