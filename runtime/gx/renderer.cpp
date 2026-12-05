@@ -909,16 +909,36 @@ static bool FlushVulkan()
     const uint32_t bm = NativeBP::Cmode0();
     batch.pixelFormat = (uint8_t)NativeBP::PixelFormat();
     // A91/A97: typed pipeline from NativeBP semantic state (no live g_gx.bp decode).
+    // A111: reuse last Flush StateSnapshot when PipelineGeneration is unchanged
+    // (NativeBP already rebuilds s_live.pipe only on pipeline-semantic BP deltas).
+    static uint64_t s_flushPipeGen = 0;
+    static NativePipeline::StateSnapshot s_flushPipeSnap{};
+    static int s_pipeSnapReuse = -1;
+    if (s_pipeSnapReuse < 0)
+    {
+        const char* e = std::getenv("SCR_A111_PIPE_SEAL_REUSE");
+        s_pipeSnapReuse = (e && e[0] == '0') ? 0 : 1;
+    }
     if (g_dbgNoDepth)
     {
         NativePipeline::CaptureStateSnapshot((uint16_t)(bm & 0xFFFF), (uint8_t)(zm & 0x1F), cullKey,
                                              batch.pixelFormat, batch.pipelineSnap);
+        s_flushPipeSnap = batch.pipelineSnap;
+        s_flushPipeGen = NativeBP::PipelineGeneration();
+    }
+    else if (s_pipeSnapReuse && s_flushPipeSnap.sealed &&
+             NativeBP::PipelineGeneration() == s_flushPipeGen)
+    {
+        batch.pipelineSnap = s_flushPipeSnap;
+        NativeRender_NotePipeSnapGenReuse();
     }
     else
     {
         batch.pipelineSnap = NativeBP::PipelineSnap();
         // Cull early-out at Flush uses the same GEN_MODE bits NativeBP lowered.
         batch.pipelineSnap.cull = NativePipeline::FromGxCullBits(cullKey);
+        s_flushPipeSnap = batch.pipelineSnap;
+        s_flushPipeGen = NativeBP::PipelineGeneration();
     }
     // Legacy diagnostic fields (packet dumps / older tests) — derived from same capture inputs.
     batch.depthTest = batch.pipelineSnap.depthTest != 0;

@@ -36,6 +36,7 @@ uint64_t s_xfSnapGen = 0;
 bool s_xfSnapValid = false;
 int s_xfSealReuse = -1; // SCR_A109_XF_SEAL_REUSE (default on)
 int s_matSealReuse = -1; // SCR_A110_MAT_SEAL_REUSE (default on)
+int s_pipeSealReuse = -1; // SCR_A111_PIPE_SEAL_REUSE (default on)
 
 bool XfSealReuseEnabled()
 {
@@ -56,6 +57,33 @@ bool MatSealReuseEnabled()
     }
     return s_matSealReuse != 0;
 }
+
+bool PipeSealReuseEnabled()
+{
+    if (s_pipeSealReuse < 0)
+    {
+        const char* e = std::getenv("SCR_A111_PIPE_SEAL_REUSE");
+        s_pipeSealReuse = (e && e[0] == '0') ? 0 : 1;
+    }
+    return s_pipeSealReuse != 0;
+}
+
+// A111: last interned Description + complete identity inputs (not BP generation alone).
+struct StickyPipeSeal
+{
+    bool valid = false;
+    NativePipeline::StateSnapshot snap{};
+    const NativeShader::Program* shader = nullptr;
+    uint64_t shaderHash = 0;
+    uint64_t layoutHash = 0;
+    const NativeVertex::Layout* layout = nullptr;
+    NativeDraw::Topology topology = NativeDraw::Topology::TriangleList;
+    NativeRenderTarget::ColorFormat colorFormat = NativeRenderTarget::ColorFormat::B8G8R8A8_Unorm;
+    NativeRenderTarget::DepthFormat depthFormat = NativeRenderTarget::DepthFormat::D32_Sfloat;
+    uint8_t sampleCount = 1;
+    const NativePipeline::Description* desc = nullptr;
+};
+StickyPipeSeal s_stickyPipe{};
 
 uint64_t MonoNsPacket()
 {
@@ -1154,7 +1182,10 @@ void NativeRender_ResetStats()
     s_xfSnapSrc = nullptr;
     s_xfSnapGen = 0;
     s_xfSnapValid = false;
+    s_stickyPipe = {};
 }
+
+void NativeRender_NotePipeSnapGenReuse() { s_stats.pipeSnapGenReuse++; }
 
 bool NativeRender_XfIsSealed(const GfxDrawBatch& batch) { return batch.xfmem == s_xfSnap; }
 
@@ -1293,6 +1324,26 @@ uint64_t Fnv1a64Keys(const void* data, size_t n)
     return h;
 }
 
+bool StickyPipeMatches(const GfxDrawBatch& batch, NativeDraw::Topology topo,
+                       NativeRenderTarget::ColorFormat colorFmt,
+                       NativeRenderTarget::DepthFormat depthFmt, uint8_t samples)
+{
+    if (!s_stickyPipe.valid || !s_stickyPipe.desc) return false;
+    if (!(batch.pipelineSnap == s_stickyPipe.snap)) return false;
+    if (batch.nativeShader != s_stickyPipe.shader) return false;
+    if (!batch.nativeVertexLayout || !s_stickyPipe.layout) return false;
+    const uint64_t lh = NativeVertex::Hash(*batch.nativeVertexLayout);
+    if (lh != s_stickyPipe.layoutHash) return false;
+    if (batch.nativeVertexLayout != s_stickyPipe.layout &&
+        !(*batch.nativeVertexLayout == *s_stickyPipe.layout))
+        return false;
+    if (topo != s_stickyPipe.topology) return false;
+    if (colorFmt != s_stickyPipe.colorFormat || depthFmt != s_stickyPipe.depthFormat ||
+        samples != s_stickyPipe.sampleCount)
+        return false;
+    return true;
+}
+
 bool SealPipeline(GfxDrawBatch& batch)
 {
     if (batch.indexCount == 0)
@@ -1312,6 +1363,27 @@ bool SealPipeline(GfxDrawBatch& batch)
         return false;
     }
 
+    const NativeDraw::Topology topo = batch.nativeDraw->topology;
+    NativeRenderTarget::ColorFormat colorFmt = NativeRenderTarget::ColorFormat::B8G8R8A8_Unorm;
+    NativeRenderTarget::DepthFormat depthFmt = NativeRenderTarget::DepthFormat::D32_Sfloat;
+    uint8_t samples = 1;
+    if (const NativeRenderTarget::Target* rt = NativeRenderTarget::CurrentPrimary())
+    {
+        colorFmt = rt->compat.colorFormat;
+        depthFmt = rt->compat.depthFormat;
+        samples = rt->compat.sampleCount ? rt->compat.sampleCount : 1;
+    }
+
+    // A111: complete Description identity sticky reuse — Intern already hits ~99.9%;
+    // sealPipeMs is dominated by repeated FromSealedBatch + Intern hash/eq per draw.
+    if (PipeSealReuseEnabled() &&
+        StickyPipeMatches(batch, topo, colorFmt, depthFmt, samples))
+    {
+        batch.nativePipeline = s_stickyPipe.desc;
+        s_stats.pipeStickyReuse++;
+        return true;
+    }
+
     // A87: module-cache / pipeline identity from sealed NativeShader IR hashes when present.
     // Impossible guest keys (FromGxKeys fail) keep GX-key hashes so pipeline seal still works;
     // Vulkan then skips the draw (no GX-key GLSL compile).
@@ -1322,19 +1394,42 @@ bool SealPipeline(GfxDrawBatch& batch)
 
     NativePipeline::Description desc{};
     std::string err;
+    const uint64_t tFb0 = MonoNsPacket();
     if (!NativePipeline::FromSealedBatch(batch, vsH, psH, desc, &err))
     {
+        s_stats.sealPipeFromBatchNs += MonoNsPacket() - tFb0;
         s_stats.pipeSealFails++;
         ClearGeomPointers(batch);
         return false;
     }
+    s_stats.sealPipeFromBatchNs += MonoNsPacket() - tFb0;
+
     const uint64_t beforeHits = NativePipeline::GetStats().internHits;
     const uint64_t beforeMiss = NativePipeline::GetStats().internMisses;
+    const uint64_t tIn0 = MonoNsPacket();
     batch.nativePipeline = NativePipeline::Intern(desc);
+    s_stats.sealPipeInternNs += MonoNsPacket() - tIn0;
     if (NativePipeline::GetStats().internHits > beforeHits) s_stats.pipeInternHits++;
     if (NativePipeline::GetStats().internMisses > beforeMiss) s_stats.pipeInternMisses++;
     s_stats.pipeUnique = NativePipeline::GetStats().uniqueDescriptions;
     s_stats.pipeSeals++;
+    if (PipeSealReuseEnabled())
+        s_stats.pipeStickyMiss++;
+
+    if (PipeSealReuseEnabled() && batch.nativePipeline)
+    {
+        s_stickyPipe.valid = true;
+        s_stickyPipe.snap = batch.pipelineSnap;
+        s_stickyPipe.shader = batch.nativeShader;
+        s_stickyPipe.shaderHash = batch.nativeShader ? NativeShader::Hash(*batch.nativeShader) : 0;
+        s_stickyPipe.layout = batch.nativeVertexLayout;
+        s_stickyPipe.layoutHash = NativeVertex::Hash(*batch.nativeVertexLayout);
+        s_stickyPipe.topology = topo;
+        s_stickyPipe.colorFormat = colorFmt;
+        s_stickyPipe.depthFormat = depthFmt;
+        s_stickyPipe.sampleCount = samples;
+        s_stickyPipe.desc = batch.nativePipeline;
+    }
     return true;
 }
 } // namespace

@@ -54,6 +54,8 @@ struct NativeRenderStats
     uint64_t sealGeomNs = 0;
     uint64_t sealMatNs = 0;
     uint64_t sealPipeNs = 0;
+    uint64_t sealPipeFromBatchNs = 0; // A111: FromSealedBatch exclusive
+    uint64_t sealPipeInternNs = 0;    // A111: Intern exclusive
     uint64_t drawFails = 0;
 
     uint64_t geomSeals = 0;
@@ -169,6 +171,10 @@ struct NativeRenderStats
     uint64_t pipeUnique = 0;
     uint64_t pipeInternHits = 0;
     uint64_t pipeInternMisses = 0;
+    // A111: sticky Description reuse (skip FromSealedBatch+Intern when inputs match)
+    uint64_t pipeStickyReuse = 0;
+    uint64_t pipeStickyMiss = 0;
+    uint64_t pipeSnapGenReuse = 0; // Flush: PipelineSnap copy skipped (same pipelineGeneration)
 
     // A7l: complete native draw packet
     uint64_t packetSeals = 0;
@@ -192,6 +198,8 @@ struct NativeRenderStats
 
 const NativeRenderStats& NativeRender_Stats();
 void NativeRender_ResetStats();
+// A111: Flush reused last StateSnapshot (same NativeBP::PipelineGeneration).
+void NativeRender_NotePipeSnapGenReuse();
 
 bool NativeRender_SealDrawBatch(GfxDrawBatch& batch);
 

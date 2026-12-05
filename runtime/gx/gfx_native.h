@@ -80,6 +80,11 @@ bool GfxNative_XfSealReuseEnabled();
 // =0 restores the A109 ParamsMatchSlot check that required batch.hasShaderParams.
 bool GfxNative_MatSealReuseEnabled();
 
+// A111: SCR_A111_PIPE_SEAL_REUSE — SealPipeline reuses the last interned Description when
+// StateSnapshot + shader + layoutHash + topology + RT formats match (complete identity).
+// Default ON; =0 always FromSealedBatch+Intern.
+bool GfxNative_PipeSealReuseEnabled();
+
 // A83/A85/A93: canonical indexed-XF command both paths produce before native apply.
 // Direct: EnqueueIndexedXfCmd / EnqueueXfIdx. FIFO/DL: LoadIndexedXF → MakeFromFifo.
 // A93: CP base/stride/guestEa are filled by ResolveIndexedXfCp at ordered apply time

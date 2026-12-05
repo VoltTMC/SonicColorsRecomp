@@ -68,6 +68,7 @@ int s_xfImmIdenticalSkip = -1;
 int s_xfImmFifoBeFuse = -1;
 int s_xfSealReuse = -1; // A109 SCR_A109_XF_SEAL_REUSE
 int s_matSealReuse = -1; // A110 SCR_A110_MAT_SEAL_REUSE
+int s_pipeSealReuse = -1; // A111 SCR_A111_PIPE_SEAL_REUSE
 int s_prof = -1;
 int s_decodeProf = -1;
 
@@ -232,6 +233,14 @@ void EnsureFlags()
         if (s_matSealReuse)
             LOG_INFO("A110: MAT_SEAL_REUSE=1 (default) — MaterialIsSealed matches without pre-filled "
                      "shaderParams (vs/ps equality); skips redundant FromLegacyConstants/IR");
+    }
+    if (s_pipeSealReuse < 0)
+    {
+        const char* e = std::getenv("SCR_A111_PIPE_SEAL_REUSE");
+        s_pipeSealReuse = (e && e[0] == '0') ? 0 : 1;
+        if (s_pipeSealReuse)
+            LOG_INFO("A111: PIPE_SEAL_REUSE=1 (default) — SealPipeline sticky Description reuse when "
+                     "StateSnapshot+shader+layout+topo+RT match; Flush skips PipelineSnap copy on same gen");
     }
     if (s_prof < 0)
     {
@@ -693,6 +702,12 @@ bool GfxNative_MatSealReuseEnabled()
     return s_matSealReuse != 0;
 }
 
+bool GfxNative_PipeSealReuseEnabled()
+{
+    EnsureFlags();
+    return s_pipeSealReuse != 0;
+}
+
 bool GfxNative_ProfEnabled()
 {
     EnsureFlags();
@@ -810,6 +825,13 @@ void GfxNative_LogStats(const char* tag)
                  matOps ? (100.0 * (double)nr.matAlreadySealed / (double)matOps) : 0.0, nr.paramSeals,
                  nr.sealXfNs / 1e6, nr.sealGeomNs / 1e6, nr.sealMatNs / 1e6, nr.sealPipeNs / 1e6,
                  nr.xfSealMissGen, nr.xfSealMissPtr, nr.xfSealMissFirst);
+        const uint64_t pipeOps = nr.pipeStickyReuse + nr.pipeStickyMiss;
+        LOG_INFO("A111-{}: pipeStickyReuse={} pipeStickyMiss={} stickyPct={:.1f}% pipeSnapGenReuse={} "
+                 "fromBatchMs={:.1f} internMs={:.1f} sealPipeMs={:.1f} pipeSeals={} pipeInternHit/miss={}/{}",
+                 tag ? tag : "stats", nr.pipeStickyReuse, nr.pipeStickyMiss,
+                 pipeOps ? (100.0 * (double)nr.pipeStickyReuse / (double)pipeOps) : 0.0,
+                 nr.pipeSnapGenReuse, nr.sealPipeFromBatchNs / 1e6, nr.sealPipeInternNs / 1e6,
+                 nr.sealPipeNs / 1e6, nr.pipeSeals, nr.pipeInternHits, nr.pipeInternMisses);
     }
     LOG_INFO("A5k-{}: flushIdx={} flushOther={} empty={} nonEmpty={} batches={} verts={} idx={} "
              "maxV={} maxI={} texDecMs={:.1f} texSkip={} texMaps={} prepMs={:.1f} submitMs={:.1f} "

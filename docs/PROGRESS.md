@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-05 — A111: Pipeline sticky Description reuse
+
+**Direct `main`.** Post-A110: `sealPipeMs` ~432 ms dominated by repeated `FromSealedBatch` (~214 ms) despite Intern hits ~99.9%. NativeBP already generation-gates `StateSnapshot` rebuild. Shipped default-on `SCR_A111_PIPE_SEAL_REUSE` — sticky interned Description when snap+shader+layout+topo+RT match; Flush skips PipelineSnap copy on same `PipelineGeneration`. Matched ~80 Mi RTX: **sealPipeMs −74%** (432→112); **stickyPct 88.9%**; **submitSealMs −36%**; **xfImmMs −19%**. Tests `scr_a111_*` + 218 regression; MinGW + Wine OK. A105 cyan absent; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A111_NATIVE_PIPELINE_SNAPSHOT_REUSE.md`. Evidence `out/a111_repro/`.
+
 ## 2026-12-05 — A110: Material seal reuse (Flush hasShaderParams)
 
 **Direct `main`.** Post-A109 audit: `sealMatMs`/`sealPipeMs` dominate SealDrawBatch; XF misses are gen-driven (`xfMissPtr=0`). Root cause: `ParamsMatchSlot` required `batch.hasShaderParams`, but Flush never pre-fills Parameters → `matAlreadySealed` always 0. Shipped default-on `SCR_A110_MAT_SEAL_REUSE` — vs/ps equality implies derived params; ApplyMaterialSlot on reuse. Matched ~80 Mi RTX: **matReusePct 0→9.6%**, **sealMatMs −7.6%**, **submitSealMs −2.2%**; outdoor tails ~52% matAlready. Deferred Execute still unsafe. Tests `scr_a110_*` + regression; MinGW + Wine. A105 cyan absent on early shots; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A110_NATIVE_DRAW_SUBMISSION_CPU_OPTIMISATION.md`. Evidence `out/a110_repro/`.

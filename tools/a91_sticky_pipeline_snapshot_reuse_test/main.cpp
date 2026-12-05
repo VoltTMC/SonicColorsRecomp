@@ -66,11 +66,14 @@ static GfxDrawBatch Make()
 int main()
 {
     NativePipeline::ResetStats();
+    NativeRender_ResetStats();
     GfxDrawBatch a = Make();
     GfxDrawBatch b = Make();
     if (!NativeRender_SealDrawBatch(a) || !NativeRender_SealDrawBatch(b)) return Fail("seal");
     if (!a.nativePipeline || a.nativePipeline != b.nativePipeline) return Fail("intern share");
-    if (NativePipeline::GetStats().internHits < 1) return Fail("hit");
+    // A111 sticky Description reuse skips Intern on the second seal; Intern hit or sticky hit both OK.
+    if (NativePipeline::GetStats().internHits < 1 && NativeRender_Stats().pipeStickyReuse < 1)
+        return Fail("hit");
 
     std::printf("scr_a91_sticky_pipeline_snapshot_reuse_test OK\n");
     return 0;
