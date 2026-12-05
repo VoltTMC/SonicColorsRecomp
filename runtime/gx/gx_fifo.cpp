@@ -175,31 +175,79 @@ static void LoadCPReg(uint8_t reg, uint32_t v)
 
 void Render_Flush();
 
-static void LoadXF(uint32_t addr, uint32_t count, const uint8_t* data)
+void GX_ApplyXfImmHost(uint32_t addr, uint32_t count, const uint32_t* hostWords, bool fromTyped)
 {
-    // A104: Render_HasPendingDraw() matches Flush()'s non-empty submit gate (!s_indices.empty()).
-    // FlushVulkan binds NativeTransform::FloatMem() at seal time; pending indices therefore
-    // require a barrier before XF mutation. Empty index accum means Flush would only call
-    // ClearVertexAccum — safe to skip under SCR_A104_XF_IMM_FLUSH_SKIP (default ON).
+    if (!hostWords || count == 0) return;
+
+    // A107: early identical short-circuit — no Flush, no WriteWords walk, no OnXF.
+    // Safe even with pending geometry: XF contents are unchanged, so sealed draws still
+    // observe the same NativeTransform::FloatMem() they already depend on.
+    if (GfxNative_XfImmIdenticalSkipEnabled())
+    {
+        bool identical = false;
+        if (addr < 0x1000 && addr + count <= 0x1000)
+        {
+            const uint32_t* cur = NativeTransform::WordMem() + addr;
+            identical = std::memcmp(cur, hostWords, count * sizeof(uint32_t)) == 0;
+        }
+        else if (addr >= 0x1000 && addr + count <= 0x1100)
+        {
+            const uint32_t* cur = NativeTransform::RegWordMem() + (addr - 0x1000);
+            identical = std::memcmp(cur, hostWords, count * sizeof(uint32_t)) == 0;
+        }
+        if (identical)
+        {
+            GfxNative_NoteXfImmFlush(true); // no flush entered
+            GfxNative_NoteXfImmApply(true, true);
+            return;
+        }
+    }
+
+    // A104 empty-flush skip on FIFO 0x10; A107 extends the same gate to typed Imm XF.
+    const bool flushSkipOk =
+        fromTyped ? GfxNative_XfImmIdenticalSkipEnabled() : GfxNative_XfImmFlushSkipEnabled();
     const bool pending = Render_HasPendingDraw();
-    if (pending || !GfxNative_XfImmFlushSkipEnabled())
+    if (pending || !flushSkipOk)
     {
         GfxNative_NoteXfImmFlush(false);
         Render_Flush();
     }
     else
         GfxNative_NoteXfImmFlush(true);
+
     // A86/A94: XF mem + XF regs through NativeTransform (mirrors g_gx).
-    for (uint32_t i = 0; i < count; i++)
+    bool changed = false;
+    if (addr < 0x1000 && addr + count <= 0x1000)
+        changed = NativeTransform::WriteWords(addr, count, hostWords);
+    else if (addr >= 0x1000 && addr + count <= 0x1100)
+        changed = NativeTransform::WriteRegWords(addr, count, hostWords);
+    else
     {
-        const uint32_t a = addr + i;
-        const uint32_t v = BE32(data + 4 * i);
-        if (a < 0x1000)
-            NativeTransform::WriteWords(a, 1, &v);
-        else if (a < 0x1100)
-            NativeTransform::WriteRegWords(a, 1, &v);
+        for (uint32_t i = 0; i < count; i++)
+        {
+            const uint32_t a = addr + i;
+            if (a < 0x1000)
+                changed = NativeTransform::WriteWords(a, 1, &hostWords[i]) || changed;
+            else if (a < 0x1100)
+                changed = NativeTransform::WriteRegWords(a, 1, &hostWords[i]) || changed;
+        }
     }
-    Render_OnXF(addr, count, false);
+
+    // A107: skip Render_OnXF when payload is unchanged (A5i parity for Imm XF).
+    const bool skipOnXf = GfxNative_XfImmIdenticalSkipEnabled() && !changed;
+    if (!skipOnXf)
+        Render_OnXF(addr, count, false);
+    GfxNative_NoteXfImmApply(!changed, skipOnXf);
+}
+
+static void LoadXF(uint32_t addr, uint32_t count, const uint8_t* data)
+{
+    // Wire format is big-endian; convert once then share apply with typed Imm XF (A107).
+    uint32_t hostWords[16];
+    if (count > 16) count = 16;
+    for (uint32_t i = 0; i < count; i++)
+        hostWords[i] = BE32(data + 4 * i);
+    GX_ApplyXfImmHost(addr, count, hostWords, /*fromTyped=*/false);
 }
 
 void GX_ExecuteIndexedXfResolved(const GfxNativeIndexedXfCmd& cmd)

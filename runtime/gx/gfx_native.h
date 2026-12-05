@@ -58,6 +58,12 @@ bool GfxNative_BpDispatchOptEnabled();
 // when Render_HasPendingDraw() is false (same non-empty gate Flush uses). Default ON.
 bool GfxNative_XfImmFlushSkipEnabled();
 
+// A107: SCR_A107_XF_IMM_IDENTICAL_SKIP — Imm XF (FIFO 0x10 + typed ApplyXf) early-outs when
+// NativeTransform already holds the payload (memcmp): no Flush, no WriteWords, no OnXF
+// (A5i parity). Also aligns typed ApplyXf empty Flush with A104. Default ON; =0 restores
+// always-OnXF and always-Flush on typed Imm XF.
+bool GfxNative_XfImmIdenticalSkipEnabled();
+
 // A83/A85/A93: canonical indexed-XF command both paths produce before native apply.
 // Direct: EnqueueIndexedXfCmd / EnqueueXfIdx. FIFO/DL: LoadIndexedXF → MakeFromFifo.
 // A93: CP base/stride/guestEa are filled by ResolveIndexedXfCp at ordered apply time
@@ -187,6 +193,10 @@ struct GfxNativeStats
     uint64_t idxXfNoteNs = 0;         // A5j: time spent in idx Note* helpers (overhead)
     uint64_t xfImmFlushSkip = 0;      // A104: empty Render_Flush skipped for FIFO 0x10
     uint64_t xfImmFlushCall = 0;      // A104: Render_Flush actually entered for FIFO 0x10
+    uint64_t xfImmApply = 0;          // A107: Imm XF apply invocations (FIFO + typed)
+    uint64_t xfImmIdentical = 0;      // A107: payload matched NativeTransform
+    uint64_t xfImmChanged = 0;        // A107: payload differed
+    uint64_t xfImmOnXfSkip = 0;       // A107: Render_OnXF skipped (identical + opt on)
     // A5k: Render_Flush exclusive breakdown (CPU; no GPU wait attribution).
     uint64_t flushIdxOrigin = 0;      // Flush entered from ApplyIndexedXf
     uint64_t flushOtherOrigin = 0;    // Flush from other GX / draw / frame paths
@@ -262,6 +272,7 @@ void GfxNative_NoteOpcodeTimingMix(uint64_t op20, uint64_t op28, uint64_t op30, 
 void GfxNative_NoteDecodeCat(GfxDecodeCat cat, uint64_t ns);
 void GfxNative_NoteBpNop();
 void GfxNative_NoteXfImmFlush(bool skipped);
+void GfxNative_NoteXfImmApply(bool identical, bool skippedOnXf);
 void GfxNative_NoteBpDispatch(uint64_t dispatchExclusiveNs, uint64_t cmds);
 void GfxNative_NoteBpHandler(uint64_t handlerNs, uint64_t flushNs, uint64_t onBpNs);
 // A5h: FIFO/DL indexed-XF opcode accounting (op in {0x20,0x28,0x30,0x38}).

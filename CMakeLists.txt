@@ -2159,6 +2159,24 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A107: Imm XF identical OnXF skip + FIFO/typed ordering / defaults.
+    foreach(a107_t scr_a107_xf_imm_identical_skip_test
+                   scr_a107_fifo_typed_xf_ordering_test
+                   scr_a107_defaults_on_test)
+        string(REPLACE "scr_" "" a107_dir "${a107_t}")
+        add_executable(${a107_t} EXCLUDE_FROM_ALL tools/${a107_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a107_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a107_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a107_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A106: EFB→tex dest-RAM Hash64 skip + EFB/XFB semantics / defaults.
     foreach(a106_t scr_a106_efb_dest_hash_skip_test
                    scr_a106_efb_xfb_semantics_test

@@ -103,6 +103,8 @@ void Render_OnXF(uint32_t addr, uint32_t count, bool indexed = false);
 // A93: apply resolved indexed-XF cmd (CP base/stride already observed). Writes via
 // NativeTransform::WriteWords. Normal path uses GfxNative_ApplyIndexedXfCmd.
 void GX_ExecuteIndexedXfResolved(const struct GfxNativeIndexedXfCmd& cmd);
+// A107: Imm XF apply shared by FIFO 0x10 and typed EnqueueXfImm (host-endian words).
+void GX_ApplyXfImmHost(uint32_t addr, uint32_t count, const uint32_t* hostWords, bool fromTyped);
 // Compat/oracle entry: Resolve CP then ExecuteIndexedXfResolved (bumps compat counter).
 // Prefer GfxNative_ApplyIndexedXfCmd on the migrated path.
 void GX_ApplyIndexedXf(int array, uint32_t index, uint32_t size, uint32_t addr);

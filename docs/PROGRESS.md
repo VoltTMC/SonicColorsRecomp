@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-05 — A107: Imm XF identical native-ingress early-out
+
+**Direct `main`.** Post-A106 TR1 exclusive profile: Imm XF (`0x10` / typed ApplyXf) ~634 ms with ~52.5% identical payloads still paying WriteWords+OnXF; BP aggregates remain XFB-wait contaminated. Default-on `SCR_A107_XF_IMM_IDENTICAL_SKIP`: memcmp early-out (no Flush/WriteWords/OnXF); typed empty-flush aligned with A104. Matched ~80 Mi RTX: **xfImmMs −12.5%**; Imm XF flushCall **−54.8%**; topDecode **−6.9%** (no FPS claim). Tests `scr_a107_*` + 198 regression bins; MinGW + Wine OK. A105 cyan intact; A106 hash skip intact; VI/XFB softlock intermittent (`after_r2` stalled, replaced); Win Vulkan/iGPU **UNVERIFIED**. Docs `A107_NATIVE_GX_COMMAND_INGRESS.md`. Evidence `out/a107_repro/`.
+
 ## 2026-12-05 — A106: EFB→tex dest-RAM Hash64 skip
 
 **Direct `main`.** Post-A105 TR1 attribution: inclusive `bpOnBpMs` still XFB-present dominated; exclusive CPU inside EFB→tex was unused dest-RAM `Hash64` (`a7mFresh fp=0`). Default-on `SCR_A106_EFB_DEST_HASH_SKIP` skips fingerprint seal (`ramSize=0` ⇒ safe cross-frame miss). Rejected second-`Flush` skip remains reverted. Matched ~80 Mi RTX: **hashMs −100%** (226→0 ms); `bpOnBpMs` **−2.2%**; no whole-path FPS claim. Tests `scr_a106_*` + 195 regression bins; MinGW + Wine OK. A105 cyan intact; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A106_EFB_XFB_BP_HOT_PATH.md`. Evidence `out/a106_repro/`.

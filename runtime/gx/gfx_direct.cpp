@@ -63,6 +63,7 @@ int s_idxXfDispatch = -1;
 int s_idxXfFlushOpt = -1;
 int s_bpDispatch = -1;
 int s_xfImmFlushSkip = -1;
+int s_xfImmIdenticalSkip = -1;
 int s_prof = -1;
 int s_decodeProf = -1;
 
@@ -196,6 +197,14 @@ void EnsureFlags()
         if (s_xfImmFlushSkip)
             LOG_INFO("A104: XF_IMM_FLUSH_SKIP=1 (default) — ordinary FIFO 0x10 skips empty Render_Flush");
     }
+    if (s_xfImmIdenticalSkip < 0)
+    {
+        const char* e = std::getenv("SCR_A107_XF_IMM_IDENTICAL_SKIP");
+        s_xfImmIdenticalSkip = (e && e[0] == '0') ? 0 : 1;
+        if (s_xfImmIdenticalSkip)
+            LOG_INFO("A107: XF_IMM_IDENTICAL_SKIP=1 (default) — Imm XF early-out when NativeTransform "
+                     "unchanged (no Flush/WriteWords/OnXF); typed ApplyXf uses A104 empty-flush skip");
+    }
     if (s_prof < 0)
     {
         // A83: default-on indexed XF must not force always-on host profiling.
@@ -290,18 +299,8 @@ bool EnqueueBpWord(uint32_t word)
 void ApplyXf(const TypedCmd& c)
 {
     const uint64_t t0 = GfxNative_ProfEnabled() ? MonoNs() : 0;
-    Render_Flush();
-    // A86/A94: typed Imm XF mem + regs → NativeTransform (mirrors g_gx).
-    for (uint32_t i = 0; i < c.count; i++)
-    {
-        const uint32_t a = c.addr + i;
-        const uint32_t v = c.words[i];
-        if (a < 0x1000)
-            NativeTransform::WriteWords(a, 1, &v);
-        else if (a < 0x1100)
-            NativeTransform::WriteRegWords(a, 1, &v);
-    }
-    Render_OnXF(c.addr, c.count, false);
+    // A107: shared Imm XF apply (flush policy + identical OnXF skip) with FIFO 0x10.
+    GX_ApplyXfImmHost(c.addr, c.count, c.words, /*fromTyped=*/true);
     if (GfxNative_ProfEnabled())
     {
         std::lock_guard lk(s_statsMu);
@@ -642,6 +641,12 @@ bool GfxNative_XfImmFlushSkipEnabled()
     return s_xfImmFlushSkip != 0;
 }
 
+bool GfxNative_XfImmIdenticalSkipEnabled()
+{
+    EnsureFlags();
+    return s_xfImmIdenticalSkip != 0;
+}
+
 bool GfxNative_ProfEnabled()
 {
     EnsureFlags();
@@ -734,6 +739,9 @@ void GfxNative_LogStats(const char* tag)
     LOG_INFO("A104-{}: xfImmFlushCall={} xfImmFlushSkip={} xfImmInclusiveMs={:.1f}",
              tag ? tag : "stats", s.xfImmFlushCall, s.xfImmFlushSkip,
              s.catNs[(size_t)GfxDecodeCat::XfImm] / 1e6);
+    LOG_INFO("A107-{}: xfImmApply={} identical={} changed={} onXfSkip={} identicalPct={:.1f}%",
+             tag ? tag : "stats", s.xfImmApply, s.xfImmIdentical, s.xfImmChanged, s.xfImmOnXfSkip,
+             (s.xfImmApply) ? (100.0 * (double)s.xfImmIdentical / (double)s.xfImmApply) : 0.0);
     LOG_INFO("A5k-{}: flushIdx={} flushOther={} empty={} nonEmpty={} batches={} verts={} idx={} "
              "maxV={} maxI={} texDecMs={:.1f} texSkip={} texMaps={} prepMs={:.1f} submitMs={:.1f} "
              "bodyMs={:.1f} vk={} d3d={}",
@@ -919,6 +927,16 @@ void GfxNative_NoteXfImmFlush(bool skipped)
         s_stats.xfImmFlushSkip++;
     else
         s_stats.xfImmFlushCall++;
+}
+
+void GfxNative_NoteXfImmApply(bool identical, bool skippedOnXf)
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.xfImmApply++;
+    if (identical) s_stats.xfImmIdentical++;
+    else s_stats.xfImmChanged++;
+    if (skippedOnXf) s_stats.xfImmOnXfSkip++;
 }
 
 void GfxNative_NoteBpDispatch(uint64_t dispatchExclusiveNs, uint64_t cmds)
