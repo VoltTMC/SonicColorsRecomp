@@ -67,6 +67,7 @@ int s_xfImmFlushSkip = -1;
 int s_xfImmIdenticalSkip = -1;
 int s_xfImmFifoBeFuse = -1;
 int s_xfSealReuse = -1; // A109 SCR_A109_XF_SEAL_REUSE
+int s_matSealReuse = -1; // A110 SCR_A110_MAT_SEAL_REUSE
 int s_prof = -1;
 int s_decodeProf = -1;
 
@@ -223,6 +224,14 @@ void EnsureFlags()
         if (s_xfSealReuse)
             LOG_INFO("A109: XF_SEAL_REUSE=1 (default) — SealXf skips memcpy when XF generation matches "
                      "shared snap (A7r Sync execute unchanged; deferred Execute unsafe)");
+    }
+    if (s_matSealReuse < 0)
+    {
+        const char* e = std::getenv("SCR_A110_MAT_SEAL_REUSE");
+        s_matSealReuse = (e && e[0] == '0') ? 0 : 1;
+        if (s_matSealReuse)
+            LOG_INFO("A110: MAT_SEAL_REUSE=1 (default) — MaterialIsSealed matches without pre-filled "
+                     "shaderParams (vs/ps equality); skips redundant FromLegacyConstants/IR");
     }
     if (s_prof < 0)
     {
@@ -678,6 +687,12 @@ bool GfxNative_XfSealReuseEnabled()
     return s_xfSealReuse != 0;
 }
 
+bool GfxNative_MatSealReuseEnabled()
+{
+    EnsureFlags();
+    return s_matSealReuse != 0;
+}
+
 bool GfxNative_ProfEnabled()
 {
     EnsureFlags();
@@ -787,6 +802,14 @@ void GfxNative_LogStats(const char* tag)
                  xfSealOps ? (100.0 * (double)nr.xfSealReuse / (double)xfSealOps) : 0.0, nr.xfSealBytes,
                  nr.submitSealNs / 1e6, nr.submitAssembleNs / 1e6, nr.submitRecordNs / 1e6,
                  nr.submitExecNs / 1e6, nr.drawsSubmitted);
+        const uint64_t matOps = nr.matSeals + nr.matAlreadySealed;
+        LOG_INFO("A110-{}: matSeals={} matAlready={} matShare={} matReusePct={:.1f}% paramSeals={} "
+                 "sealXfMs={:.1f} sealGeomMs={:.1f} sealMatMs={:.1f} sealPipeMs={:.1f} "
+                 "xfMissGen={} xfMissPtr={} xfMissFirst={}",
+                 tag ? tag : "stats", nr.matSeals, nr.matAlreadySealed, nr.matSealShared,
+                 matOps ? (100.0 * (double)nr.matAlreadySealed / (double)matOps) : 0.0, nr.paramSeals,
+                 nr.sealXfNs / 1e6, nr.sealGeomNs / 1e6, nr.sealMatNs / 1e6, nr.sealPipeNs / 1e6,
+                 nr.xfSealMissGen, nr.xfSealMissPtr, nr.xfSealMissFirst);
     }
     LOG_INFO("A5k-{}: flushIdx={} flushOther={} empty={} nonEmpty={} batches={} verts={} idx={} "
              "maxV={} maxI={} texDecMs={:.1f} texSkip={} texMaps={} prepMs={:.1f} submitMs={:.1f} "

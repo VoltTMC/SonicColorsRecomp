@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-05 — A110: Material seal reuse (Flush hasShaderParams)
+
+**Direct `main`.** Post-A109 audit: `sealMatMs`/`sealPipeMs` dominate SealDrawBatch; XF misses are gen-driven (`xfMissPtr=0`). Root cause: `ParamsMatchSlot` required `batch.hasShaderParams`, but Flush never pre-fills Parameters → `matAlreadySealed` always 0. Shipped default-on `SCR_A110_MAT_SEAL_REUSE` — vs/ps equality implies derived params; ApplyMaterialSlot on reuse. Matched ~80 Mi RTX: **matReusePct 0→9.6%**, **sealMatMs −7.6%**, **submitSealMs −2.2%**; outdoor tails ~52% matAlready. Deferred Execute still unsafe. Tests `scr_a110_*` + regression; MinGW + Wine. A105 cyan absent on early shots; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A110_NATIVE_DRAW_SUBMISSION_CPU_OPTIMISATION.md`. Evidence `out/a110_repro/`.
+
 ## 2026-12-05 — A109: XF seal reuse (deferred Execute unsafe)
 
 **Direct `main`.** Audited Imm XF Flush: SubmitDraw cost is seal+Vulkan Execute under A7r Sync; packets borrow single `s_xfSnap` + 2 geom slots ⇒ **deferred Execute unsafe** (S0/S1 alias). Shipped default-on `SCR_A109_XF_SEAL_REUSE` — skip XF snap `memcpy` when source+`xfGeneration` match. Matched ~80 Mi RTX: **xfImmMs −4.5%**; **reusePct≈65.3%** (~65% XF memcpys eliminated). Tests `scr_a109_*` + regression bins; MinGW + Wine OK (`--vk-smoke`). A105 cyan wash absent (late mean `b−rg`≈4–5); VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A109_NATIVE_DRAW_SEALING_BATCHING.md`. Evidence `out/a109_repro/`.

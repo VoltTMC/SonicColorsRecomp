@@ -2159,6 +2159,55 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A110: Material seal reuse (Flush-style hasShaderParams) + XF miss reasons / isolation / defaults.
+    set(SCR_A110_SEAL_SRCS
+        runtime/gx/native_render.cpp
+        runtime/render/native_resource_layout.cpp
+        runtime/render/native_resource_lifetime.cpp
+        runtime/render/native_frame.cpp
+        runtime/render/native_render_target.cpp
+        runtime/render/native_shader_parameters.cpp
+        runtime/gx/texture_decode.cpp
+        runtime/render/native_texture.cpp
+        runtime/render/native_shader_ir.cpp
+        runtime/render/native_vertex_layout.cpp
+        runtime/render/native_draw.cpp
+        runtime/render/native_pipeline.cpp
+        runtime/gx/shadergen_glsl.cpp)
+    foreach(a110_linked scr_a110_mat_seal_reuse_test
+                        scr_a110_xf_miss_reasons_test
+                        scr_a110_draw_state_isolation_test)
+        string(REPLACE "scr_" "" a110_dir "${a110_linked}")
+        add_executable(${a110_linked} EXCLUDE_FROM_ALL tools/${a110_dir}/main.cpp ${SCR_A110_SEAL_SRCS})
+        target_include_directories(${a110_linked} PRIVATE runtime)
+        if(LINUX)
+            target_compile_options(${a110_linked} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a110_linked} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_compile_options(${a110_linked} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a110_linked} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a110_linked} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                         RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                         RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                         RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+    foreach(a110_t scr_a110_defaults_on_test)
+        string(REPLACE "scr_" "" a110_dir "${a110_t}")
+        add_executable(${a110_t} EXCLUDE_FROM_ALL tools/${a110_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a110_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a110_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a110_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A109: XF seal reuse + draw-state isolation / ordered boundaries / lifetime / defaults.
     set(SCR_A109_SEAL_SRCS
         runtime/gx/native_render.cpp

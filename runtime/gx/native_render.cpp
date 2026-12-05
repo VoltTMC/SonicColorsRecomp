@@ -35,6 +35,7 @@ const float* s_xfSnapSrc = nullptr;
 uint64_t s_xfSnapGen = 0;
 bool s_xfSnapValid = false;
 int s_xfSealReuse = -1; // SCR_A109_XF_SEAL_REUSE (default on)
+int s_matSealReuse = -1; // SCR_A110_MAT_SEAL_REUSE (default on)
 
 bool XfSealReuseEnabled()
 {
@@ -44,6 +45,23 @@ bool XfSealReuseEnabled()
         s_xfSealReuse = (e && e[0] == '0') ? 0 : 1;
     }
     return s_xfSealReuse != 0;
+}
+
+bool MatSealReuseEnabled()
+{
+    if (s_matSealReuse < 0)
+    {
+        const char* e = std::getenv("SCR_A110_MAT_SEAL_REUSE");
+        s_matSealReuse = (e && e[0] == '0') ? 0 : 1;
+    }
+    return s_matSealReuse != 0;
+}
+
+uint64_t MonoNsPacket()
+{
+    using clock = std::chrono::steady_clock;
+    return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now().time_since_epoch())
+        .count();
 }
 
 struct GeomSlot
@@ -286,6 +304,12 @@ bool SealXf(GfxDrawBatch& batch)
         s_stats.xfSealReuse++;
         return true;
     }
+    if (!s_xfSnapValid)
+        s_stats.xfSealMissFirst++;
+    else if (batch.xfmem != s_xfSnapSrc)
+        s_stats.xfSealMissPtr++;
+    else
+        s_stats.xfSealMissGen++;
     const float* src = batch.xfmem;
     std::memcpy(s_xfSnap, src, (size_t)n * sizeof(float));
     s_xfSnapSrc = src;
@@ -895,8 +919,21 @@ bool ParamsMatchSlot(const GfxDrawBatch& batch, const MaterialSlot& s)
     if (!(batch.materialSnap == s.materialSnap)) return false;
     if (std::memcmp(&batch.vs, &s.vs, sizeof(VSConstants)) != 0) return false;
     if (std::memcmp(&batch.ps, &s.ps, sizeof(PSConstants)) != 0) return false;
-    if (!s.hasShaderParams || !batch.hasShaderParams || batch.shaderParams != s.shaderParams)
-        return false;
+    // A110: Flush never pre-fills shaderParams (hasShaderParams stays false until ApplyMaterialSlot).
+    // Derived params are a pure function of vs/ps — equality of vs/ps is sufficient.
+    // =0 restores the A109 gate that required batch.hasShaderParams (always missed).
+    if (MatSealReuseEnabled())
+    {
+        if (s.hasShaderParams && batch.hasShaderParams && batch.shaderParams != s.shaderParams)
+            return false;
+        if (!s.hasShaderParams && batch.hasShaderParams)
+            return false;
+    }
+    else
+    {
+        if (!s.hasShaderParams || !batch.hasShaderParams || batch.shaderParams != s.shaderParams)
+            return false;
+    }
     if (!(batch.pipelineSnap == s.pipelineSnap)) return false;
     return batch.topo == s.topo && batch.cull == s.cull && batch.depthTest == s.depthTest &&
            batch.depthWrite == s.depthWrite && batch.depthCompare == s.depthCompare &&
@@ -970,12 +1007,13 @@ bool SealMaterial(GfxDrawBatch& batch)
     if (NativeRender_MaterialIsSealed(batch))
     {
         s_stats.matAlreadySealed++;
-        // Refresh nativeShader from the matching slot (pointer may be unset on caller).
+        // A110: Flush-style batches omit shaderParams; restore the full sealed slot
+        // (params + nativeShader + keys) so AssembleDrawPacket has UBO contents.
         for (unsigned s = 0; s < 2; s++)
         {
-            if (ParamsMatchSlot(batch, s_matSlots[s]) && s_matSlots[s].nativeShader)
+            if (ParamsMatchSlot(batch, s_matSlots[s]) && s_matSlots[s].id)
             {
-                batch.nativeShader = s_matSlots[s].nativeShader;
+                ApplyMaterialSlot(batch, s_matSlots[s]);
                 break;
             }
         }
@@ -1303,25 +1341,30 @@ bool SealPipeline(GfxDrawBatch& batch)
 
 bool NativeRender_SealDrawBatch(GfxDrawBatch& batch)
 {
+    const uint64_t tXf0 = MonoNsPacket();
     SealXf(batch);
+    s_stats.sealXfNs += MonoNsPacket() - tXf0;
+
+    const uint64_t tG0 = MonoNsPacket();
     if (!SealGeom(batch)) return false;
+    s_stats.sealGeomNs += MonoNsPacket() - tG0;
+
     if (!SealDrawCommand(batch)) return false;
     if (!SealTex(batch)) return false;
+
+    const uint64_t tM0 = MonoNsPacket();
     if (!SealMaterial(batch)) return false;
+    s_stats.sealMatNs += MonoNsPacket() - tM0;
+
+    const uint64_t tP0 = MonoNsPacket();
     if (!SealPipeline(batch)) return false;
+    s_stats.sealPipeNs += MonoNsPacket() - tP0;
     return true;
 }
 
 namespace
 {
 NativeDrawPacket s_lastPacket{};
-
-uint64_t MonoNsPacket()
-{
-    using clock = std::chrono::steady_clock;
-    return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now().time_since_epoch())
-        .count();
-}
 } // namespace
 
 bool NativeRender_AssembleDrawPacket(const GfxDrawBatch& sealedBatch, NativeDrawPacket& out)

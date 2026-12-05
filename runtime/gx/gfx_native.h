@@ -75,6 +75,11 @@ bool GfxNative_XfImmFifoBeFuseEnabled();
 // Sync execute unchanged). Default ON; =0 always memcpy.
 bool GfxNative_XfSealReuseEnabled();
 
+// A110: SCR_A110_MAT_SEAL_REUSE — MaterialIsSealed may match when Flush has not pre-filled
+// shaderParams (hasShaderParams=false); vs/ps equality implies derived params. Default ON;
+// =0 restores the A109 ParamsMatchSlot check that required batch.hasShaderParams.
+bool GfxNative_MatSealReuseEnabled();
+
 // A83/A85/A93: canonical indexed-XF command both paths produce before native apply.
 // Direct: EnqueueIndexedXfCmd / EnqueueXfIdx. FIFO/DL: LoadIndexedXF → MakeFromFifo.
 // A93: CP base/stride/guestEa are filled by ResolveIndexedXfCp at ordered apply time
