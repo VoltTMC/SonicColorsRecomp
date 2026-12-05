@@ -47,6 +47,12 @@ std::mutex s_statsMu;
 int s_direct = -1;
 int s_directBp = -1;
 int s_directHot = -1;
+// A105 diagnostic / correctness: IND_IMASK flush-skip only when shadow matches guest word.
+// Sub-path kill switches (default follow HOT): SCR_A5D_IMASK_FLUSH_SKIP, SCR_A5D_HOT_TXINVAL,
+// SCR_A5D_HOT_SU — set any to 0 to disable that HOT sub-path while leaving others on.
+int s_imaskFlushSkip = -1;
+int s_hotTxInval = -1;
+int s_hotSu = -1;
 int s_directKsel = -1;
 int s_directTexObj = -1;
 int s_directIdxXf = -1;
@@ -98,6 +104,22 @@ void EnsureFlags()
         s_directHot = (e && e[0] == '0') ? 0 : 1;
         if (s_directHot)
             LOG_INFO("A5d/A101: DIRECT_HOT=1 (default) — IND_IMASK/SU_SCALE/TX_INVAL (SNCP8P D400/D430/C930/C9C0/CA40/A8B0)");
+    }
+    if (s_imaskFlushSkip < 0)
+    {
+        const char* e = std::getenv("SCR_A5D_IMASK_FLUSH_SKIP");
+        // Default ON when HOT is on; =0 forces always-emit IND_IMASK (A105 probe/fix).
+        s_imaskFlushSkip = (e && e[0] == '0') ? 0 : 1;
+    }
+    if (s_hotTxInval < 0)
+    {
+        const char* e = std::getenv("SCR_A5D_HOT_TXINVAL");
+        s_hotTxInval = (e && e[0] == '0') ? 0 : 1;
+    }
+    if (s_hotSu < 0)
+    {
+        const char* e = std::getenv("SCR_A5D_HOT_SU");
+        s_hotSu = (e && e[0] == '0') ? 0 : 1;
     }
     if (s_directKsel < 0)
     {
@@ -1420,13 +1442,25 @@ static bool EnqueueBpOrFallback(PPCContext& ctx, uint8_t* base, uint32_t word, G
     return false;
 }
 
+// A105: IND_IMASK flush-skip is only valid when the shadow is populated AND the guest
+// __gx word already matches NativeBP. Pre-A105 skipped on IsValid alone, so a guest
+// memory update that had not yet been committed via BP could ClearDirty and leave
+// NativeBP/hardware with a stale mask — breaking indirect TEV (Tropical Resort cyan wash).
+static bool IndImaskFlushCanSkip(uint32_t guestWord)
+{
+    EnsureFlags();
+    if (s_imaskFlushSkip == 0) return false;
+    if (!GxShadow_IsValid(0x0F)) return false;
+    return NativeBP::Reg(0x0F) == (guestWord & 0xFFFFFFu);
+}
+
 PPC_OVERRIDE(GXFlushTextureState)
 {
     // __GXFlushTextureState @ 8036D430 — re-emits IND_IMASK (BP 0x0F) from gx+0x174.
     if (!HotOrOriginal(ctx, base, s_directHot != 0, GA::GXFlushTextureState)) return;
     const uint32_t gx = GxDataEa();
     const uint32_t word = GuestU32(gx + kGxIndImaskOff);
-    if (GxShadow_IsValid(0x0F))
+    if (IndImaskFlushCanSkip(word))
     {
         ClearDirty(gx);
         if (GfxNative_ProfEnabled())
@@ -1467,13 +1501,17 @@ PPC_OVERRIDE(GXSetIndirectMask)
 
 PPC_OVERRIDE(GXInvalidateTexAll)
 {
-    // @ 8036C930 — Flush; BP 0x661000; BP 0x661100; Flush. Preserve that order.
-    if (!HotOrOriginal(ctx, base, s_directHot != 0, GA::GXInvalidateTexAll)) return;
+    // @ 8036C930 — Flush; BP 0x66001000; BP 0x66001100; Flush. Preserve that order.
+    // A105: pre-fix used EnqueueBpWord(0x661000/0x661100) — those words have reg=0
+    // (not 0x66), so typed Apply corrupted GEN_MODE and washed Tropical Resort cyan.
+    // SNCP8P encodes TX_INVALTAGS as 0x66 << 24 | value (0x66001000 / 0x66001100).
+    EnsureFlags();
+    if (!HotOrOriginal(ctx, base, s_directHot != 0 && s_hotTxInval != 0, GA::GXInvalidateTexAll))
+        return;
     const uint32_t gx = GxDataEa();
     const uint32_t imask = GuestU32(gx + kGxIndImaskOff);
-    const bool canSkipFlush = GxShadow_IsValid(0x0F);
     auto emitFlush = [&]() -> bool {
-        if (canSkipFlush)
+        if (IndImaskFlushCanSkip(imask))
         {
             GX_FifoSkipPipeBytes(5);
             if (GfxNative_ProfEnabled())
@@ -1502,9 +1540,9 @@ PPC_OVERRIDE(GXInvalidateTexAll)
         PPC_ORIGINAL(GXInvalidateTexAll);
         return;
     }
-    if (!EnqueueBpWord(0x661000u) || !EnqueueBpWord(0x661100u))
+    // BP word = (reg << 24) | value24. Values match SNCP8P 0x66000000+0x1000/0x1100.
+    if (!EnqueueBpWord(0x66001000u) || !EnqueueBpWord(0x66001100u))
     {
-        // Flush may already be queued; still emit remaining inval if possible, never ORIGINAL.
         if (GfxNative_ProfEnabled())
         {
             std::lock_guard lk(s_statsMu);
@@ -1525,7 +1563,8 @@ PPC_OVERRIDE(GXInvalidateTexAll)
 PPC_OVERRIDE(GXSetTexCoordBias)
 {
     // @ 8036A8B0 — bias bits on SU_SSIZE (gx+0x108+4*coord)
-    if (!HotOrOriginal(ctx, base, s_directHot != 0, GA::GXSetTexCoordBias)) return;
+    EnsureFlags();
+    if (!HotOrOriginal(ctx, base, s_directHot != 0 && s_hotSu != 0, GA::GXSetTexCoordBias)) return;
     const uint32_t gx = GxDataEa();
     const uint32_t stageOff = (ctx.r[3] << 2) & 0xFFFFFFFCu;
     const uint32_t ea = gx + stageOff + kGxSuSsizeOff;
@@ -1545,7 +1584,8 @@ PPC_OVERRIDE(GXSetTexCoordBias)
 PPC_OVERRIDE(GXSetTexCoordScale)
 {
     // @ 8036C9C0 — void GXSetTexCoordScale(coord, enable, s, t); enable==0 → dirty only.
-    if (!HotOrOriginal(ctx, base, s_directHot != 0, GA::GXSetTexCoordScale)) return;
+    EnsureFlags();
+    if (!HotOrOriginal(ctx, base, s_directHot != 0 && s_hotSu != 0, GA::GXSetTexCoordScale)) return;
     const uint32_t gx = GxDataEa();
     const uint32_t coord = ctx.r[3];
     const uint32_t enable = ctx.r[4];
@@ -1595,7 +1635,8 @@ PPC_OVERRIDE(GXSetTexCoordScale)
 PPC_OVERRIDE(GXSetTexCoordCylWrap)
 {
     // @ 8036CA40 — cyl-wrap bits on SU_SSIZE/TSIZE; BP only if dirty bit clear
-    if (!HotOrOriginal(ctx, base, s_directHot != 0, GA::GXSetTexCoordCylWrap)) return;
+    EnsureFlags();
+    if (!HotOrOriginal(ctx, base, s_directHot != 0 && s_hotSu != 0, GA::GXSetTexCoordCylWrap)) return;
     const uint32_t gx = GxDataEa();
     const uint32_t coord = ctx.r[3];
     const uint32_t stageOff = (coord << 2) & 0xFFFFFFFCu;
@@ -1846,7 +1887,7 @@ PPC_OVERRIDE(GXLoadTexObj)
 static bool EmitIndImaskFlush()
 {
     const uint32_t imask = GuestU32(GxDataEa() + kGxIndImaskOff);
-    if (GxShadow_IsValid(0x0F))
+    if (IndImaskFlushCanSkip(imask))
     {
         GX_FifoSkipPipeBytes(5);
         if (GfxNative_ProfEnabled())

@@ -145,7 +145,7 @@ struct GfxNativeStats
     uint64_t directBpTev = 0;
     uint64_t directBpPeBit = 0;       // color/alpha update
     uint64_t directBpFlush = 0;       // A5d: FlushTextureState / SetIndirectMask
-    uint64_t directBpFlushSkip = 0;   // A5d: flush skipped (shadow valid, identical)
+    uint64_t directBpFlushSkip = 0;   // A5d/A105: IND_IMASK flush skipped (shadow valid + value match)
     uint64_t directBpScale = 0;       // A5d: SU_SSIZE/TSIZE (0x30/0x31)
     uint64_t directBpInval = 0;       // A5d: TX_INVALTAGS 0x66
     uint64_t directBpKsel = 0;        // A5d: KSEL / swap mode

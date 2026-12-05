@@ -27,7 +27,7 @@ Correction: `0x80–0x94` are **texture** registers, not KSEL. KSEL is `0xF6–0
 |---|---|---|---|
 | `GXFlushTextureState` | `8036D430` | `SCR_A5D_DIRECT_HOT` | skip FIFO when `0x0F` shadow valid |
 | `GXSetIndirectMask` | `8036D400` | HOT | IND_IMASK |
-| `GXInvalidateTexAll` | `8036C930` | HOT | flush + `0x661000`/`0x661100` + flush |
+| `GXInvalidateTexAll` | `8036C930` | HOT | flush + `0x66001000`/`0x66001100` + flush (A105: not `0x661000`) |
 | `GXSetTexCoordScale` | `8036C9C0` | HOT | SU S/T |
 | `GXSetTexCoordCylWrap` | `8036CA40` | HOT | SU cyl bits |
 | `GXSetTexCoordBias` | `8036A8B0` | HOT | SU bias bits |
