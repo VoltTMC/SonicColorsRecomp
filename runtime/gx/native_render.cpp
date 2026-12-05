@@ -41,6 +41,7 @@ int s_matMissReuse = -1; // SCR_A112_MAT_MISS_REUSE (default on)
 int s_asmReuse = -1;     // SCR_A113_ASM_REUSE (default on)
 int s_matSlotFast = -1;  // SCR_A114_MAT_SLOT_FAST (default on)
 int s_sealOpt = -1;      // SCR_A115_SEAL_OPT (default on)
+int s_packetCopyOpt = -1; // SCR_A117_PACKET_COPY_OPT (default on)
 
 bool XfSealReuseEnabled()
 {
@@ -110,6 +111,41 @@ bool SealOptEnabled()
         s_sealOpt = (e && e[0] == '0') ? 0 : 1;
     }
     return s_sealOpt != 0;
+}
+
+bool PacketCopyOptEnabled()
+{
+    if (s_packetCopyOpt < 0)
+    {
+        const char* e = std::getenv("SCR_A117_PACKET_COPY_OPT");
+        s_packetCopyOpt = (e && e[0] == '0') ? 0 : 1;
+    }
+    return s_packetCopyOpt != 0;
+}
+
+// A117: cheap tex identity for LastDrawPacket payload skip (not full GfxTexBind memcmp).
+bool TexPayloadMatches(const GfxTexBind dst[8], const GfxTexBind src[8], uint32_t usedMaps)
+{
+    for (int i = 0; i < 8; i++)
+    {
+        const bool care = (usedMaps & (1u << i)) != 0 || src[i].use || dst[i].use;
+        if (!care) continue;
+        const GfxTexBind& a = dst[i];
+        const GfxTexBind& b = src[i];
+        if (a.use != b.use || a.key != b.key || a.contentHash != b.contentHash || a.rgba != b.rgba ||
+            a.nativeUpload != b.nativeUpload || a.w != b.w || a.h != b.h || a.levels != b.levels ||
+            a.wrapU != b.wrapU || a.wrapV != b.wrapV || a.magLinear != b.magLinear ||
+            a.minLinear != b.minLinear || a.mipFilter != b.mipFilter ||
+            a.efbCopyAddr != b.efbCopyAddr || a.minLod != b.minLod || a.maxLod != b.maxLod)
+            return false;
+        const uint32_t levels = b.levels ? b.levels : 1u;
+        for (uint32_t l = 0; l < levels && l < 16u; l++)
+        {
+            if (a.mipRgba[l] != b.mipRgba[l] || a.mipW[l] != b.mipW[l] || a.mipH[l] != b.mipH[l])
+                return false;
+        }
+    }
+    return true;
 }
 
 // A111: last interned Description + complete identity inputs (not BP generation alone).
@@ -1736,6 +1772,9 @@ bool NativeRender_AssembleDrawPacket(const GfxDrawBatch& sealedBatch, NativeDraw
 {
     const uint64_t tAsmAll0 = MonoNsPacket();
     const bool sealOpt = SealOptEnabled();
+    // A117: capture prior LastDrawPacket payload identity before A115 clears sealed.
+    const bool priorSealedNonEmpty =
+        PacketCopyOptEnabled() && (&out == &s_lastPacket) && out.sealed && out.indexCount != 0;
     // A115: skip 5 KiB memset on the hot path — every field is assigned below;
     // BuildBindings / BuildPacketRetains clear their own outputs. Empty packets still zero.
     if (!sealOpt || sealedBatch.indexCount == 0)
@@ -1776,6 +1815,10 @@ bool NativeRender_AssembleDrawPacket(const GfxDrawBatch& sealedBatch, NativeDraw
     }
 
     const uint64_t tCopy0 = MonoNsPacket();
+    // A117: SubmitDraw assembles into s_lastPacket — prior sealed payload may already match.
+    // With A115 memset-skip, tex/params/keys remain from the previous assemble until overwritten.
+    const bool copyOpt = priorSealedNonEmpty;
+
     out.verts = sealedBatch.verts;
     out.indices = sealedBatch.indices;
     out.vertCount = sealedBatch.vertCount;
@@ -1795,16 +1838,41 @@ bool NativeRender_AssembleDrawPacket(const GfxDrawBatch& sealedBatch, NativeDraw
 
     out.hasShaderKeys = sealedBatch.hasShaderKeys ? 1 : 0;
     out.hasShaderParams = sealedBatch.hasShaderParams ? 1 : 0;
-    out.shaderParams = sealedBatch.shaderParams;
-    out.vsKey = sealedBatch.vsKey;
-    out.psKey = sealedBatch.psKey;
+
+    // A117 measured: params/keys memcmp cost ≥ assignment on TR1 (low skip rate for params).
+    // Always assign; keep exclusive timers for the matched copy breakdown.
+    {
+        const uint64_t tP = MonoNsPacket();
+        out.shaderParams = sealedBatch.shaderParams;
+        s_stats.asmCopyParamsNs += MonoNsPacket() - tP;
+    }
+    {
+        const uint64_t tK = MonoNsPacket();
+        out.vsKey = sealedBatch.vsKey;
+        out.psKey = sealedBatch.psKey;
+        s_stats.asmCopyKeysNs += MonoNsPacket() - tK;
+    }
     // A87: sealed IR is required for Vulkan compile; missing IR (FromGxKeys fail) still
     // assembles so the draw can be skipped without aborting the seal chain.
     if (out.hasShaderParams) s_stats.paramSerialize++;
 
-    out.usedMaps = sealedBatch.usedMaps;
-    for (int i = 0; i < 8; i++)
-        out.tex[i] = sealedBatch.tex[i];
+    {
+        const uint64_t tT = MonoNsPacket();
+        bool skip = false;
+        if (copyOpt && out.usedMaps == sealedBatch.usedMaps &&
+            TexPayloadMatches(out.tex, sealedBatch.tex, sealedBatch.usedMaps))
+        {
+            skip = true;
+            s_stats.asmTexCopySkip++;
+        }
+        if (!skip)
+        {
+            out.usedMaps = sealedBatch.usedMaps;
+            for (int i = 0; i < 8; i++)
+                out.tex[i] = sealedBatch.tex[i];
+        }
+        s_stats.asmCopyTexNs += MonoNsPacket() - tT;
+    }
     out.viewport = sealedBatch.viewport;
     out.scissor = sealedBatch.scissor;
     s_stats.asmCopyNs += MonoNsPacket() - tCopy0;
@@ -1910,6 +1978,7 @@ bool NativeRender_AssembleDrawPacket(const GfxDrawBatch& sealedBatch, NativeDraw
         std::string retainErr;
         const uint64_t beforeReuse = NativeLifetime::GetStats().retainStickyReuse;
         const uint64_t beforeMiss = NativeLifetime::GetStats().retainStickyMiss;
+        const uint64_t beforeInPlace = NativeLifetime::GetStats().retainInPlacePatch;
         if (!NativeLifetime::BuildPacketRetains(out, out.resourceRetains, &retainErr))
         {
             s_stats.resRetainFails++;
@@ -1920,6 +1989,8 @@ bool NativeRender_AssembleDrawPacket(const GfxDrawBatch& sealedBatch, NativeDraw
         s_stats.resRetains++;
         if (NativeLifetime::GetStats().retainStickyReuse > beforeReuse) s_stats.asmRetainReuse++;
         if (NativeLifetime::GetStats().retainStickyMiss > beforeMiss) s_stats.asmRetainMiss++;
+        if (NativeLifetime::GetStats().retainInPlacePatch > beforeInPlace)
+            s_stats.asmRetainInPlace += NativeLifetime::GetStats().retainInPlacePatch - beforeInPlace;
         s_stats.asmRetainNs += MonoNsPacket() - tRet0;
     }
 

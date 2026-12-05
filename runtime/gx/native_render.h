@@ -88,6 +88,14 @@ struct NativeRenderStats
     // A116: mirrored from NativeLifetime sticky retain (Assemble path)
     uint64_t asmRetainReuse = 0;
     uint64_t asmRetainMiss = 0;
+    // A117: skip LastDrawPacket tex payload copy when identity matches; retain in-place
+    uint64_t asmTexCopySkip = 0;
+    uint64_t asmParamsCopySkip = 0; // unused (params memcmp skip rejected)
+    uint64_t asmKeysCopySkip = 0;   // unused (keys memcmp skip rejected)
+    uint64_t asmRetainInPlace = 0;  // sticky retain patched without table memcpy
+    uint64_t asmCopyTexNs = 0;
+    uint64_t asmCopyParamsNs = 0;
+    uint64_t asmCopyKeysNs = 0;
     uint64_t drawFails = 0;
 
     uint64_t geomSeals = 0;

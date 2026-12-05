@@ -2255,6 +2255,54 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A117: LastDrawPacket payload copy skip + sticky retain in-place patch.
+    set(SCR_A117_SEAL_SRCS
+        runtime/gx/native_render.cpp
+        runtime/render/native_resource_layout.cpp
+        runtime/render/native_resource_lifetime.cpp
+        runtime/render/native_frame.cpp
+        runtime/render/native_render_target.cpp
+        runtime/render/native_shader_parameters.cpp
+        runtime/gx/texture_decode.cpp
+        runtime/render/native_texture.cpp
+        runtime/render/native_shader_ir.cpp
+        runtime/render/native_vertex_layout.cpp
+        runtime/render/native_draw.cpp
+        runtime/render/native_pipeline.cpp
+        runtime/gx/shadergen_glsl.cpp)
+    foreach(a117_linked scr_a117_packet_copy_opt_test
+                        scr_a117_draw_state_isolation_test)
+        string(REPLACE "scr_" "" a117_dir "${a117_linked}")
+        add_executable(${a117_linked} EXCLUDE_FROM_ALL tools/${a117_dir}/main.cpp ${SCR_A117_SEAL_SRCS})
+        target_include_directories(${a117_linked} PRIVATE runtime)
+        if(LINUX)
+            target_compile_options(${a117_linked} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a117_linked} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_compile_options(${a117_linked} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a117_linked} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a117_linked} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                         RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                         RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                         RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+    foreach(a117_t scr_a117_defaults_on_test)
+        string(REPLACE "scr_" "" a117_dir "${a117_t}")
+        add_executable(${a117_t} EXCLUDE_FROM_ALL tools/${a117_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a117_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a117_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a117_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A115: geom/draw-command/assemble sealed-input fast path.
     set(SCR_A115_SEAL_SRCS
         runtime/gx/native_render.cpp

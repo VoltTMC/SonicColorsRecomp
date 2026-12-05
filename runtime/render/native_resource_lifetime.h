@@ -77,6 +77,8 @@ struct Stats
     // A116: sticky retain table reuse (patch geom/XF only when stable identity matches)
     uint64_t retainStickyReuse = 0;
     uint64_t retainStickyMiss = 0;
+    // A117: sticky hit patched in-place (destination already held sticky stable slots)
+    uint64_t retainInPlacePatch = 0;
 };
 
 const Stats& GetStats();

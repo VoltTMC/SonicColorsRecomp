@@ -108,6 +108,10 @@ bool GfxNative_SealOptEnabled();
 // bindings/RT identity match; patch geom/XF slots only. Default ON; =0 always rebuild.
 bool GfxNative_RetainReuseEnabled();
 
+// A117: SCR_A117_PACKET_COPY_OPT — skip LastDrawPacket tex payload copy when identity matches;
+// sticky retain in-place geom/XF patch. Default ON; =0 always copy / full sticky table copy.
+bool GfxNative_PacketCopyOptEnabled();
+
 // A83/A85/A93: canonical indexed-XF command both paths produce before native apply.
 // Direct: EnqueueIndexedXfCmd / EnqueueXfIdx. FIFO/DL: LoadIndexedXF → MakeFromFifo.
 // A93: CP base/stride/guestEa are filled by ResolveIndexedXfCp at ordered apply time

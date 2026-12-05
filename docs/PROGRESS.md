@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-05 — A117: LastDrawPacket tex copy skip + retain in-place
+
+**Direct `main`.** Post-A116: exclusive `copyMs` ~53 ms dominated assemble residual (tex payload ~18 ms). Shipped default-on `SCR_A117_PACKET_COPY_OPT` — skip LastDrawPacket `GfxTexBind[8]` copy when identity matches under A115 memset-skip; sticky retain in-place geom/XF patch (no table memcpy). Params/keys memcmp skip rejected (net-negative on TR1). Matched ~80 Mi RTX: **copyMs −11.6%** (53→47); **copyTexMs −35%**; **assembleMs −2.6%** (166→162); texSkip ≈222k; retainInPlace ≈193k; A116 retainPct ≈69.5%. Tests `scr_a117_*` + 214 regression; MinGW + Wine OK. A105 cyan absent; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A117_NATIVE_DRAW_PACKET_ASSEMBLY_OPTIMISATION.md`. Evidence `out/a117_repro/`.
+
 ## 2026-12-05 — A116: Sticky BuildPacketRetains (patch geom/XF)
 
 **Direct `main`.** Post-A115: `assembleMs` ~151 ms with exclusive `retainMs` ~59 ms (~39%) still fully rebuilding retain tables every Sync draw despite stable layout/draw/pipeline/shader/bindings/RT. Shipped default-on `SCR_A116_RETAIN_REUSE` — sticky sealed RetainTable + geom/XF slot patch when pointer identity + Bindings memcmp match. Matched ~80 Mi RTX: **retainMs −15.5%** (59→50); **assembleMs −8.9%** (151→137); retain sticky ≈69.5%; A115–A109 reuse preserved. Tests `scr_a116_*` + 211 regression; MinGW + Wine OK. A105 cyan absent; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A116_NATIVE_DRAW_PACKET_ASSEMBLY_OPTIMISATION.md`. Evidence `out/a116_repro/`.

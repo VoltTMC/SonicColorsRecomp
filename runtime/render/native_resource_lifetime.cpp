@@ -12,6 +12,7 @@ namespace
 {
 Stats s_stats{};
 int s_retainReuse = -1; // SCR_A116_RETAIN_REUSE (default on)
+int s_packetCopyOpt = -1; // SCR_A117_PACKET_COPY_OPT (default on)
 
 bool RetainReuseEnabled()
 {
@@ -21,6 +22,16 @@ bool RetainReuseEnabled()
         s_retainReuse = (e && e[0] == '0') ? 0 : 1;
     }
     return s_retainReuse != 0;
+}
+
+bool PacketCopyOptEnabled()
+{
+    if (s_packetCopyOpt < 0)
+    {
+        const char* e = std::getenv("SCR_A117_PACKET_COPY_OPT");
+        s_packetCopyOpt = (e && e[0] == '0') ? 0 : 1;
+    }
+    return s_packetCopyOpt != 0;
 }
 
 struct GenKey
@@ -252,10 +263,10 @@ bool ValidateRetains(const RetainTable& t, std::string* error)
 
 bool BuildPacketRetains(const NativeDrawPacket& packet, RetainTable& out, std::string* error)
 {
-    out = {};
-    out.schemaVersion = 1;
     if (packet.indexCount == 0)
     {
+        out = {};
+        out.schemaVersion = 1;
         out.sealed = 1;
         s_stats.retainsBuilt++;
         return true;
@@ -272,19 +283,42 @@ bool BuildPacketRetains(const NativeDrawPacket& packet, RetainTable& out, std::s
         return fail("packet missing core refs");
 
     // A116: sticky-reuse sealed retain table when stable identity matches; patch geom/XF only.
+    // A117: if destination already holds sticky stable slots (LastDrawPacket), patch in place —
+    // do not clear `out` before the sticky attempt (A115 memset-skip leaves prior retains).
     if (RetainReuseEnabled() && StickyMatches(packet))
     {
-        out = s_sticky.table;
+        // A117: prefer in-place patch when LastDrawPacket already holds sticky stable slots.
+        bool needCopy = true;
+        if (PacketCopyOptEnabled() && out.sealed && out.count == s_sticky.table.count &&
+            out.schemaVersion == s_sticky.table.schemaVersion)
+        {
+            needCopy = false;
+            for (uint8_t i = 0; i < out.count; i++)
+            {
+                if (i == s_sticky.geomVertsSlot || i == s_sticky.geomIndicesSlot ||
+                    i == s_sticky.xfSlot)
+                    continue;
+                if (out.items[i] != s_sticky.table.items[i])
+                {
+                    needCopy = true;
+                    break;
+                }
+            }
+        }
+        if (needCopy)
+            out = s_sticky.table;
         if (PatchGeomXf(out, packet))
         {
+            if (!needCopy) s_stats.retainInPlacePatch++;
             s_stats.retainStickyReuse++;
             s_stats.retainsBuilt++;
             return true;
         }
         s_sticky = {};
-        out = {};
-        out.schemaVersion = 1;
     }
+
+    out = {};
+    out.schemaVersion = 1;
 
     const uint64_t geomId = MixId((uint64_t)(uintptr_t)packet.verts, packet.vertCount);
     if (!Push(out, Kind::GeomVerts, geomId, CurrentGeneration(Kind::GeomVerts, geomId)))
