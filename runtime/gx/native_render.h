@@ -52,6 +52,8 @@ struct NativeRenderStats
     uint64_t submitExecNs = 0;    // VkGx_ExecuteFrameCommand wall (incl. recording)
     uint64_t sealXfNs = 0;        // A110: exclusive SealXf
     uint64_t sealGeomNs = 0;
+    uint64_t sealCmdNs = 0;  // A115: SealDrawCommand exclusive
+    uint64_t sealTexNs = 0;  // A115: SealTex exclusive
     uint64_t sealMatNs = 0;
     uint64_t sealPipeNs = 0;
     uint64_t sealPipeFromBatchNs = 0; // A111: FromSealedBatch exclusive
@@ -65,6 +67,11 @@ struct NativeRenderStats
     uint64_t sealMatSlotFillNs = 0;
     uint64_t matSlotPartialApply = 0; // params+Program only (skipped full slot mirror)
     uint64_t matIdStickyReuse = 0;    // HostShaderIdentity sticky (same snap as last miss)
+    // A115: geom/draw-command/assemble sealed-input fast path
+    uint64_t geomLayoutReuse = 0;     // skipped FromHostComponents+Intern (layout already set)
+    uint64_t indexValidationSkip = 0; // ExpandGx-trusted indices
+    uint64_t drawCmdStickyReuse = 0;  // sticky NativeDraw::Command
+    uint64_t asmMemsetSkip = 0;       // skipped full NativeDrawPacket memset
     // A113: AssembleDrawPacket exclusive substages (sum ≤ submitAssembleNs; not nested in seal*)
     uint64_t asmCopyNs = 0;
     uint64_t asmLayoutNs = 0;

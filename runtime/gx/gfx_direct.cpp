@@ -72,6 +72,7 @@ int s_pipeSealReuse = -1; // A111 SCR_A111_PIPE_SEAL_REUSE
 int s_matMissReuse = -1; // A112 SCR_A112_MAT_MISS_REUSE
 int s_asmReuse = -1;     // A113 SCR_A113_ASM_REUSE
 int s_matSlotFast = -1;  // A114 SCR_A114_MAT_SLOT_FAST
+int s_sealOpt = -1;      // A115 SCR_A115_SEAL_OPT
 int s_prof = -1;
 int s_decodeProf = -1;
 
@@ -268,6 +269,14 @@ void EnsureFlags()
         if (s_matSlotFast)
             LOG_INFO("A114: MAT_SLOT_FAST=1 (default) — SealMaterial params-only Apply + vs/ps-first "
                      "ParamsMatchSlot; skip GxKeysFromSnapshot when Flush keys present");
+    }
+    if (s_sealOpt < 0)
+    {
+        const char* e = std::getenv("SCR_A115_SEAL_OPT");
+        s_sealOpt = (e && e[0] == '0') ? 0 : 1;
+        if (s_sealOpt)
+            LOG_INFO("A115: SEAL_OPT=1 (default) — trusted index skip + layout reuse + sticky DrawCommand "
+                     "+ AssembleDrawPacket memset skip");
     }
     if (s_prof < 0)
     {
@@ -753,6 +762,12 @@ bool GfxNative_MatSlotFastEnabled()
     return s_matSlotFast != 0;
 }
 
+bool GfxNative_SealOptEnabled()
+{
+    EnsureFlags();
+    return s_sealOpt != 0;
+}
+
 bool GfxNative_ProfEnabled()
 {
     EnsureFlags();
@@ -903,6 +918,14 @@ void GfxNative_LogStats(const char* tag)
                  nr.sealMatMatchNs / 1e6, nr.sealMatApplyNs / 1e6, nr.sealMatIdNs / 1e6,
                  nr.sealMatSlotFillNs / 1e6, nr.sealMatParamNs / 1e6, nr.sealMatIrNs / 1e6,
                  nr.sealMatNs / 1e6, nr.matSeals, nr.matAlreadySealed);
+        const uint64_t drawCmdOps = nr.drawCmdStickyReuse + nr.drawCmdSeals;
+        LOG_INFO("A115-{}: layReuse={} idxSkip={} cmdSticky={} cmdStickyPct={:.1f}% memsetSkip={} "
+                 "sealCmdMs={:.1f} sealTexMs={:.1f} sealGeomMs={:.1f} assembleMs={:.1f} "
+                 "submitSealMs={:.1f}",
+                 tag ? tag : "stats", nr.geomLayoutReuse, nr.indexValidationSkip, nr.drawCmdStickyReuse,
+                 drawCmdOps ? (100.0 * (double)nr.drawCmdStickyReuse / (double)drawCmdOps) : 0.0,
+                 nr.asmMemsetSkip, nr.sealCmdNs / 1e6, nr.sealTexNs / 1e6, nr.sealGeomNs / 1e6,
+                 nr.submitAssembleNs / 1e6, nr.submitSealNs / 1e6);
     }
     LOG_INFO("A5k-{}: flushIdx={} flushOther={} empty={} nonEmpty={} batches={} verts={} idx={} "
              "maxV={} maxI={} texDecMs={:.1f} texSkip={} texMaps={} prepMs={:.1f} submitMs={:.1f} "

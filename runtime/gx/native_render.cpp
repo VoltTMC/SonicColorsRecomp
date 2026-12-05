@@ -40,6 +40,7 @@ int s_pipeSealReuse = -1; // SCR_A111_PIPE_SEAL_REUSE (default on)
 int s_matMissReuse = -1; // SCR_A112_MAT_MISS_REUSE (default on)
 int s_asmReuse = -1;     // SCR_A113_ASM_REUSE (default on)
 int s_matSlotFast = -1;  // SCR_A114_MAT_SLOT_FAST (default on)
+int s_sealOpt = -1;      // SCR_A115_SEAL_OPT (default on)
 
 bool XfSealReuseEnabled()
 {
@@ -101,6 +102,16 @@ bool MatSlotFastEnabled()
     return s_matSlotFast != 0;
 }
 
+bool SealOptEnabled()
+{
+    if (s_sealOpt < 0)
+    {
+        const char* e = std::getenv("SCR_A115_SEAL_OPT");
+        s_sealOpt = (e && e[0] == '0') ? 0 : 1;
+    }
+    return s_sealOpt != 0;
+}
+
 // A111: last interned Description + complete identity inputs (not BP generation alone).
 struct StickyPipeSeal
 {
@@ -143,10 +154,25 @@ struct GeomSlot
 {
     std::vector<uint8_t> vertBytes; // A7h packed stream (layout.stride * vertCount)
     std::vector<uint32_t> indices;
+    // A115: indices produced by ExpandGxPrimitive (in-range by construction).
+    bool indicesTrusted = false;
 };
 GeomSlot s_geom[2]{};
 unsigned s_geomWrite = 0;
 constexpr uint64_t kMaxGeomBytes = 64ull * 1024ull * 1024ull;
+
+// A115: sticky NativeDraw::Command when topology/counts/stride/layout match.
+struct StickyDrawCmd
+{
+    bool valid = false;
+    NativeDraw::Topology topology = NativeDraw::Topology::TriangleList;
+    uint32_t indexCount = 0;
+    uint32_t vertCount = 0;
+    uint32_t stride = 0;
+    const NativeVertex::Layout* layout = nullptr;
+    const NativeDraw::Command* cmd = nullptr;
+};
+StickyDrawCmd s_stickyDraw{};
 
 // A7i: pending packed decode into the next write slot (before SealGeom commits).
 struct GeomPending
@@ -427,29 +453,40 @@ bool SealGeom(GfxDrawBatch& batch)
         batch.verts == s_geom[s_geomPending.slot].vertBytes.data() &&
         s_geomPending.slot == (s_geomWrite % 2u);
 
-    NativeVertex::Layout lay{};
+    const bool sealOpt = SealOptEnabled();
+    const NativeVertex::Layout* interned = nullptr;
     std::string err;
-    uint32_t mask = 0;
-    if (batch.nativeVertexLayout)
-        mask = batch.nativeVertexLayout->attribMask;
-    else if (batch.hasShaderKeys)
-        mask = batch.vsKey.components;
-    if (!NativeVertex::FromHostComponents(mask, lay, &err))
+    if (sealOpt && batch.nativeVertexLayout)
     {
-        s_stats.vertLayoutFails++;
-        if (directPending) NativeRender_GeomAbandonPending();
-        ClearGeomPointers(batch);
-        return false;
+        // Flush / pending already interned this layout — skip FromHostComponents+Intern.
+        interned = batch.nativeVertexLayout;
+        s_stats.geomLayoutReuse++;
     }
-    const uint64_t beforeHits = NativeVertex::Stats().cacheHits;
-    const uint64_t beforeMiss = NativeVertex::Stats().cacheMisses;
-    const NativeVertex::Layout* interned = NativeVertex::Intern(lay);
-    s_stats.vertLayoutTranslations++;
-    if (NativeVertex::Stats().cacheHits > beforeHits)
-        s_stats.vertLayoutInternHits++;
-    if (NativeVertex::Stats().cacheMisses > beforeMiss)
-        s_stats.vertLayoutInternMisses++;
-    s_stats.vertLayoutUnique = NativeVertex::Stats().uniqueLayouts;
+    else
+    {
+        NativeVertex::Layout lay{};
+        uint32_t mask = 0;
+        if (batch.nativeVertexLayout)
+            mask = batch.nativeVertexLayout->attribMask;
+        else if (batch.hasShaderKeys)
+            mask = batch.vsKey.components;
+        if (!NativeVertex::FromHostComponents(mask, lay, &err))
+        {
+            s_stats.vertLayoutFails++;
+            if (directPending) NativeRender_GeomAbandonPending();
+            ClearGeomPointers(batch);
+            return false;
+        }
+        const uint64_t beforeHits = NativeVertex::Stats().cacheHits;
+        const uint64_t beforeMiss = NativeVertex::Stats().cacheMisses;
+        interned = NativeVertex::Intern(lay);
+        s_stats.vertLayoutTranslations++;
+        if (NativeVertex::Stats().cacheHits > beforeHits)
+            s_stats.vertLayoutInternHits++;
+        if (NativeVertex::Stats().cacheMisses > beforeMiss)
+            s_stats.vertLayoutInternMisses++;
+        s_stats.vertLayoutUnique = NativeVertex::Stats().uniqueLayouts;
+    }
 
     if (directPending && interned != s_geomPending.layout)
     {
@@ -492,6 +529,8 @@ bool SealGeom(GfxDrawBatch& batch)
             return false;
         }
         std::memcpy(dst.indices.data(), batch.indices, (size_t)ibytes);
+        // ExpandGxPrimitive indices are local 0..vertCount-1 (trusted for A115).
+        dst.indicesTrusted = sealOpt;
         batch.nativeVertexLayout = interned;
         batch.verts = batch.vertCount ? dst.vertBytes.data() : nullptr;
         batch.vertStride = stride;
@@ -557,6 +596,7 @@ bool SealGeom(GfxDrawBatch& batch)
         }
     }
     std::memcpy(dst.indices.data(), batch.indices, (size_t)ibytes);
+    dst.indicesTrusted = false; // HostVertex / non-ExpandGx callers — validate in SealDrawCommand
     batch.nativeVertexLayout = interned;
     batch.verts = batch.vertCount ? dst.vertBytes.data() : nullptr;
     batch.vertStride = stride;
@@ -1355,6 +1395,9 @@ void NativeRender_ResetStats()
     s_stickyMatParams = {};
     s_stickyAsm = {};
     s_stickyShaderId = nullptr;
+    s_stickyDraw = {};
+    s_geom[0].indicesTrusted = false;
+    s_geom[1].indicesTrusted = false;
 }
 
 void NativeRender_NotePipeSnapGenReuse() { s_stats.pipeSnapGenReuse++; }
@@ -1434,21 +1477,57 @@ bool SealDrawCommand(GfxDrawBatch& batch)
         return false;
     }
 
-    std::string err;
-    if (!NativeDraw::ValidateU32Indices(batch.indices, batch.indexCount, batch.vertCount, &err))
-    {
-        s_stats.indexValidationFails++;
-        s_stats.drawCmdSealFails++;
-        ClearGeomPointers(batch);
-        return false;
-    }
-    s_stats.indexValidations++;
-
+    const bool sealOpt = SealOptEnabled();
     const NativeDraw::Topology topo = NativeDraw::TopologyFromUint8((uint8_t)batch.topo);
     const uint32_t stride =
         batch.nativeVertexLayout
             ? batch.nativeVertexLayout->stride
             : (batch.vertStride ? batch.vertStride : (uint32_t)sizeof(HostVertex));
+
+    // A115: sticky Command when draw identity matches (pure function of topo/counts/layout).
+    if (sealOpt && s_stickyDraw.valid && s_stickyDraw.cmd &&
+        s_stickyDraw.topology == topo && s_stickyDraw.indexCount == batch.indexCount &&
+        s_stickyDraw.vertCount == batch.vertCount && s_stickyDraw.stride == stride &&
+        s_stickyDraw.layout == batch.nativeVertexLayout)
+    {
+        batch.nativeDraw = s_stickyDraw.cmd;
+        s_stats.drawCmdStickyReuse++;
+        s_stats.indexedDraws++;
+        if (topo == NativeDraw::Topology::TriangleList) s_stats.topoTri++;
+        else if (topo == NativeDraw::Topology::LineList) s_stats.topoLine++;
+        else s_stats.topoPoint++;
+        batch.topo = (topo == NativeDraw::Topology::LineList)   ? GfxTopo::LineList
+                     : (topo == NativeDraw::Topology::PointList) ? GfxTopo::PointList
+                                                                 : GfxTopo::TriList;
+        return true;
+    }
+
+    std::string err;
+    bool trusted = false;
+    if (sealOpt)
+    {
+        for (unsigned s = 0; s < 2; s++)
+        {
+            if (GeomPointsAtSlot(batch, s) && s_geom[s].indicesTrusted)
+            {
+                trusted = true;
+                break;
+            }
+        }
+    }
+    if (trusted)
+        s_stats.indexValidationSkip++;
+    else
+    {
+        if (!NativeDraw::ValidateU32Indices(batch.indices, batch.indexCount, batch.vertCount, &err))
+        {
+            s_stats.indexValidationFails++;
+            s_stats.drawCmdSealFails++;
+            ClearGeomPointers(batch);
+            return false;
+        }
+        s_stats.indexValidations++;
+    }
 
     NativeDraw::Command cmd{};
     if (!NativeDraw::BuildCommand(topo, NativeDraw::IndexType::U32, batch.indexCount, batch.vertCount,
@@ -1473,6 +1552,17 @@ bool SealDrawCommand(GfxDrawBatch& batch)
     if (topo == NativeDraw::Topology::TriangleList) s_stats.topoTri++;
     else if (topo == NativeDraw::Topology::LineList) s_stats.topoLine++;
     else s_stats.topoPoint++;
+
+    if (sealOpt && batch.nativeDraw)
+    {
+        s_stickyDraw.valid = true;
+        s_stickyDraw.topology = topo;
+        s_stickyDraw.indexCount = batch.indexCount;
+        s_stickyDraw.vertCount = batch.vertCount;
+        s_stickyDraw.stride = stride;
+        s_stickyDraw.layout = batch.nativeVertexLayout;
+        s_stickyDraw.cmd = batch.nativeDraw;
+    }
 
     // Keep GfxTopo in sync with sealed command (D3D / diagnostics).
     batch.topo = (topo == NativeDraw::Topology::LineList)   ? GfxTopo::LineList
@@ -1504,11 +1594,13 @@ bool StickyPipeMatches(const GfxDrawBatch& batch, NativeDraw::Topology topo,
     if (!(batch.pipelineSnap == s_stickyPipe.snap)) return false;
     if (batch.nativeShader != s_stickyPipe.shader) return false;
     if (!batch.nativeVertexLayout || !s_stickyPipe.layout) return false;
-    const uint64_t lh = NativeVertex::Hash(*batch.nativeVertexLayout);
-    if (lh != s_stickyPipe.layoutHash) return false;
-    if (batch.nativeVertexLayout != s_stickyPipe.layout &&
-        !(*batch.nativeVertexLayout == *s_stickyPipe.layout))
-        return false;
+    // A115: interned Layout* identity — skip Hash/eq when pointers match.
+    if (batch.nativeVertexLayout != s_stickyPipe.layout)
+    {
+        const uint64_t lh = NativeVertex::Hash(*batch.nativeVertexLayout);
+        if (lh != s_stickyPipe.layoutHash) return false;
+        if (!(*batch.nativeVertexLayout == *s_stickyPipe.layout)) return false;
+    }
     if (topo != s_stickyPipe.topology) return false;
     if (colorFmt != s_stickyPipe.colorFormat || depthFmt != s_stickyPipe.depthFormat ||
         samples != s_stickyPipe.sampleCount)
@@ -1616,8 +1708,13 @@ bool NativeRender_SealDrawBatch(GfxDrawBatch& batch)
     if (!SealGeom(batch)) return false;
     s_stats.sealGeomNs += MonoNsPacket() - tG0;
 
+    const uint64_t tCmd0 = MonoNsPacket();
     if (!SealDrawCommand(batch)) return false;
+    s_stats.sealCmdNs += MonoNsPacket() - tCmd0;
+
+    const uint64_t tTex0 = MonoNsPacket();
     if (!SealTex(batch)) return false;
+    s_stats.sealTexNs += MonoNsPacket() - tTex0;
 
     const uint64_t tM0 = MonoNsPacket();
     if (!SealMaterial(batch)) return false;
@@ -1637,8 +1734,13 @@ NativeDrawPacket s_lastPacket{};
 bool NativeRender_AssembleDrawPacket(const GfxDrawBatch& sealedBatch, NativeDrawPacket& out)
 {
     const uint64_t tAsmAll0 = MonoNsPacket();
-    std::memset(&out, 0, sizeof(out));
+    const bool sealOpt = SealOptEnabled();
+    // A115: skip 5 KiB memset on the hot path — every field is assigned below;
+    // BuildBindings / BuildPacketRetains clear their own outputs. Empty packets still zero.
+    if (!sealOpt || sealedBatch.indexCount == 0)
+        std::memset(&out, 0, sizeof(out));
     out.schemaVersion = 1;
+    out.sealed = 0;
 
     if (sealedBatch.indexCount == 0)
     {
@@ -1649,6 +1751,7 @@ bool NativeRender_AssembleDrawPacket(const GfxDrawBatch& sealedBatch, NativeDraw
         if (&out != &s_lastPacket) s_lastPacket = out;
         return true;
     }
+    if (sealOpt) s_stats.asmMemsetSkip++;
 
     // Atomic completeness: A7b/A7g–A7k seals must be present. XF and shader keys
     // may be absent in ownership unit tests; production Flush always supplies both.

@@ -100,6 +100,10 @@ bool GfxNative_AsmReuseEnabled();
 // Default ON; =0 restores full ApplyMaterialSlot + snap-first match order.
 bool GfxNative_MatSlotFastEnabled();
 
+// A115: SCR_A115_SEAL_OPT — skip trusted index revalidation, reuse Flush layout,
+// sticky NativeDraw::Command, skip AssembleDrawPacket full memset. Default ON; =0 legacy.
+bool GfxNative_SealOptEnabled();
+
 // A83/A85/A93: canonical indexed-XF command both paths produce before native apply.
 // Direct: EnqueueIndexedXfCmd / EnqueueXfIdx. FIFO/DL: LoadIndexedXF → MakeFromFifo.
 // A93: CP base/stride/guestEa are filled by ResolveIndexedXfCp at ordered apply time
