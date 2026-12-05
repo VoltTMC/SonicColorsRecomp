@@ -2,6 +2,8 @@
 
 #include "gx/native_render.h"
 
+#include <cstdlib>
+#include <cstring>
 #include <unordered_map>
 
 namespace NativeLifetime
@@ -9,6 +11,17 @@ namespace NativeLifetime
 namespace
 {
 Stats s_stats{};
+int s_retainReuse = -1; // SCR_A116_RETAIN_REUSE (default on)
+
+bool RetainReuseEnabled()
+{
+    if (s_retainReuse < 0)
+    {
+        const char* e = std::getenv("SCR_A116_RETAIN_REUSE");
+        s_retainReuse = (e && e[0] == '0') ? 0 : 1;
+    }
+    return s_retainReuse != 0;
+}
 
 struct GenKey
 {
@@ -35,14 +48,125 @@ bool Push(RetainTable& t, Kind kind, uint64_t id, uint64_t gen)
     h.generation = gen;
     return true;
 }
+
+// A116: under A7r Sync, geom/XF pointers flip every draw while layout/draw/pipeline/
+// shader/bindings/RT identity often holds. Sticky-reuse the sealed table and patch
+// only GeomVerts / GeomIndices / XfSnapshot slots.
+// Identity uses pointer equality + Bindings memcmp (no MixId/hash on the hit path).
+struct StickyRetain
+{
+    bool valid = false;
+    const NativeVertex::Layout* layout = nullptr;
+    const NativeDraw::Command* draw = nullptr;
+    const NativePipeline::Description* pipeline = nullptr;
+    const NativeShader::Program* shader = nullptr;
+    const NativeResource::Layout* resourceLayout = nullptr;
+    const NativeRenderTarget::Target* renderTarget = nullptr;
+    uint64_t rtGeneration = 0;
+    uint32_t vertCount = 0;
+    uint8_t hasShaderParams = 0;
+    uint8_t hasXf = 0;
+    uint8_t bindingsSealed = 0;
+    uint8_t geomVertsSlot = 255;
+    uint8_t geomIndicesSlot = 255;
+    uint8_t xfSlot = 255;
+    NativeResource::Bindings bindings{};
+    RetainTable table{};
+};
+StickyRetain s_sticky{};
+
+bool StickyMatches(const NativeDrawPacket& packet)
+{
+    if (!s_sticky.valid || !s_sticky.table.sealed) return false;
+    if (packet.layout != s_sticky.layout || packet.draw != s_sticky.draw ||
+        packet.pipeline != s_sticky.pipeline || packet.shader != s_sticky.shader ||
+        packet.resourceLayout != s_sticky.resourceLayout ||
+        packet.renderTarget != s_sticky.renderTarget)
+        return false;
+    if (packet.renderTarget && packet.renderTarget->generation != s_sticky.rtGeneration)
+        return false;
+    if ((packet.hasShaderParams ? 1 : 0) != s_sticky.hasShaderParams) return false;
+    // ShaderParams retain id mixes vertCount — treat as stable-identity key.
+    if (packet.vertCount != s_sticky.vertCount) return false;
+    const uint8_t hasXf = (packet.xfmem && packet.xfFloatCount) ? 1 : 0;
+    if (hasXf != s_sticky.hasXf) return false;
+    const uint8_t bSeal = packet.resourceBindings.sealed ? 1 : 0;
+    if (bSeal != s_sticky.bindingsSealed) return false;
+    if (bSeal &&
+        std::memcmp(&packet.resourceBindings, &s_sticky.bindings, sizeof(NativeResource::Bindings)) !=
+            0)
+        return false;
+    return true;
+}
+
+bool PatchGeomXf(RetainTable& t, const NativeDrawPacket& packet)
+{
+    if (s_sticky.geomVertsSlot >= t.count || s_sticky.geomIndicesSlot >= t.count)
+        return false;
+    {
+        Handle& h = t.items[s_sticky.geomVertsSlot];
+        if (h.kind != Kind::GeomVerts) return false;
+        // Geom arena ids are never NextGeneration'd on the retain hot path — gen stays 0.
+        h.id = MixId((uint64_t)(uintptr_t)packet.verts, packet.vertCount);
+        h.generation = 0;
+    }
+    {
+        Handle& h = t.items[s_sticky.geomIndicesSlot];
+        if (h.kind != Kind::GeomIndices) return false;
+        h.id = MixId((uint64_t)(uintptr_t)packet.indices, packet.indexCount);
+        h.generation = 0;
+    }
+    if (s_sticky.hasXf)
+    {
+        if (s_sticky.xfSlot >= t.count) return false;
+        Handle& h = t.items[s_sticky.xfSlot];
+        if (h.kind != Kind::XfSnapshot) return false;
+        h.id = MixId((uint64_t)(uintptr_t)packet.xfmem, packet.xfGeneration);
+        h.generation = packet.xfGeneration;
+    }
+    return true;
+}
+
+void CaptureSticky(const NativeDrawPacket& packet, const RetainTable& built)
+{
+    s_sticky = {};
+    s_sticky.layout = packet.layout;
+    s_sticky.draw = packet.draw;
+    s_sticky.pipeline = packet.pipeline;
+    s_sticky.shader = packet.shader;
+    s_sticky.resourceLayout = packet.resourceLayout;
+    s_sticky.renderTarget = packet.renderTarget;
+    s_sticky.rtGeneration = packet.renderTarget ? packet.renderTarget->generation : 0;
+    s_sticky.vertCount = packet.vertCount;
+    s_sticky.hasShaderParams = packet.hasShaderParams ? 1 : 0;
+    s_sticky.hasXf = (packet.xfmem && packet.xfFloatCount) ? 1 : 0;
+    s_sticky.bindingsSealed = packet.resourceBindings.sealed ? 1 : 0;
+    if (s_sticky.bindingsSealed) s_sticky.bindings = packet.resourceBindings;
+    s_sticky.table = built;
+    s_sticky.geomVertsSlot = s_sticky.geomIndicesSlot = s_sticky.xfSlot = 255;
+    for (uint8_t i = 0; i < built.count; i++)
+    {
+        if (built.items[i].kind == Kind::GeomVerts && s_sticky.geomVertsSlot == 255)
+            s_sticky.geomVertsSlot = i;
+        else if (built.items[i].kind == Kind::GeomIndices && s_sticky.geomIndicesSlot == 255)
+            s_sticky.geomIndicesSlot = i;
+        else if (built.items[i].kind == Kind::XfSnapshot && s_sticky.xfSlot == 255)
+            s_sticky.xfSlot = i;
+    }
+    s_sticky.valid = (s_sticky.geomVertsSlot != 255 && s_sticky.geomIndicesSlot != 255 &&
+                      (!s_sticky.hasXf || s_sticky.xfSlot != 255));
+}
 } // namespace
 
 const Stats& GetStats() { return s_stats; }
+
+void ClearRetainSticky() { s_sticky = {}; }
 
 void ResetStats()
 {
     s_stats = {};
     s_gens.clear();
+    s_sticky = {};
 }
 
 bool RetainTable::operator==(const RetainTable& o) const
@@ -147,6 +271,21 @@ bool BuildPacketRetains(const NativeDrawPacket& packet, RetainTable& out, std::s
     if (!packet.verts || !packet.indices || !packet.layout || !packet.draw || !packet.pipeline)
         return fail("packet missing core refs");
 
+    // A116: sticky-reuse sealed retain table when stable identity matches; patch geom/XF only.
+    if (RetainReuseEnabled() && StickyMatches(packet))
+    {
+        out = s_sticky.table;
+        if (PatchGeomXf(out, packet))
+        {
+            s_stats.retainStickyReuse++;
+            s_stats.retainsBuilt++;
+            return true;
+        }
+        s_sticky = {};
+        out = {};
+        out.schemaVersion = 1;
+    }
+
     const uint64_t geomId = MixId((uint64_t)(uintptr_t)packet.verts, packet.vertCount);
     if (!Push(out, Kind::GeomVerts, geomId, CurrentGeneration(Kind::GeomVerts, geomId)))
         return fail("retain overflow verts");
@@ -242,6 +381,11 @@ bool BuildPacketRetains(const NativeDrawPacket& packet, RetainTable& out, std::s
         s_stats.retainFails++;
         out = {};
         return false;
+    }
+    if (RetainReuseEnabled())
+    {
+        CaptureSticky(packet, out);
+        s_stats.retainStickyMiss++;
     }
     s_stats.retainsBuilt++;
     return true;

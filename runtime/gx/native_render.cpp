@@ -1398,6 +1398,7 @@ void NativeRender_ResetStats()
     s_stickyDraw = {};
     s_geom[0].indicesTrusted = false;
     s_geom[1].indicesTrusted = false;
+    NativeLifetime::ClearRetainSticky();
 }
 
 void NativeRender_NotePipeSnapGenReuse() { s_stats.pipeSnapGenReuse++; }
@@ -1902,10 +1903,13 @@ bool NativeRender_AssembleDrawPacket(const GfxDrawBatch& sealedBatch, NativeDraw
     }
 
     // A7q: seal explicit retain table for every host resource the packet references.
-    // Retains include geom/XF pointers that flip every Sync draw — always rebuild.
+    // A116: BuildPacketRetains sticky-reuses the sealed table when stable identity matches
+    // and patches only geom/XF (those pointers flip every Sync draw).
     {
         const uint64_t tRet0 = MonoNsPacket();
         std::string retainErr;
+        const uint64_t beforeReuse = NativeLifetime::GetStats().retainStickyReuse;
+        const uint64_t beforeMiss = NativeLifetime::GetStats().retainStickyMiss;
         if (!NativeLifetime::BuildPacketRetains(out, out.resourceRetains, &retainErr))
         {
             s_stats.resRetainFails++;
@@ -1914,6 +1918,8 @@ bool NativeRender_AssembleDrawPacket(const GfxDrawBatch& sealedBatch, NativeDraw
             return false;
         }
         s_stats.resRetains++;
+        if (NativeLifetime::GetStats().retainStickyReuse > beforeReuse) s_stats.asmRetainReuse++;
+        if (NativeLifetime::GetStats().retainStickyMiss > beforeMiss) s_stats.asmRetainMiss++;
         s_stats.asmRetainNs += MonoNsPacket() - tRet0;
     }
 

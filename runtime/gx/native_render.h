@@ -85,6 +85,9 @@ struct NativeRenderStats
     uint64_t asmBindMiss = 0;
     uint64_t asmRtReuse = 0;
     uint64_t asmRtMiss = 0;
+    // A116: mirrored from NativeLifetime sticky retain (Assemble path)
+    uint64_t asmRetainReuse = 0;
+    uint64_t asmRetainMiss = 0;
     uint64_t drawFails = 0;
 
     uint64_t geomSeals = 0;

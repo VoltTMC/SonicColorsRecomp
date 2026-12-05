@@ -73,6 +73,7 @@ int s_matMissReuse = -1; // A112 SCR_A112_MAT_MISS_REUSE
 int s_asmReuse = -1;     // A113 SCR_A113_ASM_REUSE
 int s_matSlotFast = -1;  // A114 SCR_A114_MAT_SLOT_FAST
 int s_sealOpt = -1;      // A115 SCR_A115_SEAL_OPT
+int s_retainReuse = -1;  // A116 SCR_A116_RETAIN_REUSE
 int s_prof = -1;
 int s_decodeProf = -1;
 
@@ -277,6 +278,14 @@ void EnsureFlags()
         if (s_sealOpt)
             LOG_INFO("A115: SEAL_OPT=1 (default) — trusted index skip + layout reuse + sticky DrawCommand "
                      "+ AssembleDrawPacket memset skip");
+    }
+    if (s_retainReuse < 0)
+    {
+        const char* e = std::getenv("SCR_A116_RETAIN_REUSE");
+        s_retainReuse = (e && e[0] == '0') ? 0 : 1;
+        if (s_retainReuse)
+            LOG_INFO("A116: RETAIN_REUSE=1 (default) — BuildPacketRetains sticky table + geom/XF patch "
+                     "when stable packet identity matches");
     }
     if (s_prof < 0)
     {
@@ -768,6 +777,12 @@ bool GfxNative_SealOptEnabled()
     return s_sealOpt != 0;
 }
 
+bool GfxNative_RetainReuseEnabled()
+{
+    EnsureFlags();
+    return s_retainReuse != 0;
+}
+
 bool GfxNative_ProfEnabled()
 {
     EnsureFlags();
@@ -926,6 +941,13 @@ void GfxNative_LogStats(const char* tag)
                  drawCmdOps ? (100.0 * (double)nr.drawCmdStickyReuse / (double)drawCmdOps) : 0.0,
                  nr.asmMemsetSkip, nr.sealCmdNs / 1e6, nr.sealTexNs / 1e6, nr.sealGeomNs / 1e6,
                  nr.submitAssembleNs / 1e6, nr.submitSealNs / 1e6);
+        const uint64_t retainOps = nr.asmRetainReuse + nr.asmRetainMiss;
+        LOG_INFO("A116-{}: retainReuse={} retainMiss={} retainPct={:.1f}% retainMs={:.1f} "
+                 "copyMs={:.1f} assembleMs={:.1f} submitSealMs={:.1f}",
+                 tag ? tag : "stats", nr.asmRetainReuse, nr.asmRetainMiss,
+                 retainOps ? (100.0 * (double)nr.asmRetainReuse / (double)retainOps) : 0.0,
+                 nr.asmRetainNs / 1e6, nr.asmCopyNs / 1e6, nr.submitAssembleNs / 1e6,
+                 nr.submitSealNs / 1e6);
     }
     LOG_INFO("A5k-{}: flushIdx={} flushOther={} empty={} nonEmpty={} batches={} verts={} idx={} "
              "maxV={} maxI={} texDecMs={:.1f} texSkip={} texMaps={} prepMs={:.1f} submitMs={:.1f} "

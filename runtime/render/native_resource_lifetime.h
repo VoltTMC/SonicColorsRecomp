@@ -74,10 +74,14 @@ struct Stats
     uint64_t retireDestroyed = 0;
     uint64_t retireBlocked = 0; // DestroyReady found nothing due to lagging fences
     uint64_t sharedReuse = 0;
+    // A116: sticky retain table reuse (patch geom/XF only when stable identity matches)
+    uint64_t retainStickyReuse = 0;
+    uint64_t retainStickyMiss = 0;
 };
 
 const Stats& GetStats();
 void ResetStats();
+void ClearRetainSticky(); // A116: drop sticky table without clearing generation map
 
 uint64_t MixId(uint64_t a, uint64_t b);
 

@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-05 — A116: Sticky BuildPacketRetains (patch geom/XF)
+
+**Direct `main`.** Post-A115: `assembleMs` ~151 ms with exclusive `retainMs` ~59 ms (~39%) still fully rebuilding retain tables every Sync draw despite stable layout/draw/pipeline/shader/bindings/RT. Shipped default-on `SCR_A116_RETAIN_REUSE` — sticky sealed RetainTable + geom/XF slot patch when pointer identity + Bindings memcmp match. Matched ~80 Mi RTX: **retainMs −15.5%** (59→50); **assembleMs −8.9%** (151→137); retain sticky ≈69.5%; A115–A109 reuse preserved. Tests `scr_a116_*` + 211 regression; MinGW + Wine OK. A105 cyan absent; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A116_NATIVE_DRAW_PACKET_ASSEMBLY_OPTIMISATION.md`. Evidence `out/a116_repro/`.
+
 ## 2026-12-05 — A115: Sealed-input geom/draw-cmd/assemble fast path
 
 **Direct `main`.** Post-A114: `submitSealMs` ~375 ms; exclusive `sealGeomMs` ~60 ms still re-Interned Flush layouts and fully scanned ExpandGx indices; sticky pipe still hashed layout* every hit; assemble memset’d ~5 KiB packets. Shipped default-on `SCR_A115_SEAL_OPT` — reuse Flush `Layout*`, skip trusted-index validation, sticky `NativeDraw::Command`, skip hot-path packet memset, layout*-first StickyPipeMatches. Matched ~80 Mi RTX: **submitSealMs −21.5%** (375→295); **sealGeomMs −74%**; **sealPipeMs −28%**; drawCmd sticky 82.4%; A114–A109 reuse preserved. Tests `scr_a115_*` + 205 regression; MinGW + Wine OK. A105 cyan absent; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A115_NATIVE_DRAW_SEALING_OPTIMISATION.md`. Evidence `out/a115_repro/`.

@@ -104,6 +104,10 @@ bool GfxNative_MatSlotFastEnabled();
 // sticky NativeDraw::Command, skip AssembleDrawPacket full memset. Default ON; =0 legacy.
 bool GfxNative_SealOptEnabled();
 
+// A116: SCR_A116_RETAIN_REUSE — sticky BuildPacketRetains when layout/draw/pipeline/shader/
+// bindings/RT identity match; patch geom/XF slots only. Default ON; =0 always rebuild.
+bool GfxNative_RetainReuseEnabled();
+
 // A83/A85/A93: canonical indexed-XF command both paths produce before native apply.
 // Direct: EnqueueIndexedXfCmd / EnqueueXfIdx. FIFO/DL: LoadIndexedXF → MakeFromFifo.
 // A93: CP base/stride/guestEa are filled by ResolveIndexedXfCp at ordered apply time
