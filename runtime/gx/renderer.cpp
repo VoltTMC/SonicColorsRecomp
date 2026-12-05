@@ -122,8 +122,29 @@ struct A104CopyStats
     uint64_t texNs = 0;
     uint64_t hashNs = 0;
     uint64_t clearNs = 0;
+    // A106: dest-RAM fingerprint Hash64 skipped vs computed at EFB→tex seal.
+    uint64_t hashSkip = 0;
+    uint64_t hashCompute = 0;
 };
 static A104CopyStats s_a104CopyStats{};
+
+// A106: skip dest-RAM Hash64 at EFB→tex copy seal (default ON). Cross-frame EFB
+// lookups without a sealed fingerprint miss safely (NativeEfb_FreshnessHit);
+// same-frame and gxFrame==~0u bind hits are unchanged. SCR_A106_EFB_DEST_HASH_SKIP=0
+// restores A7m boundary hashing for A/B.
+static int EfbDestHashSkipEnabled()
+{
+    static int s = -1;
+    if (s < 0)
+    {
+        const char* e = std::getenv("SCR_A106_EFB_DEST_HASH_SKIP");
+        s = (e && e[0] == '0') ? 0 : 1;
+        LOG_INFO("A106: EFB_DEST_HASH_SKIP={} — {}", s,
+                 s ? "skip dest-RAM Hash64 at EFB→tex seal (cross-frame miss = safe)"
+                   : "legacy A7m dest-RAM fingerprint at every EFB→tex");
+    }
+    return s;
+}
 
 // ------------------------------------------------------------------ TMEM (palettes)
 static uint8_t s_tmem[1024 * 1024];
@@ -388,6 +409,12 @@ void Render_LogA104CopyStats(const char* tag)
              tag ? tag : "stats", s_a104CopyStats.xfbCalls, s_a104CopyStats.texCalls,
              s_a104CopyStats.clearCalls, s_a104CopyStats.xfbNs / 1e6, s_a104CopyStats.texNs / 1e6,
              s_a104CopyStats.hashNs / 1e6, s_a104CopyStats.clearNs / 1e6);
+    LOG_INFO("A106-copy-{}: hashSkip={} hashCompute={} hashSkipPct={:.1f}%",
+             tag ? tag : "stats", s_a104CopyStats.hashSkip, s_a104CopyStats.hashCompute,
+             (s_a104CopyStats.hashSkip + s_a104CopyStats.hashCompute)
+                 ? (100.0 * (double)s_a104CopyStats.hashSkip /
+                    (double)(s_a104CopyStats.hashSkip + s_a104CopyStats.hashCompute))
+                 : 0.0);
 }
 
 // A90/A97: sealed MaterialSnapshot at Flush — BP fields from NativeBP write-time
@@ -1978,16 +2005,34 @@ static void DoEFBCopy()
             req.half = half;
             req.gxFrame = s_frame;
             {
-                const auto th0 = clock::now();
+                // A106: dest-RAM fingerprint enables cross-frame EFB reuse when guest
+                // RAM at dest is unchanged. TR1 outdoor seals fingerprints that never
+                // match (a7mFresh fp=0); same-frame hits do not need a hash. Skipping
+                // Hash64 leaves ramSize=0 ⇒ cross-frame miss (safe CPU-decode path).
                 static const uint32_t bppTable[16] = {4, 8, 8, 16, 16, 16, 32, 8,
                                                      8, 8, 8, 16, 16, 16, 16, 16};
                 const uint32_t tw = half ? (uint32_t)std::max(1, sw / 2) : (uint32_t)sw;
                 const uint32_t th = half ? (uint32_t)std::max(1, sh / 2) : (uint32_t)sh;
-                req.ramSize = std::max<uint32_t>(32u, tw * th * bppTable[fmt & 15u] / 8u);
-                req.ramHash = Hash64(PhysPtr(destAddr), req.ramSize);
-                req.hasRamFingerprint = true;
-                s_a104CopyStats.hashNs +=
-                    (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - th0).count();
+                const uint32_t ramBytes =
+                    std::max<uint32_t>(32u, tw * th * bppTable[fmt & 15u] / 8u);
+                if (EfbDestHashSkipEnabled())
+                {
+                    req.ramSize = 0;
+                    req.ramHash = 0;
+                    req.hasRamFingerprint = false;
+                    s_a104CopyStats.hashSkip++;
+                }
+                else
+                {
+                    const auto th0 = clock::now();
+                    req.ramSize = ramBytes;
+                    req.ramHash = Hash64(PhysPtr(destAddr), req.ramSize);
+                    req.hasRamFingerprint = true;
+                    s_a104CopyStats.hashCompute++;
+                    s_a104CopyStats.hashNs +=
+                        (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - th0)
+                            .count();
+                }
             }
             std::string copyErr;
             const auto te = clock::now();

@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-05 — A106: EFB→tex dest-RAM Hash64 skip
+
+**Direct `main`.** Post-A105 TR1 attribution: inclusive `bpOnBpMs` still XFB-present dominated; exclusive CPU inside EFB→tex was unused dest-RAM `Hash64` (`a7mFresh fp=0`). Default-on `SCR_A106_EFB_DEST_HASH_SKIP` skips fingerprint seal (`ramSize=0` ⇒ safe cross-frame miss). Rejected second-`Flush` skip remains reverted. Matched ~80 Mi RTX: **hashMs −100%** (226→0 ms); `bpOnBpMs` **−2.2%**; no whole-path FPS claim. Tests `scr_a106_*` + 195 regression bins; MinGW + Wine OK. A105 cyan intact; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A106_EFB_XFB_BP_HOT_PATH.md`. Evidence `out/a106_repro/`.
+
 ## 2026-12-05 — A105: Tropical Resort cyan wash (A5d TX_INVAL packing)
 
 **Direct `main`.** Full-frame TR cyan wash traced to A5d `GXInvalidateTexAll` typed words `0x661000`/`0x661100` (reg=0 → GEN_MODE corruption). Fix: `0x66001000`/`0x66001100`; IND_IMASK flush-skip requires NativeBP value match. First clean defaults `8fe34b5` (A100); first bad defaults `82047a6` (A101); typo from `caf7a96` (A5d). Tests `scr_a105_*`. RTX×3 outdoor `late20 cyan>25=0`; `unsup=0`. VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A105_TROPICAL_RESORT_BLUE_OVERLAY_REGRESSION.md`. Evidence `out/a105_repro/`.

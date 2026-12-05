@@ -2159,6 +2159,24 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A106: EFB→tex dest-RAM Hash64 skip + EFB/XFB semantics / defaults.
+    foreach(a106_t scr_a106_efb_dest_hash_skip_test
+                   scr_a106_efb_xfb_semantics_test
+                   scr_a106_defaults_on_test)
+        string(REPLACE "scr_" "" a106_dir "${a106_t}")
+        add_executable(${a106_t} EXCLUDE_FROM_ALL tools/${a106_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a106_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a106_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a106_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A104: ordinary FIFO XF empty-flush skip + ordering / default contracts.
     foreach(a104_t scr_a104_xf_flush_skip_test
                    scr_a104_xf_flush_ordering_test
