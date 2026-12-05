@@ -177,7 +177,18 @@ void Render_Flush();
 
 static void LoadXF(uint32_t addr, uint32_t count, const uint8_t* data)
 {
-    Render_Flush();
+    // A104: Render_HasPendingDraw() matches Flush()'s non-empty submit gate (!s_indices.empty()).
+    // FlushVulkan binds NativeTransform::FloatMem() at seal time; pending indices therefore
+    // require a barrier before XF mutation. Empty index accum means Flush would only call
+    // ClearVertexAccum — safe to skip under SCR_A104_XF_IMM_FLUSH_SKIP (default ON).
+    const bool pending = Render_HasPendingDraw();
+    if (pending || !GfxNative_XfImmFlushSkipEnabled())
+    {
+        GfxNative_NoteXfImmFlush(false);
+        Render_Flush();
+    }
+    else
+        GfxNative_NoteXfImmFlush(true);
     // A86/A94: XF mem + XF regs through NativeTransform (mirrors g_gx).
     for (uint32_t i = 0; i < count; i++)
     {
@@ -411,8 +422,9 @@ static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList, uint64
             if (left < need) return finish(pos);
             const uint64_t tc = catProf ? Platform_PerfCounter() : 0;
             LoadCPReg(c[1], BE32(c + 2));
-            if (catProf) GfxNative_NoteDecodeCat(GfxDecodeCat::Cp, nsSince(tc));
-            GfxNative_NoteOpcode(op);
+            const uint64_t caseNs = nsSince(tc);
+            if (catProf) GfxNative_NoteDecodeCat(GfxDecodeCat::Cp, caseNs);
+            GfxNative_NoteOpcodeTiming(op, 1, caseNs, caseNs);
             cmds++;
             cases++;
             pos += need;
@@ -427,8 +439,9 @@ static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList, uint64
             if (left < need) return finish(pos);
             const uint64_t tc = catProf ? Platform_PerfCounter() : 0;
             LoadXF(w & 0xFFFF, count, c + 5);
-            if (catProf) GfxNative_NoteDecodeCat(GfxDecodeCat::XfImm, nsSince(tc));
-            GfxNative_NoteOpcode(op);
+            const uint64_t caseNs = nsSince(tc);
+            if (catProf) GfxNative_NoteDecodeCat(GfxDecodeCat::XfImm, caseNs);
+            GfxNative_NoteOpcodeTiming(op, 1, caseNs, caseNs);
             cmds++;
             cases++;
             pos += need;
@@ -490,7 +503,10 @@ static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList, uint64
                 const uint64_t excl =
                     caseNs > workDelta + noteNs ? caseNs - workDelta - noteNs : 0;
                 GfxNative_NoteIndexedXfDispatch(excl, run / 5, noteNs);
+                GfxNative_NoteOpcodeTimingMix(b20, b28, b30, b38, caseNs, excl);
             }
+            else
+                GfxNative_NoteOpcodeTiming(op, 1, nsSince(tc), nsSince(tc));
             if (catProf) GfxNative_NoteDecodeCat(GfxDecodeCat::XfIdx, nsSince(tc));
             cases++;
             pos += run;
@@ -506,9 +522,11 @@ static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList, uint64
             {
                 const uint64_t tc = catProf ? Platform_PerfCounter() : 0;
                 CallDisplayList(BE32(c + 1) & 0x1FFFFFE0, BE32(c + 5));
-                if (catProf) GfxNative_NoteDecodeCat(GfxDecodeCat::DlCall, nsSince(tc));
+                const uint64_t caseNs = nsSince(tc);
+                if (catProf) GfxNative_NoteDecodeCat(GfxDecodeCat::DlCall, caseNs);
+                GfxNative_NoteOpcodeTiming(op, 1, caseNs, caseNs);
             }
-            GfxNative_NoteOpcode(op);
+            if (inDisplayList) GfxNative_NoteOpcode(op);
             cmds++;
             cases++;
             pos += need;
@@ -524,15 +542,28 @@ static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList, uint64
             continue;
         case 0x61:
         {
-            need = 5;
-            if (left < need) return finish(pos);
+            const bool bulk = GfxNative_BpDispatchOptEnabled();
             const uint64_t tc = catProf ? Platform_PerfCounter() : 0;
-            LoadBP(BE32(c + 1));
+            const uint64_t tDisp0 = prof ? Platform_PerfCounter() : 0;
+            const uint64_t bpHandlerBefore = prof ? GfxNative_Stats().bpHandlerNs : 0;
+            size_t run = 0;
+            do
+            {
+                if (left - run < 5) break;
+                if (c[run] != 0x61) break;
+                LoadBP(BE32(c + run + 1));
+                run += 5;
+            } while (bulk && run < left);
+            if (run == 0) return finish(pos);
+            const uint64_t caseNs = nsSince(tDisp0 ? tDisp0 : tc);
+            const uint64_t workDelta = prof ? (GfxNative_Stats().bpHandlerNs - bpHandlerBefore) : 0;
+            const uint64_t excl = caseNs > workDelta ? caseNs - workDelta : 0;
+            if (prof) GfxNative_NoteBpDispatch(excl, run / 5);
             if (catProf) GfxNative_NoteDecodeCat(GfxDecodeCat::Bp, nsSince(tc));
-            GfxNative_NoteOpcode(op);
-            cmds++;
+            GfxNative_NoteOpcodeTiming(op, run / 5, caseNs, excl);
+            cmds += run / 5;
             cases++;
-            pos += need;
+            pos += run;
             continue;
         }
         default:
@@ -576,9 +607,12 @@ static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList, uint64
                     }
                     const uint64_t tc = catProf ? Platform_PerfCounter() : 0;
                     Render_Draw(prim, vat, count, c + 3, layout);
-                    if (catProf) GfxNative_NoteDecodeCat(GfxDecodeCat::Draw, nsSince(tc));
+                    const uint64_t caseNs = nsSince(tc);
+                    if (catProf) GfxNative_NoteDecodeCat(GfxDecodeCat::Draw, caseNs);
+                    GfxNative_NoteOpcodeTiming(op, 1, caseNs, 0);
                 }
-                GfxNative_NoteOpcode(op);
+                else
+                    GfxNative_NoteOpcodeTiming(op, 1, 0, 0);
                 cmds++;
                 cases++;
                 pos += need;

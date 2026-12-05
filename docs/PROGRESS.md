@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-05 — A104: ordinary FIFO XF empty-flush skip
+
+**Direct `main`.** A104 attribution showed A103’s large `bpMs` is mostly `Render_OnBP`/XFB-present, not BP dispatch. Selected vertical slice: FIFO/DL `0x10` `LoadXF` skips empty `Render_Flush` when `!Render_HasPendingDraw()` (same nonempty gate as `Flush`), default-on `SCR_A104_XF_IMM_FLUSH_SKIP`. Matched ~80 Mi TR1 RTX: **77.8%** XF empty flushes avoided; `xfImmMs` **−3.5%**; `topDecodeMs` **−0.8%** (within noise — no reliable whole-path FPS claim). Rejected EFB/XFB second-flush experiment remains reverted. Tests `scr_a104_*` + 190 regression bins Linux; MinGW + Wine OK. `unsup=0`; VI/XFB softlock intermittent; iGPU / Win Vulkan **UNVERIFIED**. Docs `A104_XF_FLUSH_OPTIMISATION.md`. Evidence `out/a104_repro/`.
+
 ## 2026-12-04 — A103: NativeBP unchanged-write fast path
 
 **Direct `main`.** Profiled NativeBP BP processing after A102 and split prepare / commit / mirror / semantic / generation work. Landed default-on `SCR_A103_BP_FASTPATH`: store BP words and update compatibility mirrors immediately, but skip semantic decode + generation bumps when the effective material/pipeline state is unchanged. Added explicit BP role classification (`Persistent` / `SideEffect` / `Mixed` / `None`) plus separate `materialGeneration` / `pipelineGeneration` for A102 reuse correctness. Matched ~80 Mi TR1 RTX means: `topDecodeMs` **-4.1%**, `bpMs` **-4.5%**, `drawMs` **-3.7%**, `bpCommitMs` **-35%**, `bpSemanticMs` **-75%**, `bpGenMs` **-83%**; ~32k semantic no-ops avoided. Tests `scr_a103_*` + 162 relevant regression bins Linux, MinGW build + Wine OK. Runtime after: `unsup=0` `a7tAttMiss=0` `a87GxFb=0`; VI/XFB softlock still intermittent; iGPU / Win Vulkan **UNVERIFIED**. Docs `A103_NATIVE_BP_HOT_PATH.md`. Evidence `out/a103_repro/`.

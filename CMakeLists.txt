@@ -2142,6 +2142,24 @@ if(WIN32 OR LINUX)
                                                               RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
                                                               RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
 
+    # A104: ordinary FIFO XF empty-flush skip + ordering / default contracts.
+    foreach(a104_t scr_a104_xf_flush_skip_test
+                   scr_a104_xf_flush_ordering_test
+                   scr_a104_defaults_on_test)
+        string(REPLACE "scr_" "" a104_dir "${a104_t}")
+        add_executable(${a104_t} EXCLUDE_FROM_ALL tools/${a104_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a104_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a104_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a104_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A5l: Vulkan draw sticky descriptor / bind-skip semantics.
     add_executable(scr_a5l_vulkan_draw_optimisation_test EXCLUDE_FROM_ALL tools/a5l_vulkan_draw_optimisation_test/main.cpp)
     if(LINUX)

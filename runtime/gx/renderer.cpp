@@ -113,6 +113,17 @@ static bool s_scratchSkipEfbTexCopy = false;
 bool g_asyncShaders = true;
 bool g_shaderPreload = true; // A7v: HLSL preload removed; flag kept for CLI compatibility
 static int s_scale = 3;
+struct A104CopyStats
+{
+    uint64_t xfbCalls = 0;
+    uint64_t texCalls = 0;
+    uint64_t clearCalls = 0;
+    uint64_t xfbNs = 0;
+    uint64_t texNs = 0;
+    uint64_t hashNs = 0;
+    uint64_t clearNs = 0;
+};
+static A104CopyStats s_a104CopyStats{};
 
 // ------------------------------------------------------------------ TMEM (palettes)
 static uint8_t s_tmem[1024 * 1024];
@@ -369,6 +380,14 @@ void Render_LogMatSnapStats(const char* tag)
                  : 0.0,
              s_matSnapReuseNs / 1e6, s_matSnapBuildNs / 1e6, s_cachedBpGen, s_cachedXfRegGen,
              s_cachedSnapComponents, (unsigned)s_cachedSnap.sealed);
+}
+
+void Render_LogA104CopyStats(const char* tag)
+{
+    LOG_INFO("A104-copy-{}: xfb={} tex={} clear={} xfbMs={:.1f} texMs={:.1f} hashMs={:.1f} clearMs={:.1f}",
+             tag ? tag : "stats", s_a104CopyStats.xfbCalls, s_a104CopyStats.texCalls,
+             s_a104CopyStats.clearCalls, s_a104CopyStats.xfbNs / 1e6, s_a104CopyStats.texNs / 1e6,
+             s_a104CopyStats.hashNs / 1e6, s_a104CopyStats.clearNs / 1e6);
 }
 
 // A90/A97: sealed MaterialSnapshot at Flush — BP fields from NativeBP write-time
@@ -1784,6 +1803,7 @@ void Renderer_RequestScreenshot() { s_userScreenshot.store(true, std::memory_ord
 
 static void DoEFBCopy()
 {
+    using clock = std::chrono::steady_clock;
     uint32_t ctl = BP(0x52);
     uint32_t src = BP(0x49), size = BP(0x4A);
     int sx = src & 0x3FF, sy = (src >> 10) & 0x3FF;
@@ -1807,10 +1827,14 @@ static void DoEFBCopy()
             xfb.sw = sw;
             xfb.sh = sh;
             std::string err;
+            const auto txfb = clock::now();
             if (!NativeRender_PresentXfb(xfb, err))
                 LOG_ERROR("vulkan gx present xfb failed: {}", err);
             else
             {
+                s_a104CopyStats.xfbCalls++;
+                s_a104CopyStats.xfbNs +=
+                    (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - txfb).count();
                 g_framesPresented++;
                 NoteStageForShots();
                 extern void Perf_OnXfbCopy();
@@ -1927,7 +1951,14 @@ static void DoEFBCopy()
                              st.a87NativeIr, st.a87GxFallback, st.a87MissingIrSkip);
                 }
             }
-            if (clear) ClearEFB(sx, sy, sx + sw, sy + sh);
+            if (clear)
+            {
+                const auto tc = clock::now();
+                ClearEFB(sx, sy, sx + sw, sy + sh);
+                s_a104CopyStats.clearCalls++;
+                s_a104CopyStats.clearNs +=
+                    (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - tc).count();
+            }
             s_frame++;
             return;
         }
@@ -1947,6 +1978,7 @@ static void DoEFBCopy()
             req.half = half;
             req.gxFrame = s_frame;
             {
+                const auto th0 = clock::now();
                 static const uint32_t bppTable[16] = {4, 8, 8, 16, 16, 16, 32, 8,
                                                      8, 8, 8, 16, 16, 16, 16, 16};
                 const uint32_t tw = half ? (uint32_t)std::max(1, sw / 2) : (uint32_t)sw;
@@ -1954,12 +1986,28 @@ static void DoEFBCopy()
                 req.ramSize = std::max<uint32_t>(32u, tw * th * bppTable[fmt & 15u] / 8u);
                 req.ramHash = Hash64(PhysPtr(destAddr), req.ramSize);
                 req.hasRamFingerprint = true;
+                s_a104CopyStats.hashNs +=
+                    (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - th0).count();
             }
             std::string copyErr;
+            const auto te = clock::now();
             if (!NativeRender_CopyEfb(req, copyErr))
                 LOG_ERROR("vulkan gx efb-copy-to-texture failed: {}", copyErr);
+            else
+            {
+                s_a104CopyStats.texCalls++;
+                s_a104CopyStats.texNs +=
+                    (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - te).count();
+            }
         }
-        if (clear) ClearEFB(sx, sy, sx + sw, sy + sh);
+        if (clear)
+        {
+            const auto tc = clock::now();
+            ClearEFB(sx, sy, sx + sw, sy + sh);
+            s_a104CopyStats.clearCalls++;
+            s_a104CopyStats.clearNs +=
+                (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - tc).count();
+        }
         return;
     }
 }

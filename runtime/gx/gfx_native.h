@@ -50,6 +50,14 @@ bool GfxNative_IndexedXfDispatchOptEnabled();
 // (Vulkan: skip redundant GXTex_Decode when the tex-cache key already hits). Default ON.
 bool GfxNative_IndexedXfFlushOptEnabled();
 
+// A104: SCR_A104_BP_DISPATCH — consume consecutive FIFO BP opcodes in one dispatch run and
+// batch opcode/accounting work. Diagnostic/opt-in only; default OFF.
+bool GfxNative_BpDispatchOptEnabled();
+
+// A104: SCR_A104_XF_IMM_FLUSH_SKIP — ordinary FIFO/DL 0x10 LoadXF skips empty Render_Flush
+// when Render_HasPendingDraw() is false (same non-empty gate Flush uses). Default ON.
+bool GfxNative_XfImmFlushSkipEnabled();
+
 // A83/A85/A93: canonical indexed-XF command both paths produce before native apply.
 // Direct: EnqueueIndexedXfCmd / EnqueueXfIdx. FIFO/DL: LoadIndexedXF → MakeFromFifo.
 // A93: CP base/stride/guestEa are filled by ResolveIndexedXfCp at ordered apply time
@@ -177,6 +185,8 @@ struct GfxNativeStats
     uint64_t idxXfDispatchRuns = 0;   // A5j: consecutive idx decode runs
     uint64_t idxXfDispatchCmds = 0;   // A5j: cmds consumed by specialised dispatch
     uint64_t idxXfNoteNs = 0;         // A5j: time spent in idx Note* helpers (overhead)
+    uint64_t xfImmFlushSkip = 0;      // A104: empty Render_Flush skipped for FIFO 0x10
+    uint64_t xfImmFlushCall = 0;      // A104: Render_Flush actually entered for FIFO 0x10
     // A5k: Render_Flush exclusive breakdown (CPU; no GPU wait attribution).
     uint64_t flushIdxOrigin = 0;      // Flush entered from ApplyIndexedXf
     uint64_t flushOtherOrigin = 0;    // Flush from other GX / draw / frame paths
@@ -206,6 +216,14 @@ struct GfxNativeStats
     uint64_t typedApplyNs = 0;
     uint64_t catNs[(size_t)GfxDecodeCat::Count]{};
     uint64_t catCount[(size_t)GfxDecodeCat::Count]{};
+    uint64_t bpDispatchNs = 0;       // A104: BP decode/dispatch excl. handler work
+    uint64_t bpDispatchCmds = 0;     // consecutive BP ops consumed by A104 path
+    uint64_t bpHandlerNs = 0;        // A104: GX_ApplyBpWord wall (incl. NativeBP + side effects)
+    uint64_t bpFlushNs = 0;          // A104: Render_Flush inside GX_ApplyBpWord
+    uint64_t bpOnBpNs = 0;           // A104: Render_OnBP wall inside GX_ApplyBpWord
+    uint64_t opcodeCount[256]{};
+    uint64_t opcodeInclNs[256]{};
+    uint64_t opcodeExclNs[256]{};
 };
 
 const GfxNativeStats& GfxNative_Stats();
@@ -237,9 +255,15 @@ bool GfxNative_TypedReady(size_t fifoBytesDecoded);
 void GfxNative_NoteGather(uint64_t bytes, uint64_t ns);
 // topLevel: false when RunCommands is executing a display list body.
 void GfxNative_NoteDecode(uint64_t bytes, uint64_t cmds, uint64_t ns, bool topLevel);
-void GfxNative_NoteOpcode(uint8_t op);
+void GfxNative_NoteOpcode(uint8_t op, uint64_t count = 1);
+void GfxNative_NoteOpcodeTiming(uint8_t op, uint64_t count, uint64_t inclusiveNs, uint64_t exclusiveNs);
+void GfxNative_NoteOpcodeTimingMix(uint64_t op20, uint64_t op28, uint64_t op30, uint64_t op38,
+                                   uint64_t inclusiveNs, uint64_t exclusiveNs);
 void GfxNative_NoteDecodeCat(GfxDecodeCat cat, uint64_t ns);
 void GfxNative_NoteBpNop();
+void GfxNative_NoteXfImmFlush(bool skipped);
+void GfxNative_NoteBpDispatch(uint64_t dispatchExclusiveNs, uint64_t cmds);
+void GfxNative_NoteBpHandler(uint64_t handlerNs, uint64_t flushNs, uint64_t onBpNs);
 // A5h: FIFO/DL indexed-XF opcode accounting (op in {0x20,0x28,0x30,0x38}).
 void GfxNative_NoteIndexedXfFifo(uint8_t op, bool inDisplayList);
 void GfxNative_NoteIndexedXfFlush(bool skipped);

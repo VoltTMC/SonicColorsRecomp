@@ -42,6 +42,9 @@ struct GxBpRegProf
     uint64_t changes = 0;  // value changed
     uint64_t special = 0;  // classified special/trigger
     uint64_t direct = 0;   // applied via typed direct path
+    uint64_t cpuNs = 0;    // A104: GX_ApplyBpWord wall by register
+    uint64_t flushNs = 0;  // A104: Render_Flush subset
+    uint64_t onBpNs = 0;   // A104: Render_OnBP subset
 };
 
 bool GxShadow_BpProfileEnabled();

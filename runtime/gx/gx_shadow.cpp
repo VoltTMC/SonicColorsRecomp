@@ -6,6 +6,7 @@
 #include "../log.h"
 #include "../render/native_bp.h"
 
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -15,6 +16,7 @@ void GX_PE_Token(uint16_t token, bool interrupt);
 
 namespace
 {
+using clock = std::chrono::steady_clock;
 std::mutex s_mu;
 uint64_t s_gen = 1;
 uint8_t s_valid[0x100];
@@ -175,14 +177,17 @@ void GxShadow_LogProfile(const char* tag)
     {
         const uint32_t r = top[i].reg;
         const GxBpRegProf& p = s_prof[r];
-        LOG_INFO("A5c-bpprof-{}: reg={:02x} class={} writes={} changes={} nops={} special={} direct={}",
+        LOG_INFO("A5c-bpprof-{}: reg={:02x} class={} writes={} changes={} nops={} special={} direct={} cpuMs={:.3f} flushMs={:.3f} onBpMs={:.3f}",
                  tag ? tag : "stats", r, (int)GxShadow_Classify(r), p.writes, p.changes, p.nops, p.special,
-                 p.direct);
+                 p.direct, p.cpuNs / 1e6, p.flushNs / 1e6, p.onBpNs / 1e6);
     }
 }
 
 void GX_ApplyBpWord(uint32_t word)
 {
+    const auto t0 = GfxNative_ProfEnabled() ? clock::now() : clock::time_point{};
+    uint64_t flushNs = 0;
+    uint64_t onBpNs = 0;
     // A97/A98: NativeBP owns regs + semantics. Prepare (no store) → Flush with
     // prior state → Commit. Pre-A98 ApplyWord-before-Flush could seal/discard
     // pending draws under the *new* GEN_MODE (e.g. cull-all) and starve PE finish.
@@ -225,6 +230,14 @@ void GX_ApplyBpWord(uint32_t word)
             std::lock_guard lk(s_mu);
             s_prof[reg].nops++;
         }
+        if (GfxNative_ProfEnabled())
+        {
+            const uint64_t totalNs =
+                (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - t0).count();
+            GfxNative_NoteBpHandler(totalNs, 0, 0);
+            std::lock_guard lk(s_mu);
+            s_prof[reg].cpuNs += totalNs;
+        }
         return;
     }
 
@@ -235,7 +248,13 @@ void GX_ApplyBpWord(uint32_t word)
         if (GxDefer_Enabled() && !Render_HasPendingDraw())
             GxDefer_NoteFlushSkipped();
         else
+        {
+            const auto tf = GfxNative_ProfEnabled() ? clock::now() : clock::time_point{};
             Render_Flush();
+            if (GfxNative_ProfEnabled())
+                flushNs =
+                    (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - tf).count();
+        }
     }
     NativeBP::CommitReg(reg, nv);
     {
@@ -271,12 +290,32 @@ void GX_ApplyBpWord(uint32_t word)
         GxDefer_MarkBp(reg);
         // Only call OnBP for registers with immediate side effects (EFB/TLUT/konst).
         if (GxDefer_NeedsImmediateOnBp(reg))
+        {
+            const auto to = GfxNative_ProfEnabled() ? clock::now() : clock::time_point{};
             Render_OnBP(reg, old, nv);
+            if (GfxNative_ProfEnabled())
+                onBpNs =
+                    (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - to).count();
+        }
         else
             GxDefer_NoteOnBpSkipped();
     }
     else
     {
+        const auto to = GfxNative_ProfEnabled() ? clock::now() : clock::time_point{};
         Render_OnBP(reg, old, nv);
+        if (GfxNative_ProfEnabled())
+            onBpNs =
+                (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - to).count();
+    }
+    if (GfxNative_ProfEnabled())
+    {
+        const uint64_t totalNs =
+            (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - t0).count();
+        GfxNative_NoteBpHandler(totalNs, flushNs, onBpNs);
+        std::lock_guard lk(s_mu);
+        s_prof[reg].cpuNs += totalNs;
+        s_prof[reg].flushNs += flushNs;
+        s_prof[reg].onBpNs += onBpNs;
     }
 }

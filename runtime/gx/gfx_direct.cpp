@@ -55,6 +55,8 @@ int s_idxXfPlayback = -1;
 int s_idxXfApply = -1;
 int s_idxXfDispatch = -1;
 int s_idxXfFlushOpt = -1;
+int s_bpDispatch = -1;
+int s_xfImmFlushSkip = -1;
 int s_prof = -1;
 int s_decodeProf = -1;
 
@@ -157,6 +159,20 @@ void EnsureFlags()
         s_idxXfFlushOpt = (e && e[0] == '0') ? 0 : 1;
         if (s_idxXfFlushOpt)
             LOG_INFO("A5k/A83: INDEXED_XF_FLUSH_OPT=1 (default) — Flush tex-decode skip on cache hit");
+    }
+    if (s_bpDispatch < 0)
+    {
+        const char* e = std::getenv("SCR_A104_BP_DISPATCH");
+        s_bpDispatch = (e && e[0] && e[0] != '0') ? 1 : 0;
+        if (s_bpDispatch)
+            LOG_INFO("A104: BP_DISPATCH=1 (opt-in) — consecutive FIFO BP ops use a bulk dispatch path");
+    }
+    if (s_xfImmFlushSkip < 0)
+    {
+        const char* e = std::getenv("SCR_A104_XF_IMM_FLUSH_SKIP");
+        s_xfImmFlushSkip = (e && e[0] == '0') ? 0 : 1;
+        if (s_xfImmFlushSkip)
+            LOG_INFO("A104: XF_IMM_FLUSH_SKIP=1 (default) — ordinary FIFO 0x10 skips empty Render_Flush");
     }
     if (s_prof < 0)
     {
@@ -592,6 +608,18 @@ bool GfxNative_IndexedXfFlushOptEnabled()
     return s_idxXfFlushOpt != 0;
 }
 
+bool GfxNative_BpDispatchOptEnabled()
+{
+    EnsureFlags();
+    return s_bpDispatch != 0;
+}
+
+bool GfxNative_XfImmFlushSkipEnabled()
+{
+    EnsureFlags();
+    return s_xfImmFlushSkip != 0;
+}
+
 bool GfxNative_ProfEnabled()
 {
     EnsureFlags();
@@ -678,6 +706,12 @@ void GfxNative_LogStats(const char* tag)
              "xfIdxInclusiveMs={:.1f}",
              tag ? tag : "stats", s.idxXfDispatchRuns, s.idxXfDispatchCmds, s.idxXfDispatchNs / 1e6,
              s.idxXfNoteNs / 1e6, s.catNs[(size_t)GfxDecodeCat::XfIdx] / 1e6);
+    LOG_INFO("A104-{}: bpDispatchCmds={} bpDispatchMs={:.1f} bpHandlerMs={:.1f} bpFlushMs={:.1f} bpOnBpMs={:.1f}",
+             tag ? tag : "stats", s.bpDispatchCmds, s.bpDispatchNs / 1e6, s.bpHandlerNs / 1e6,
+             s.bpFlushNs / 1e6, s.bpOnBpNs / 1e6);
+    LOG_INFO("A104-{}: xfImmFlushCall={} xfImmFlushSkip={} xfImmInclusiveMs={:.1f}",
+             tag ? tag : "stats", s.xfImmFlushCall, s.xfImmFlushSkip,
+             s.catNs[(size_t)GfxDecodeCat::XfImm] / 1e6);
     LOG_INFO("A5k-{}: flushIdx={} flushOther={} empty={} nonEmpty={} batches={} verts={} idx={} "
              "maxV={} maxI={} texDecMs={:.1f} texSkip={} texMaps={} prepMs={:.1f} submitMs={:.1f} "
              "bodyMs={:.1f} vk={} d3d={}",
@@ -685,9 +719,47 @@ void GfxNative_LogStats(const char* tag)
              s.flushBatches, s.flushVerts, s.flushIndices, s.flushMaxVerts, s.flushMaxIndices,
              s.flushTexDecodeNs / 1e6, s.flushTexDecodeSkip, s.flushTexDecodeMaps, s.flushPrepNs / 1e6,
              s.flushSubmitNs / 1e6, s.flushBodyNs / 1e6, s.flushVk, s.flushD3d);
+    struct OpRow
+    {
+        uint32_t op = 0;
+        uint64_t count = 0;
+        uint64_t inclNs = 0;
+        uint64_t exclNs = 0;
+    };
+    OpRow top[12]{};
+    int ntop = 0;
+    for (uint32_t op = 0; op < 256; op++)
+    {
+        if (!s.opcodeCount[op]) continue;
+        int slot = ntop < 12 ? ntop++ : -1;
+        if (slot < 0)
+        {
+            int worst = 0;
+            for (int i = 1; i < 12; i++)
+                if (top[i].inclNs < top[worst].inclNs) worst = i;
+            if (s.opcodeInclNs[op] <= top[worst].inclNs) continue;
+            slot = worst;
+        }
+        top[slot] = { op, s.opcodeCount[op], s.opcodeInclNs[op], s.opcodeExclNs[op] };
+    }
+    for (int i = 0; i < ntop; i++)
+        for (int j = i + 1; j < ntop; j++)
+            if (top[j].inclNs > top[i].inclNs)
+            {
+                OpRow t = top[i];
+                top[i] = top[j];
+                top[j] = t;
+            }
+    for (int i = 0; i < ntop; i++)
+    {
+        const double avgUs = top[i].count ? (double)top[i].inclNs / (double)top[i].count / 1e3 : 0.0;
+        LOG_INFO("A104-{}: opcode={:02x} count={} inclMs={:.1f} exclMs={:.1f} avgUs={:.3f}",
+                 tag ? tag : "stats", top[i].op, top[i].count, top[i].inclNs / 1e6, top[i].exclNs / 1e6, avgUs);
+    }
     GxShadow_LogProfile(tag);
     GxDefer_LogStats(tag);
     Render_LogMatSnapStats(tag);
+    Render_LogA104CopyStats(tag);
     NativeBP::LogProfile(tag);
 }
 
@@ -754,16 +826,50 @@ void GfxNative_NoteDecode(uint64_t bytes, uint64_t cmds, uint64_t ns, bool topLe
     }
 }
 
-void GfxNative_NoteOpcode(uint8_t op)
+void GfxNative_NoteOpcode(uint8_t op, uint64_t count)
 {
     if (!GfxNative_ProfEnabled()) return;
     // Hot path: atomics (same as idx Notes) — avoids per-op mutex in FIFO decode.
-    if (op == 0x08) AtomicAddU64(s_stats.cpLoads, 1);
-    else if (op == 0x10) AtomicAddU64(s_stats.xfLoads, 1);
-    else if (op == 0x61) AtomicAddU64(s_stats.bpLoads, 1);
-    else if (op == 0x40) AtomicAddU64(s_stats.dlCalls, 1);
-    else if (op & 0x80) AtomicAddU64(s_stats.drawOps, 1);
-    else if (op == 0x20 || op == 0x28 || op == 0x30 || op == 0x38) AtomicAddU64(s_stats.xfLoads, 1);
+    AtomicAddU64(s_stats.opcodeCount[op], count);
+    if (op == 0x08) AtomicAddU64(s_stats.cpLoads, count);
+    else if (op == 0x10) AtomicAddU64(s_stats.xfLoads, count);
+    else if (op == 0x61) AtomicAddU64(s_stats.bpLoads, count);
+    else if (op == 0x40) AtomicAddU64(s_stats.dlCalls, count);
+    else if (op & 0x80) AtomicAddU64(s_stats.drawOps, count);
+    else if (op == 0x20 || op == 0x28 || op == 0x30 || op == 0x38) AtomicAddU64(s_stats.xfLoads, count);
+}
+
+void GfxNative_NoteOpcodeTiming(uint8_t op, uint64_t count, uint64_t inclusiveNs, uint64_t exclusiveNs)
+{
+    if (!GfxNative_ProfEnabled()) return;
+    GfxNative_NoteOpcode(op, count);
+    AtomicAddU64(s_stats.opcodeInclNs[op], inclusiveNs);
+    AtomicAddU64(s_stats.opcodeExclNs[op], exclusiveNs);
+}
+
+void GfxNative_NoteOpcodeTimingMix(uint64_t op20, uint64_t op28, uint64_t op30, uint64_t op38,
+                                   uint64_t inclusiveNs, uint64_t exclusiveNs)
+{
+    if (!GfxNative_ProfEnabled()) return;
+    const uint64_t total = op20 + op28 + op30 + op38;
+    if (!total) return;
+    struct Piece
+    {
+        uint8_t op;
+        uint64_t count;
+    } pieces[] = { { 0x20, op20 }, { 0x28, op28 }, { 0x30, op30 }, { 0x38, op38 } };
+    uint64_t inclUsed = 0, exclUsed = 0, seen = 0;
+    for (const Piece& p : pieces)
+    {
+        if (!p.count) continue;
+        seen += p.count;
+        const bool last = seen == total;
+        const uint64_t incl = last ? (inclusiveNs - inclUsed) : (inclusiveNs * p.count) / total;
+        const uint64_t excl = last ? (exclusiveNs - exclUsed) : (exclusiveNs * p.count) / total;
+        inclUsed += incl;
+        exclUsed += excl;
+        GfxNative_NoteOpcodeTiming(p.op, p.count, incl, excl);
+    }
 }
 
 void GfxNative_NoteDecodeCat(GfxDecodeCat cat, uint64_t ns)
@@ -781,6 +887,31 @@ void GfxNative_NoteBpNop()
     if (!GfxNative_ProfEnabled()) return;
     std::lock_guard lk(s_statsMu);
     s_stats.bpNop++;
+}
+
+void GfxNative_NoteXfImmFlush(bool skipped)
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    if (skipped)
+        s_stats.xfImmFlushSkip++;
+    else
+        s_stats.xfImmFlushCall++;
+}
+
+void GfxNative_NoteBpDispatch(uint64_t dispatchExclusiveNs, uint64_t cmds)
+{
+    if (!GfxNative_ProfEnabled()) return;
+    AtomicAddU64(s_stats.bpDispatchNs, dispatchExclusiveNs);
+    AtomicAddU64(s_stats.bpDispatchCmds, cmds);
+}
+
+void GfxNative_NoteBpHandler(uint64_t handlerNs, uint64_t flushNs, uint64_t onBpNs)
+{
+    if (!GfxNative_ProfEnabled()) return;
+    AtomicAddU64(s_stats.bpHandlerNs, handlerNs);
+    AtomicAddU64(s_stats.bpFlushNs, flushNs);
+    AtomicAddU64(s_stats.bpOnBpNs, onBpNs);
 }
 
 void GfxNative_NoteIndexedXfFifo(uint8_t op, bool inDisplayList)
