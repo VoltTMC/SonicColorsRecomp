@@ -70,6 +70,24 @@ bool WriteWords(uint32_t addr, uint32_t count, const uint32_t* hostWords)
     return changed;
 }
 
+void WriteWordsForced(uint32_t addr, uint32_t count, const uint32_t* hostWords)
+{
+    if (!hostWords || count == 0) return;
+    for (uint32_t i = 0; i < count; i++)
+    {
+        const uint32_t a = (addr + i) & (kXfMemWords - 1);
+        const uint32_t v = hostWords[i];
+        s_live.mem[a] = v;
+        g_gx.xfmem[a] = v;
+    }
+    s_live.stats.writes++;
+    s_live.stats.wordsWritten += count;
+    if (OverlapsPos(addr, count)) s_live.stats.posWrites++;
+    if (OverlapsNrm(addr, count)) s_live.stats.nrmWrites++;
+    if (!OverlapsPos(addr, count) && !OverlapsNrm(addr, count)) s_live.stats.otherWrites++;
+    MarkDirtyRange(addr, count);
+}
+
 bool WriteRegWords(uint32_t absAddr, uint32_t count, const uint32_t* hostWords)
 {
     if (!hostWords || count == 0)
@@ -110,6 +128,37 @@ bool WriteRegWords(uint32_t absAddr, uint32_t count, const uint32_t* hostWords)
     else
         s_live.stats.regIdenticalSkips++;
     return changed;
+}
+
+void WriteRegWordsForced(uint32_t absAddr, uint32_t count, const uint32_t* hostWords)
+{
+    if (!hostWords || count == 0)
+    {
+        s_live.stats.regInvalid++;
+        return;
+    }
+    if (absAddr < kXfRegBase || absAddr >= kXfRegEnd)
+    {
+        s_live.stats.regInvalid++;
+        return;
+    }
+    const uint32_t begin = absAddr - kXfRegBase;
+    if (begin + count > kXfRegCount)
+    {
+        s_live.stats.regInvalid++;
+        return;
+    }
+    for (uint32_t i = 0; i < count; i++)
+    {
+        const uint32_t idx = begin + i;
+        const uint32_t v = hostWords[i];
+        s_live.regs[idx] = v;
+        g_gx.xfregs[idx] = v;
+    }
+    s_live.stats.regWrites++;
+    s_live.stats.regWordsWritten += count;
+    s_live.regGeneration++;
+    s_live.stats.regGeneration = s_live.regGeneration;
 }
 
 uint32_t Reg(uint32_t idx)

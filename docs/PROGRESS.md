@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-05 — A108: Imm XF FIFO BE fuse + Forced write
+
+**Direct `main`.** Post-A107 origin/stage profile: ~81% Imm XF is FIFO/`0x10` (A5a already typed-routes SDK Imm); non-identical wall time is ~90% required `Render_Flush`, not BE convert. Selected Option B: default-on `SCR_A108_XF_IMM_FIFO_BE_FUSE` — memcpy+bswap FIFO convert + `WriteWordsForced` after A107 identity reject (DL encode retained). Matched ~80 Mi RTX: `xfImmMs` within noise (Flush-dominated); stage `writeMs` **−9.6%**; fused=100% of FIFO Imm. Tests `scr_a108_*` + 201 regression bins; MinGW + Wine OK. A105 cyan intact; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A108_NATIVE_XF_INGRESS.md`. Evidence `out/a108_repro/`.
+
 ## 2026-12-05 — A107: Imm XF identical native-ingress early-out
 
 **Direct `main`.** Post-A106 TR1 exclusive profile: Imm XF (`0x10` / typed ApplyXf) ~634 ms with ~52.5% identical payloads still paying WriteWords+OnXF; BP aggregates remain XFB-wait contaminated. Default-on `SCR_A107_XF_IMM_IDENTICAL_SKIP`: memcmp early-out (no Flush/WriteWords/OnXF); typed empty-flush aligned with A104. Matched ~80 Mi RTX: **xfImmMs −12.5%**; Imm XF flushCall **−54.8%**; topDecode **−6.9%** (no FPS claim). Tests `scr_a107_*` + 198 regression bins; MinGW + Wine OK. A105 cyan intact; A106 hash skip intact; VI/XFB softlock intermittent (`after_r2` stalled, replaced); Win Vulkan/iGPU **UNVERIFIED**. Docs `A107_NATIVE_GX_COMMAND_INGRESS.md`. Evidence `out/a107_repro/`.

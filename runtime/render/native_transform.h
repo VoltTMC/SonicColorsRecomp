@@ -90,9 +90,16 @@ inline bool IsRegAbs(uint32_t absAddr) { return absAddr >= kXfRegBase && absAddr
 // Returns true if any word differed (caller should dirty / OnXF).
 bool WriteWords(uint32_t addr, uint32_t count, const uint32_t* hostWords);
 
+// A108: caller already proved the range differs — write all words + MarkDirtyRange,
+// skipping the per-word compare loop (FIFO Imm XF fused decode / typed non-identical).
+void WriteWordsForced(uint32_t addr, uint32_t count, const uint32_t* hostWords);
+
 // A94: absolute guest XF addr in [0x1000,0x1100). Invalid ranges bump regInvalid and return false.
 // Mirrors into g_gx.xfregs. Returns true if any word differed.
 bool WriteRegWords(uint32_t absAddr, uint32_t count, const uint32_t* hostWords);
+
+// A108: known-different XF reg write (same contract as WriteWordsForced).
+void WriteRegWordsForced(uint32_t absAddr, uint32_t count, const uint32_t* hostWords);
 
 // Index into regs[0..0xFF]. Out-of-range returns 0 and bumps regInvalid.
 uint32_t Reg(uint32_t idx);

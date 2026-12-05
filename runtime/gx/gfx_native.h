@@ -64,6 +64,12 @@ bool GfxNative_XfImmFlushSkipEnabled();
 // always-OnXF and always-Flush on typed Imm XF.
 bool GfxNative_XfImmIdenticalSkipEnabled();
 
+// A108: SCR_A108_XF_IMM_FIFO_BE_FUSE — FIFO/DL opcode 0x10 Imm XF uses memcpy+bswap BE
+// convert, single identity probe, and WriteWordsForced for non-identical payloads (skips
+// the second per-word compare). Typed non-identical ApplyXf also uses Forced write.
+// Display-list encoding/recording unchanged. Default ON; =0 restores A107 LoadXF staging.
+bool GfxNative_XfImmFifoBeFuseEnabled();
+
 // A83/A85/A93: canonical indexed-XF command both paths produce before native apply.
 // Direct: EnqueueIndexedXfCmd / EnqueueXfIdx. FIFO/DL: LoadIndexedXF → MakeFromFifo.
 // A93: CP base/stride/guestEa are filled by ResolveIndexedXfCp at ordered apply time
@@ -197,6 +203,18 @@ struct GfxNativeStats
     uint64_t xfImmIdentical = 0;      // A107: payload matched NativeTransform
     uint64_t xfImmChanged = 0;        // A107: payload differed
     uint64_t xfImmOnXfSkip = 0;       // A107: Render_OnXF skipped (identical + opt on)
+    // A108: Imm XF origin + fused FIFO BE path.
+    uint64_t xfImmFifo = 0;           // FIFO/DL opcode 0x10 LoadXF applies
+    uint64_t xfImmFifoDl = 0;         // of which inside CallDisplayList
+    uint64_t xfImmFifoTop = 0;        // of which top-level FIFO (not nested DL)
+    uint64_t xfImmTyped = 0;          // typed ApplyXf / A5a direct
+    uint64_t xfImmFused = 0;          // A108 fused FIFO LoadXF path taken
+    uint64_t xfImmForcedWrite = 0;    // WriteWordsForced / WriteRegWordsForced used
+    uint64_t xfImmBeNs = 0;           // exclusive BE convert time (FIFO LoadXF)
+    uint64_t xfImmIdentNs = 0;        // exclusive identity probe time
+    uint64_t xfImmWriteNs = 0;        // exclusive NativeTransform write time
+    uint64_t xfImmFlushNs = 0;        // exclusive Render_Flush wall entered from Imm XF
+    uint64_t xfImmWords = 0;          // words converted/written on Imm XF path
     // A5k: Render_Flush exclusive breakdown (CPU; no GPU wait attribution).
     uint64_t flushIdxOrigin = 0;      // Flush entered from ApplyIndexedXf
     uint64_t flushOtherOrigin = 0;    // Flush from other GX / draw / frame paths
@@ -273,6 +291,9 @@ void GfxNative_NoteDecodeCat(GfxDecodeCat cat, uint64_t ns);
 void GfxNative_NoteBpNop();
 void GfxNative_NoteXfImmFlush(bool skipped);
 void GfxNative_NoteXfImmApply(bool identical, bool skippedOnXf);
+void GfxNative_NoteXfImmOrigin(bool fromFifo, bool inDisplayList, bool fused, bool forcedWrite);
+void GfxNative_NoteXfImmStage(uint64_t beNs, uint64_t identNs, uint64_t writeNs, uint64_t words,
+                              uint64_t flushNs = 0);
 void GfxNative_NoteBpDispatch(uint64_t dispatchExclusiveNs, uint64_t cmds);
 void GfxNative_NoteBpHandler(uint64_t handlerNs, uint64_t flushNs, uint64_t onBpNs);
 // A5h: FIFO/DL indexed-XF opcode accounting (op in {0x20,0x28,0x30,0x38}).

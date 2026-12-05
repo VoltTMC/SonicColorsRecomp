@@ -2159,6 +2159,24 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A108: Imm XF FIFO BE fuse + Forced write / ordering / defaults.
+    foreach(a108_t scr_a108_xf_imm_fifo_be_fuse_test
+                   scr_a108_fifo_typed_xf_ordering_test
+                   scr_a108_defaults_on_test)
+        string(REPLACE "scr_" "" a108_dir "${a108_t}")
+        add_executable(${a108_t} EXCLUDE_FROM_ALL tools/${a108_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a108_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a108_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a108_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A107: Imm XF identical OnXF skip + FIFO/typed ordering / defaults.
     foreach(a107_t scr_a107_xf_imm_identical_skip_test
                    scr_a107_fifo_typed_xf_ordering_test

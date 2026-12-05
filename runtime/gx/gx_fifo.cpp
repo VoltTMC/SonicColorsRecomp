@@ -175,30 +175,86 @@ static void LoadCPReg(uint8_t reg, uint32_t v)
 
 void Render_Flush();
 
+static void XfImmWriteHost(uint32_t addr, uint32_t count, const uint32_t* hostWords, bool forced)
+{
+    if (addr < 0x1000 && addr + count <= 0x1000)
+    {
+        if (forced) NativeTransform::WriteWordsForced(addr, count, hostWords);
+        else NativeTransform::WriteWords(addr, count, hostWords);
+        return;
+    }
+    if (addr >= 0x1000 && addr + count <= 0x1100)
+    {
+        if (forced) NativeTransform::WriteRegWordsForced(addr, count, hostWords);
+        else NativeTransform::WriteRegWords(addr, count, hostWords);
+        return;
+    }
+    for (uint32_t i = 0; i < count; i++)
+    {
+        const uint32_t a = addr + i;
+        if (a < 0x1000)
+        {
+            if (forced) NativeTransform::WriteWordsForced(a, 1, &hostWords[i]);
+            else NativeTransform::WriteWords(a, 1, &hostWords[i]);
+        }
+        else if (a < 0x1100)
+        {
+            if (forced) NativeTransform::WriteRegWordsForced(a, 1, &hostWords[i]);
+            else NativeTransform::WriteRegWords(a, 1, &hostWords[i]);
+        }
+    }
+}
+
+static bool XfImmPayloadIdentical(uint32_t addr, uint32_t count, const uint32_t* hostWords)
+{
+    if (addr < 0x1000 && addr + count <= 0x1000)
+        return std::memcmp(NativeTransform::WordMem() + addr, hostWords, count * sizeof(uint32_t)) == 0;
+    if (addr >= 0x1000 && addr + count <= 0x1100)
+        return std::memcmp(NativeTransform::RegWordMem() + (addr - 0x1000), hostWords,
+                           count * sizeof(uint32_t)) == 0;
+    for (uint32_t i = 0; i < count; i++)
+    {
+        const uint32_t a = addr + i;
+        if (a < 0x1000)
+        {
+            if (NativeTransform::WordMem()[a] != hostWords[i]) return false;
+        }
+        else if (a < 0x1100)
+        {
+            if (NativeTransform::RegWordMem()[a - 0x1000] != hostWords[i]) return false;
+        }
+    }
+    return true;
+}
+
 void GX_ApplyXfImmHost(uint32_t addr, uint32_t count, const uint32_t* hostWords, bool fromTyped)
 {
     if (!hostWords || count == 0) return;
 
+    const bool a108 = GfxNative_XfImmFifoBeFuseEnabled();
+    const bool prof = GfxNative_ProfEnabled();
+    const uint64_t freq = prof ? Platform_PerfFrequency() : 0;
+    auto nsSince = [&](uint64_t t) -> uint64_t {
+        if (!freq || !t) return 0;
+        return (Platform_PerfCounter() - t) * 1000000000ull / freq;
+    };
+
     // A107: early identical short-circuit — no Flush, no WriteWords walk, no OnXF.
     // Safe even with pending geometry: XF contents are unchanged, so sealed draws still
     // observe the same NativeTransform::FloatMem() they already depend on.
+    uint64_t identNs = 0;
     if (GfxNative_XfImmIdenticalSkipEnabled())
     {
-        bool identical = false;
-        if (addr < 0x1000 && addr + count <= 0x1000)
-        {
-            const uint32_t* cur = NativeTransform::WordMem() + addr;
-            identical = std::memcmp(cur, hostWords, count * sizeof(uint32_t)) == 0;
-        }
-        else if (addr >= 0x1000 && addr + count <= 0x1100)
-        {
-            const uint32_t* cur = NativeTransform::RegWordMem() + (addr - 0x1000);
-            identical = std::memcmp(cur, hostWords, count * sizeof(uint32_t)) == 0;
-        }
+        const uint64_t tId = prof ? Platform_PerfCounter() : 0;
+        const bool identical = XfImmPayloadIdentical(addr, count, hostWords);
+        identNs = nsSince(tId);
         if (identical)
         {
             GfxNative_NoteXfImmFlush(true); // no flush entered
             GfxNative_NoteXfImmApply(true, true);
+            GfxNative_NoteXfImmOrigin(/*fromFifo=*/!fromTyped, GX_InDisplayList(), /*fused=*/false,
+                                      /*forcedWrite=*/false);
+            if (prof) GfxNative_NoteXfImmStage(0, identNs, 0, count, 0);
             return;
         }
     }
@@ -207,47 +263,145 @@ void GX_ApplyXfImmHost(uint32_t addr, uint32_t count, const uint32_t* hostWords,
     const bool flushSkipOk =
         fromTyped ? GfxNative_XfImmIdenticalSkipEnabled() : GfxNative_XfImmFlushSkipEnabled();
     const bool pending = Render_HasPendingDraw();
+    uint64_t flushNs = 0;
     if (pending || !flushSkipOk)
     {
         GfxNative_NoteXfImmFlush(false);
+        const uint64_t tFl = prof ? Platform_PerfCounter() : 0;
         Render_Flush();
+        flushNs = nsSince(tFl);
     }
     else
         GfxNative_NoteXfImmFlush(true);
 
-    // A86/A94: XF mem + XF regs through NativeTransform (mirrors g_gx).
-    bool changed = false;
-    if (addr < 0x1000 && addr + count <= 0x1000)
-        changed = NativeTransform::WriteWords(addr, count, hostWords);
-    else if (addr >= 0x1000 && addr + count <= 0x1100)
-        changed = NativeTransform::WriteRegWords(addr, count, hostWords);
+    // A108: non-identical path uses Forced write (identity already rejected above, or
+    // A107 off → fall through to compare WriteWords for dirty accuracy).
+    const bool forced = a108 && GfxNative_XfImmIdenticalSkipEnabled();
+    const uint64_t tWr = prof ? Platform_PerfCounter() : 0;
+    bool changed = true;
+    if (forced)
+        XfImmWriteHost(addr, count, hostWords, /*forced=*/true);
     else
     {
-        for (uint32_t i = 0; i < count; i++)
+        if (addr < 0x1000 && addr + count <= 0x1000)
+            changed = NativeTransform::WriteWords(addr, count, hostWords);
+        else if (addr >= 0x1000 && addr + count <= 0x1100)
+            changed = NativeTransform::WriteRegWords(addr, count, hostWords);
+        else
         {
-            const uint32_t a = addr + i;
-            if (a < 0x1000)
-                changed = NativeTransform::WriteWords(a, 1, &hostWords[i]) || changed;
-            else if (a < 0x1100)
-                changed = NativeTransform::WriteRegWords(a, 1, &hostWords[i]) || changed;
+            changed = false;
+            for (uint32_t i = 0; i < count; i++)
+            {
+                const uint32_t a = addr + i;
+                if (a < 0x1000)
+                    changed = NativeTransform::WriteWords(a, 1, &hostWords[i]) || changed;
+                else if (a < 0x1100)
+                    changed = NativeTransform::WriteRegWords(a, 1, &hostWords[i]) || changed;
+            }
         }
     }
+    const uint64_t writeNs = nsSince(tWr);
 
     // A107: skip Render_OnXF when payload is unchanged (A5i parity for Imm XF).
     const bool skipOnXf = GfxNative_XfImmIdenticalSkipEnabled() && !changed;
     if (!skipOnXf)
         Render_OnXF(addr, count, false);
     GfxNative_NoteXfImmApply(!changed, skipOnXf);
+    GfxNative_NoteXfImmOrigin(/*fromFifo=*/!fromTyped, GX_InDisplayList(), /*fused=*/false, forced);
+    if (prof) GfxNative_NoteXfImmStage(0, identNs, writeNs, count, flushNs);
 }
 
 static void LoadXF(uint32_t addr, uint32_t count, const uint8_t* data)
 {
-    // Wire format is big-endian; convert once then share apply with typed Imm XF (A107).
-    uint32_t hostWords[16];
     if (count > 16) count = 16;
-    for (uint32_t i = 0; i < count; i++)
-        hostWords[i] = BE32(data + 4 * i);
-    GX_ApplyXfImmHost(addr, count, hostWords, /*fromTyped=*/false);
+    const bool a108 = GfxNative_XfImmFifoBeFuseEnabled();
+    const bool inDl = GX_InDisplayList();
+    const bool prof = GfxNative_ProfEnabled();
+    const uint64_t freq = prof ? Platform_PerfFrequency() : 0;
+    auto nsSince = [&](uint64_t t) -> uint64_t {
+        if (!freq || !t) return 0;
+        return (Platform_PerfCounter() - t) * 1000000000ull / freq;
+    };
+
+    uint32_t hostWords[16];
+    const uint64_t tBe = prof ? Platform_PerfCounter() : 0;
+    if (a108)
+    {
+        // A108: FIFO payload at opcode+5 is typically misaligned — memcpy+bswap is defined
+        // and beats byte-wise BE32 on the hot TR1 path (A5i indexed XF uses the same pattern
+        // when guest rows are aligned; Imm XF FIFO cannot assume alignment).
+        for (uint32_t i = 0; i < count; i++)
+        {
+            uint32_t be = 0;
+            std::memcpy(&be, data + 4 * i, 4);
+            hostWords[i] = __builtin_bswap32(be);
+        }
+    }
+    else
+    {
+        for (uint32_t i = 0; i < count; i++)
+            hostWords[i] = BE32(data + 4 * i);
+    }
+    const uint64_t beNs = nsSince(tBe);
+
+    if (!a108)
+    {
+        GX_ApplyXfImmHost(addr, count, hostWords, /*fromTyped=*/false);
+        // Origin noted inside ApplyXfImmHost; stage BE separately for FIFO.
+        if (prof) GfxNative_NoteXfImmStage(beNs, 0, 0, 0, 0);
+        return;
+    }
+
+    // A108 fused FIFO path: single identity probe → flush gate → Forced write (no 2nd compare).
+    uint64_t identNs = 0;
+    if (GfxNative_XfImmIdenticalSkipEnabled())
+    {
+        const uint64_t tId = prof ? Platform_PerfCounter() : 0;
+        const bool identical = XfImmPayloadIdentical(addr, count, hostWords);
+        identNs = nsSince(tId);
+        if (identical)
+        {
+            GfxNative_NoteXfImmFlush(true);
+            GfxNative_NoteXfImmApply(true, true);
+            GfxNative_NoteXfImmOrigin(/*fromFifo=*/true, inDl, /*fused=*/true, /*forcedWrite=*/false);
+            if (prof) GfxNative_NoteXfImmStage(beNs, identNs, 0, count, 0);
+            return;
+        }
+    }
+
+    const bool flushSkipOk = GfxNative_XfImmFlushSkipEnabled();
+    const bool pending = Render_HasPendingDraw();
+    uint64_t flushNs = 0;
+    if (pending || !flushSkipOk)
+    {
+        GfxNative_NoteXfImmFlush(false);
+        const uint64_t tFl = prof ? Platform_PerfCounter() : 0;
+        Render_Flush();
+        flushNs = nsSince(tFl);
+    }
+    else
+        GfxNative_NoteXfImmFlush(true);
+
+    const uint64_t tWr = prof ? Platform_PerfCounter() : 0;
+    if (GfxNative_XfImmIdenticalSkipEnabled())
+        XfImmWriteHost(addr, count, hostWords, /*forced=*/true);
+    else
+    {
+        // A107 off: retain compare WriteWords for dirty accuracy.
+        if (addr < 0x1000 && addr + count <= 0x1000)
+            NativeTransform::WriteWords(addr, count, hostWords);
+        else if (addr >= 0x1000 && addr + count <= 0x1100)
+            NativeTransform::WriteRegWords(addr, count, hostWords);
+        else
+            XfImmWriteHost(addr, count, hostWords, /*forced=*/false);
+    }
+    const uint64_t writeNs = nsSince(tWr);
+
+    Render_OnXF(addr, count, false);
+    GfxNative_NoteXfImmApply(/*identical=*/false, /*skippedOnXf=*/false);
+    GfxNative_NoteXfImmOrigin(/*fromFifo=*/true, inDl, /*fused=*/true,
+                              /*forcedWrite=*/GfxNative_XfImmIdenticalSkipEnabled());
+    if (prof) GfxNative_NoteXfImmStage(beNs, identNs, writeNs, count, flushNs);
 }
 
 void GX_ExecuteIndexedXfResolved(const GfxNativeIndexedXfCmd& cmd)

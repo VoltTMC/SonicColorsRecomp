@@ -64,6 +64,7 @@ int s_idxXfFlushOpt = -1;
 int s_bpDispatch = -1;
 int s_xfImmFlushSkip = -1;
 int s_xfImmIdenticalSkip = -1;
+int s_xfImmFifoBeFuse = -1;
 int s_prof = -1;
 int s_decodeProf = -1;
 
@@ -204,6 +205,14 @@ void EnsureFlags()
         if (s_xfImmIdenticalSkip)
             LOG_INFO("A107: XF_IMM_IDENTICAL_SKIP=1 (default) — Imm XF early-out when NativeTransform "
                      "unchanged (no Flush/WriteWords/OnXF); typed ApplyXf uses A104 empty-flush skip");
+    }
+    if (s_xfImmFifoBeFuse < 0)
+    {
+        const char* e = std::getenv("SCR_A108_XF_IMM_FIFO_BE_FUSE");
+        s_xfImmFifoBeFuse = (e && e[0] == '0') ? 0 : 1;
+        if (s_xfImmFifoBeFuse)
+            LOG_INFO("A108: XF_IMM_FIFO_BE_FUSE=1 (default) — FIFO 0x10 memcpy+bswap BE convert + "
+                     "forced write for non-identical Imm XF; typed Forced write enabled");
     }
     if (s_prof < 0)
     {
@@ -647,6 +656,12 @@ bool GfxNative_XfImmIdenticalSkipEnabled()
     return s_xfImmIdenticalSkip != 0;
 }
 
+bool GfxNative_XfImmFifoBeFuseEnabled()
+{
+    EnsureFlags();
+    return s_xfImmFifoBeFuse != 0;
+}
+
 bool GfxNative_ProfEnabled()
 {
     EnsureFlags();
@@ -742,6 +757,11 @@ void GfxNative_LogStats(const char* tag)
     LOG_INFO("A107-{}: xfImmApply={} identical={} changed={} onXfSkip={} identicalPct={:.1f}%",
              tag ? tag : "stats", s.xfImmApply, s.xfImmIdentical, s.xfImmChanged, s.xfImmOnXfSkip,
              (s.xfImmApply) ? (100.0 * (double)s.xfImmIdentical / (double)s.xfImmApply) : 0.0);
+    LOG_INFO("A108-{}: fifo={} fifoTop={} fifoDl={} typed={} fused={} forcedWrite={} words={} "
+             "beMs={:.1f} identMs={:.1f} writeMs={:.1f} flushMs={:.1f}",
+             tag ? tag : "stats", s.xfImmFifo, s.xfImmFifoTop, s.xfImmFifoDl, s.xfImmTyped, s.xfImmFused,
+             s.xfImmForcedWrite, s.xfImmWords, s.xfImmBeNs / 1e6, s.xfImmIdentNs / 1e6,
+             s.xfImmWriteNs / 1e6, s.xfImmFlushNs / 1e6);
     LOG_INFO("A5k-{}: flushIdx={} flushOther={} empty={} nonEmpty={} batches={} verts={} idx={} "
              "maxV={} maxI={} texDecMs={:.1f} texSkip={} texMaps={} prepMs={:.1f} submitMs={:.1f} "
              "bodyMs={:.1f} vk={} d3d={}",
@@ -937,6 +957,33 @@ void GfxNative_NoteXfImmApply(bool identical, bool skippedOnXf)
     if (identical) s_stats.xfImmIdentical++;
     else s_stats.xfImmChanged++;
     if (skippedOnXf) s_stats.xfImmOnXfSkip++;
+}
+
+void GfxNative_NoteXfImmOrigin(bool fromFifo, bool inDisplayList, bool fused, bool forcedWrite)
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    if (fromFifo)
+    {
+        s_stats.xfImmFifo++;
+        if (inDisplayList) s_stats.xfImmFifoDl++;
+        else s_stats.xfImmFifoTop++;
+    }
+    else
+        s_stats.xfImmTyped++;
+    if (fused) s_stats.xfImmFused++;
+    if (forcedWrite) s_stats.xfImmForcedWrite++;
+}
+
+void GfxNative_NoteXfImmStage(uint64_t beNs, uint64_t identNs, uint64_t writeNs, uint64_t words,
+                              uint64_t flushNs)
+{
+    if (!GfxNative_ProfEnabled()) return;
+    AtomicAddU64(s_stats.xfImmBeNs, beNs);
+    AtomicAddU64(s_stats.xfImmIdentNs, identNs);
+    AtomicAddU64(s_stats.xfImmWriteNs, writeNs);
+    AtomicAddU64(s_stats.xfImmFlushNs, flushNs);
+    AtomicAddU64(s_stats.xfImmWords, words);
 }
 
 void GfxNative_NoteBpDispatch(uint64_t dispatchExclusiveNs, uint64_t cmds)
