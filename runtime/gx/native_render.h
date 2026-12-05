@@ -42,6 +42,11 @@ struct NativeRenderStats
     uint64_t xfSeals = 0;
     uint64_t xfSealBytes = 0;
     uint64_t xfAlreadySealed = 0;
+    uint64_t xfSealReuse = 0;     // A109: skipped memcpy — NativeTransform gen matches s_xfSnap
+    uint64_t submitSealNs = 0;    // A109: SealDrawBatch exclusive
+    uint64_t submitAssembleNs = 0;
+    uint64_t submitRecordNs = 0;
+    uint64_t submitExecNs = 0;    // VkGx_ExecuteFrameCommand wall (incl. recording)
     uint64_t drawFails = 0;
 
     uint64_t geomSeals = 0;

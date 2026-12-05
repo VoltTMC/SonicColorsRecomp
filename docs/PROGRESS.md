@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-05 — A109: XF seal reuse (deferred Execute unsafe)
+
+**Direct `main`.** Audited Imm XF Flush: SubmitDraw cost is seal+Vulkan Execute under A7r Sync; packets borrow single `s_xfSnap` + 2 geom slots ⇒ **deferred Execute unsafe** (S0/S1 alias). Shipped default-on `SCR_A109_XF_SEAL_REUSE` — skip XF snap `memcpy` when source+`xfGeneration` match. Matched ~80 Mi RTX: **xfImmMs −4.5%**; **reusePct≈65.3%** (~65% XF memcpys eliminated). Tests `scr_a109_*` + regression bins; MinGW + Wine OK (`--vk-smoke`). A105 cyan wash absent (late mean `b−rg`≈4–5); VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A109_NATIVE_DRAW_SEALING_BATCHING.md`. Evidence `out/a109_repro/`.
+
 ## 2026-12-05 — A108: Imm XF FIFO BE fuse + Forced write
 
 **Direct `main`.** Post-A107 origin/stage profile: ~81% Imm XF is FIFO/`0x10` (A5a already typed-routes SDK Imm); non-identical wall time is ~90% required `Render_Flush`, not BE convert. Selected Option B: default-on `SCR_A108_XF_IMM_FIFO_BE_FUSE` — memcpy+bswap FIFO convert + `WriteWordsForced` after A107 identity reject (DL encode retained). Matched ~80 Mi RTX: `xfImmMs` within noise (Flush-dominated); stage `writeMs` **−9.6%**; fused=100% of FIFO Imm. Tests `scr_a108_*` + 201 regression bins; MinGW + Wine OK. A105 cyan intact; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A108_NATIVE_XF_INGRESS.md`. Evidence `out/a108_repro/`.

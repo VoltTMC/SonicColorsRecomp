@@ -70,6 +70,11 @@ bool GfxNative_XfImmIdenticalSkipEnabled();
 // Display-list encoding/recording unchanged. Default ON; =0 restores A107 LoadXF staging.
 bool GfxNative_XfImmFifoBeFuseEnabled();
 
+// A109: SCR_A109_XF_SEAL_REUSE — SealXf skips memcpy into s_xfSnap when NativeTransform
+// generation matches the last sealed snap (packet still points at the shared snap; A7r
+// Sync execute unchanged). Default ON; =0 always memcpy.
+bool GfxNative_XfSealReuseEnabled();
+
 // A83/A85/A93: canonical indexed-XF command both paths produce before native apply.
 // Direct: EnqueueIndexedXfCmd / EnqueueXfIdx. FIFO/DL: LoadIndexedXF → MakeFromFifo.
 // A93: CP base/stride/guestEa are filled by ResolveIndexedXfCp at ordered apply time

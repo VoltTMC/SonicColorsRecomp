@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <new>
@@ -28,6 +29,22 @@ namespace
 NativeRenderStats s_stats{};
 
 alignas(16) float s_xfSnap[0x1000]{};
+// A109: last memcpy source + renderer xfGeneration captured into s_xfSnap.
+// Packets borrow s_xfSnap (A7r Sync); deferring Execute across a later SealXf is unsafe.
+const float* s_xfSnapSrc = nullptr;
+uint64_t s_xfSnapGen = 0;
+bool s_xfSnapValid = false;
+int s_xfSealReuse = -1; // SCR_A109_XF_SEAL_REUSE (default on)
+
+bool XfSealReuseEnabled()
+{
+    if (s_xfSealReuse < 0)
+    {
+        const char* e = std::getenv("SCR_A109_XF_SEAL_REUSE");
+        s_xfSealReuse = (e && e[0] == '0') ? 0 : 1;
+    }
+    return s_xfSealReuse != 0;
+}
 
 struct GeomSlot
 {
@@ -259,7 +276,21 @@ bool SealXf(GfxDrawBatch& batch)
         s_stats.xfAlreadySealed++;
         return true;
     }
-    std::memcpy(s_xfSnap, batch.xfmem, (size_t)n * sizeof(float));
+    // A109: Imm XF barriers often re-flush pending geometry under the same XF generation.
+    // batch.xfmem is rebound to NativeTransform::FloatMem()/guest each Flush, so the
+    // already-sealed pointer check misses; skip memcpy when snap already holds this gen.
+    if (XfSealReuseEnabled() && s_xfSnapValid && batch.xfmem == s_xfSnapSrc &&
+        batch.xfGeneration == s_xfSnapGen)
+    {
+        batch.xfmem = s_xfSnap;
+        s_stats.xfSealReuse++;
+        return true;
+    }
+    const float* src = batch.xfmem;
+    std::memcpy(s_xfSnap, src, (size_t)n * sizeof(float));
+    s_xfSnapSrc = src;
+    s_xfSnapGen = batch.xfGeneration;
+    s_xfSnapValid = true;
     batch.xfmem = s_xfSnap;
     s_stats.xfSeals++;
     s_stats.xfSealBytes += (uint64_t)n * sizeof(float);
@@ -1082,6 +1113,9 @@ const NativeRenderStats& NativeRender_Stats() { return s_stats; }
 void NativeRender_ResetStats()
 {
     s_stats = {};
+    s_xfSnapSrc = nullptr;
+    s_xfSnapGen = 0;
+    s_xfSnapValid = false;
 }
 
 bool NativeRender_XfIsSealed(const GfxDrawBatch& batch) { return batch.xfmem == s_xfSnap; }
@@ -1455,13 +1489,16 @@ const NativeDrawPacket& NativeRender_LastDrawPacket() { return s_lastPacket; }
 
 bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
 {
+    const uint64_t tSeal0 = MonoNsPacket();
     if (!NativeRender_SealDrawBatch(batch))
     {
         error = "NativeRender: seal failed";
         s_stats.drawFails++;
         return false;
     }
-    const uint64_t t0 = MonoNsPacket();
+    s_stats.submitSealNs += MonoNsPacket() - tSeal0;
+
+    const uint64_t tAsm0 = MonoNsPacket();
     NativeDrawPacket packet{};
     if (!NativeRender_AssembleDrawPacket(batch, packet))
     {
@@ -1469,10 +1506,15 @@ bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
         s_stats.drawFails++;
         return false;
     }
-    s_stats.packetSealNs += MonoNsPacket() - t0;
+    const uint64_t tAsm1 = MonoNsPacket();
+    s_stats.packetSealNs += tAsm1 - tAsm0;
+    s_stats.submitAssembleNs += tAsm1 - tAsm0;
     s_stats.drawsSubmitted++;
     s_stats.packetSubmits++;
+
     // A7r: record into ordered frame stream, then execute immediately (Sync).
+    // A109: deferred Execute is unsafe — packets borrow the single s_xfSnap + 2 geom slots.
+    const uint64_t tRec0 = MonoNsPacket();
     NativeRender::FrameCommand cmd{};
     if (!NativeRender::RecordDraw(packet, cmd, &error))
     {
@@ -1480,13 +1522,18 @@ bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
         s_stats.frameRecordFails++;
         return false;
     }
+    const uint64_t tRec1 = MonoNsPacket();
+    s_stats.submitRecordNs += tRec1 - tRec0;
     s_stats.frameCmds++;
+
+    const uint64_t tExec0 = MonoNsPacket();
     if (!VkGx_ExecuteFrameCommand(cmd, error))
     {
         s_stats.drawFails++;
         s_stats.frameExecFails++;
         return false;
     }
+    s_stats.submitExecNs += MonoNsPacket() - tExec0;
     return true;
 }
 

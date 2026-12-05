@@ -10,6 +10,7 @@
 #include "../platform/platform.h"
 #include "../render/native_transform.h"
 #include "../render/native_bp.h"
+#include "native_render.h"
 
 #include <atomic>
 #include <cstring>
@@ -65,6 +66,7 @@ int s_bpDispatch = -1;
 int s_xfImmFlushSkip = -1;
 int s_xfImmIdenticalSkip = -1;
 int s_xfImmFifoBeFuse = -1;
+int s_xfSealReuse = -1; // A109 SCR_A109_XF_SEAL_REUSE
 int s_prof = -1;
 int s_decodeProf = -1;
 
@@ -213,6 +215,14 @@ void EnsureFlags()
         if (s_xfImmFifoBeFuse)
             LOG_INFO("A108: XF_IMM_FIFO_BE_FUSE=1 (default) — FIFO 0x10 memcpy+bswap BE convert + "
                      "forced write for non-identical Imm XF; typed Forced write enabled");
+    }
+    if (s_xfSealReuse < 0)
+    {
+        const char* e = std::getenv("SCR_A109_XF_SEAL_REUSE");
+        s_xfSealReuse = (e && e[0] == '0') ? 0 : 1;
+        if (s_xfSealReuse)
+            LOG_INFO("A109: XF_SEAL_REUSE=1 (default) — SealXf skips memcpy when XF generation matches "
+                     "shared snap (A7r Sync execute unchanged; deferred Execute unsafe)");
     }
     if (s_prof < 0)
     {
@@ -662,6 +672,12 @@ bool GfxNative_XfImmFifoBeFuseEnabled()
     return s_xfImmFifoBeFuse != 0;
 }
 
+bool GfxNative_XfSealReuseEnabled()
+{
+    EnsureFlags();
+    return s_xfSealReuse != 0;
+}
+
 bool GfxNative_ProfEnabled()
 {
     EnsureFlags();
@@ -762,6 +778,16 @@ void GfxNative_LogStats(const char* tag)
              tag ? tag : "stats", s.xfImmFifo, s.xfImmFifoTop, s.xfImmFifoDl, s.xfImmTyped, s.xfImmFused,
              s.xfImmForcedWrite, s.xfImmWords, s.xfImmBeNs / 1e6, s.xfImmIdentNs / 1e6,
              s.xfImmWriteNs / 1e6, s.xfImmFlushNs / 1e6);
+    {
+        const NativeRenderStats& nr = NativeRender_Stats();
+        const uint64_t xfSealOps = nr.xfSeals + nr.xfSealReuse + nr.xfAlreadySealed;
+        LOG_INFO("A109-{}: xfSeals={} xfSealReuse={} xfAlready={} reusePct={:.1f}% xfSealBytes={} "
+                 "submitSealMs={:.1f} assembleMs={:.1f} recordMs={:.1f} execMs={:.1f} draws={}",
+                 tag ? tag : "stats", nr.xfSeals, nr.xfSealReuse, nr.xfAlreadySealed,
+                 xfSealOps ? (100.0 * (double)nr.xfSealReuse / (double)xfSealOps) : 0.0, nr.xfSealBytes,
+                 nr.submitSealNs / 1e6, nr.submitAssembleNs / 1e6, nr.submitRecordNs / 1e6,
+                 nr.submitExecNs / 1e6, nr.drawsSubmitted);
+    }
     LOG_INFO("A5k-{}: flushIdx={} flushOther={} empty={} nonEmpty={} batches={} verts={} idx={} "
              "maxV={} maxI={} texDecMs={:.1f} texSkip={} texMaps={} prepMs={:.1f} submitMs={:.1f} "
              "bodyMs={:.1f} vk={} d3d={}",
