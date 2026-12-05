@@ -38,6 +38,7 @@ int s_xfSealReuse = -1; // SCR_A109_XF_SEAL_REUSE (default on)
 int s_matSealReuse = -1; // SCR_A110_MAT_SEAL_REUSE (default on)
 int s_pipeSealReuse = -1; // SCR_A111_PIPE_SEAL_REUSE (default on)
 int s_matMissReuse = -1; // SCR_A112_MAT_MISS_REUSE (default on)
+int s_asmReuse = -1;     // SCR_A113_ASM_REUSE (default on)
 
 bool XfSealReuseEnabled()
 {
@@ -79,6 +80,16 @@ bool MatMissReuseEnabled()
     return s_matMissReuse != 0;
 }
 
+bool AsmReuseEnabled()
+{
+    if (s_asmReuse < 0)
+    {
+        const char* e = std::getenv("SCR_A113_ASM_REUSE");
+        s_asmReuse = (e && e[0] == '0') ? 0 : 1;
+    }
+    return s_asmReuse != 0;
+}
+
 // A111: last interned Description + complete identity inputs (not BP generation alone).
 struct StickyPipeSeal
 {
@@ -95,6 +106,20 @@ struct StickyPipeSeal
     const NativePipeline::Description* desc = nullptr;
 };
 StickyPipeSeal s_stickyPipe{};
+
+// A113: sticky AssembleDrawPacket pieces that are pure functions of sealed inputs.
+// Bindings are intentionally not sticky — GfxTexBind[8] memcmp (~2.6 KiB) exceeded
+// BuildBindings cost on TR1; layout (Program*) and primary RT remain high-value.
+struct StickyAsm
+{
+    const NativeShader::Program* shader = nullptr;
+    const NativeResource::Layout* resourceLayout = nullptr;
+
+    const NativeRenderTarget::Target* renderTarget = nullptr;
+    uint64_t primaryGen = 0;
+    const NativePipeline::Description* pipeline = nullptr;
+};
+StickyAsm s_stickyAsm{};
 
 uint64_t MonoNsPacket()
 {
@@ -1245,6 +1270,7 @@ void NativeRender_ResetStats()
     s_xfSnapValid = false;
     s_stickyPipe = {};
     s_stickyMatParams = {};
+    s_stickyAsm = {};
 }
 
 void NativeRender_NotePipeSnapGenReuse() { s_stats.pipeSnapGenReuse++; }
@@ -1526,6 +1552,7 @@ NativeDrawPacket s_lastPacket{};
 
 bool NativeRender_AssembleDrawPacket(const GfxDrawBatch& sealedBatch, NativeDrawPacket& out)
 {
+    const uint64_t tAsmAll0 = MonoNsPacket();
     std::memset(&out, 0, sizeof(out));
     out.schemaVersion = 1;
 
@@ -1535,7 +1562,7 @@ bool NativeRender_AssembleDrawPacket(const GfxDrawBatch& sealedBatch, NativeDraw
         out.indexCount = 0;
         s_stats.packetEmpty++;
         s_stats.packetSeals++;
-        s_lastPacket = out;
+        if (&out != &s_lastPacket) s_lastPacket = out;
         return true;
     }
 
@@ -1560,6 +1587,7 @@ bool NativeRender_AssembleDrawPacket(const GfxDrawBatch& sealedBatch, NativeDraw
         return false;
     }
 
+    const uint64_t tCopy0 = MonoNsPacket();
     out.verts = sealedBatch.verts;
     out.indices = sealedBatch.indices;
     out.vertCount = sealedBatch.vertCount;
@@ -1589,13 +1617,34 @@ bool NativeRender_AssembleDrawPacket(const GfxDrawBatch& sealedBatch, NativeDraw
     out.usedMaps = sealedBatch.usedMaps;
     for (int i = 0; i < 8; i++)
         out.tex[i] = sealedBatch.tex[i];
+    out.viewport = sealedBatch.viewport;
+    out.scissor = sealedBatch.scissor;
+    s_stats.asmCopyNs += MonoNsPacket() - tCopy0;
+
+    const bool asmReuse = AsmReuseEnabled();
 
     // A7p: intern resource layout from native shader IR; seal host bindings.
+    // A113: Layout is a pure function of Program* — sticky-reuse when shader pointer matches.
     if (out.shader)
     {
-        NativeResource::Layout L = NativeResource::FromProgram(*out.shader);
-        out.resourceLayout = NativeResource::Intern(L);
-        s_stats.resLayouts++;
+        const uint64_t tLay0 = MonoNsPacket();
+        if (asmReuse && s_stickyAsm.shader == out.shader && s_stickyAsm.resourceLayout)
+        {
+            out.resourceLayout = s_stickyAsm.resourceLayout;
+            s_stats.asmLayoutReuse++;
+        }
+        else
+        {
+            NativeResource::Layout L = NativeResource::FromProgram(*out.shader);
+            out.resourceLayout = NativeResource::Intern(L);
+            s_stats.resLayouts++;
+            s_stickyAsm.shader = out.shader;
+            s_stickyAsm.resourceLayout = out.resourceLayout;
+            s_stats.asmLayoutMiss++;
+        }
+        s_stats.asmLayoutNs += MonoNsPacket() - tLay0;
+
+        const uint64_t tBind0 = MonoNsPacket();
         std::string bindErr;
         if (!NativeResource::BuildBindings(out.resourceLayout, out.tex, out.usedMaps,
                                            out.hasShaderParams != 0, out.resourceBindings, &bindErr))
@@ -1606,45 +1655,69 @@ bool NativeRender_AssembleDrawPacket(const GfxDrawBatch& sealedBatch, NativeDraw
             return false;
         }
         s_stats.resBinds++;
+        s_stats.asmBindMiss++;
+        s_stats.asmBindNs += MonoNsPacket() - tBind0;
     }
 
-    out.viewport = sealedBatch.viewport;
-    out.scissor = sealedBatch.scissor;
-
     // A7s: seal exact colour/depth attachments (primary EFB today).
+    // A113: sticky-reuse SealPrimary when primary generation + pipeline pointer match.
     {
+        const uint64_t tRt0 = MonoNsPacket();
         std::string rtErr;
-        out.renderTarget = NativeRenderTarget::SealPrimary(&rtErr);
-        if (!out.renderTarget || !out.renderTarget->sealed)
+        bool rtHit = false;
+        const NativeRenderTarget::Target* live = NativeRenderTarget::CurrentPrimary();
+        const uint64_t liveGen = live ? live->generation : 0;
+        if (asmReuse && s_stickyAsm.renderTarget && s_stickyAsm.pipeline == out.pipeline &&
+            live && liveGen == s_stickyAsm.primaryGen && s_stickyAsm.renderTarget->sealed)
         {
-            s_stats.rtSealFails++;
-            s_stats.packetFails++;
-            std::memset(&out, 0, sizeof(out));
-            return false;
+            out.renderTarget = s_stickyAsm.renderTarget;
+            s_stats.asmRtReuse++;
+            rtHit = true;
         }
-        if (out.pipeline)
+        if (!rtHit)
         {
-            NativeRenderTarget::Compatibility pipeCompat{};
-            pipeCompat.schemaVersion = 1;
-            pipeCompat.colorFormat = out.pipeline->colorFormat;
-            pipeCompat.depthFormat = out.pipeline->depthFormat;
-            pipeCompat.sampleCount = out.pipeline->sampleCount ? out.pipeline->sampleCount : 1;
-            pipeCompat.hasColor = 1;
-            pipeCompat.hasDepth = 1;
-            if (!NativeRenderTarget::CompatibleWithPipeline(*out.renderTarget, pipeCompat, &rtErr))
+            out.renderTarget = NativeRenderTarget::SealPrimary(&rtErr);
+            if (!out.renderTarget || !out.renderTarget->sealed)
             {
                 s_stats.rtSealFails++;
                 s_stats.packetFails++;
                 std::memset(&out, 0, sizeof(out));
                 return false;
             }
+            if (out.pipeline)
+            {
+                NativeRenderTarget::Compatibility pipeCompat{};
+                pipeCompat.schemaVersion = 1;
+                pipeCompat.colorFormat = out.pipeline->colorFormat;
+                pipeCompat.depthFormat = out.pipeline->depthFormat;
+                pipeCompat.sampleCount = out.pipeline->sampleCount ? out.pipeline->sampleCount : 1;
+                pipeCompat.hasColor = 1;
+                pipeCompat.hasDepth = 1;
+                if (!NativeRenderTarget::CompatibleWithPipeline(*out.renderTarget, pipeCompat, &rtErr))
+                {
+                    s_stats.rtSealFails++;
+                    s_stats.packetFails++;
+                    std::memset(&out, 0, sizeof(out));
+                    return false;
+                }
+            }
+            s_stats.rtSeals++;
+            s_stats.rtPacketTargets++;
+            s_stats.asmRtMiss++;
+            if (asmReuse)
+            {
+                s_stickyAsm.renderTarget = out.renderTarget;
+                s_stickyAsm.pipeline = out.pipeline;
+                s_stickyAsm.primaryGen = live ? live->generation : (out.renderTarget ? out.renderTarget->generation : 0);
+            }
         }
-        s_stats.rtSeals++;
-        s_stats.rtPacketTargets++;
+        s_stats.asmRtNs += MonoNsPacket() - tRt0;
     }
 
     // A7q: seal explicit retain table for every host resource the packet references.
+    // Retains include geom/XF pointers that flip every Sync draw — always rebuild.
     {
+        const uint64_t tRet0 = MonoNsPacket();
         std::string retainErr;
         if (!NativeLifetime::BuildPacketRetains(out, out.resourceRetains, &retainErr))
         {
@@ -1654,11 +1727,18 @@ bool NativeRender_AssembleDrawPacket(const GfxDrawBatch& sealedBatch, NativeDraw
             return false;
         }
         s_stats.resRetains++;
+        s_stats.asmRetainNs += MonoNsPacket() - tRet0;
     }
 
     out.sealed = 1;
     s_stats.packetSeals++;
-    s_lastPacket = out;
+    if (&out != &s_lastPacket)
+    {
+        const uint64_t tLast0 = MonoNsPacket();
+        s_lastPacket = out;
+        s_stats.asmLastCopyNs += MonoNsPacket() - tLast0;
+    }
+    (void)tAsmAll0;
     return true;
 }
 
@@ -1699,8 +1779,9 @@ bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
     s_stats.submitSealNs += MonoNsPacket() - tSeal0;
 
     const uint64_t tAsm0 = MonoNsPacket();
-    NativeDrawPacket packet{};
-    if (!NativeRender_AssembleDrawPacket(batch, packet))
+    // A113: assemble directly into s_lastPacket — Sync Execute finishes before return,
+    // so RecordDraw's non-owning draw pointer remains valid; skips a 5 KiB mirror copy.
+    if (!NativeRender_AssembleDrawPacket(batch, s_lastPacket))
     {
         error = "NativeRender: draw packet incomplete";
         s_stats.drawFails++;
@@ -1716,7 +1797,7 @@ bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
     // A109: deferred Execute is unsafe — packets borrow the single s_xfSnap + 2 geom slots.
     const uint64_t tRec0 = MonoNsPacket();
     NativeRender::FrameCommand cmd{};
-    if (!NativeRender::RecordDraw(packet, cmd, &error))
+    if (!NativeRender::RecordDraw(s_lastPacket, cmd, &error))
     {
         s_stats.drawFails++;
         s_stats.frameRecordFails++;

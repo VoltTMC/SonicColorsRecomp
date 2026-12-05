@@ -70,6 +70,7 @@ int s_xfSealReuse = -1; // A109 SCR_A109_XF_SEAL_REUSE
 int s_matSealReuse = -1; // A110 SCR_A110_MAT_SEAL_REUSE
 int s_pipeSealReuse = -1; // A111 SCR_A111_PIPE_SEAL_REUSE
 int s_matMissReuse = -1; // A112 SCR_A112_MAT_MISS_REUSE
+int s_asmReuse = -1;     // A113 SCR_A113_ASM_REUSE
 int s_prof = -1;
 int s_decodeProf = -1;
 
@@ -250,6 +251,14 @@ void EnsureFlags()
         if (s_matMissReuse)
             LOG_INFO("A112: MAT_MISS_REUSE=1 (default) — SealMaterial miss-path reuses HostShaderIdentity "
                      "Program + sticky FromLegacyConstants when vs/ps match");
+    }
+    if (s_asmReuse < 0)
+    {
+        const char* e = std::getenv("SCR_A113_ASM_REUSE");
+        s_asmReuse = (e && e[0] == '0') ? 0 : 1;
+        if (s_asmReuse)
+            LOG_INFO("A113: ASM_REUSE=1 (default) — AssembleDrawPacket sticky Layout/RT reuse; "
+                     "SubmitDraw assembles into LastDrawPacket");
     }
     if (s_prof < 0)
     {
@@ -723,6 +732,12 @@ bool GfxNative_MatMissReuseEnabled()
     return s_matMissReuse != 0;
 }
 
+bool GfxNative_AsmReuseEnabled()
+{
+    EnsureFlags();
+    return s_asmReuse != 0;
+}
+
 bool GfxNative_ProfEnabled()
 {
     EnsureFlags();
@@ -855,6 +870,18 @@ void GfxNative_LogStats(const char* tag)
                  matMissOps ? (100.0 * (double)nr.matParamReuse / (double)matMissOps) : 0.0,
                  nr.sealMatParamNs / 1e6, nr.sealMatIrNs / 1e6, nr.sealMatNs / 1e6, nr.matSeals,
                  nr.matAlreadySealed, nr.matSealShared);
+        const uint64_t layOps = nr.asmLayoutReuse + nr.asmLayoutMiss;
+        const uint64_t bindOps = nr.asmBindReuse + nr.asmBindMiss;
+        const uint64_t rtOps = nr.asmRtReuse + nr.asmRtMiss;
+        LOG_INFO("A113-{}: layReuse={} bindReuse={} rtReuse={} layPct={:.1f}% bindPct={:.1f}% rtPct={:.1f}% "
+                 "copyMs={:.1f} layMs={:.1f} bindMs={:.1f} rtMs={:.1f} retainMs={:.1f} lastCopyMs={:.1f} "
+                 "assembleMs={:.1f}",
+                 tag ? tag : "stats", nr.asmLayoutReuse, nr.asmBindReuse, nr.asmRtReuse,
+                 layOps ? (100.0 * (double)nr.asmLayoutReuse / (double)layOps) : 0.0,
+                 bindOps ? (100.0 * (double)nr.asmBindReuse / (double)bindOps) : 0.0,
+                 rtOps ? (100.0 * (double)nr.asmRtReuse / (double)rtOps) : 0.0, nr.asmCopyNs / 1e6,
+                 nr.asmLayoutNs / 1e6, nr.asmBindNs / 1e6, nr.asmRtNs / 1e6, nr.asmRetainNs / 1e6,
+                 nr.asmLastCopyNs / 1e6, nr.submitAssembleNs / 1e6);
     }
     LOG_INFO("A5k-{}: flushIdx={} flushOther={} empty={} nonEmpty={} batches={} verts={} idx={} "
              "maxV={} maxI={} texDecMs={:.1f} texSkip={} texMaps={} prepMs={:.1f} submitMs={:.1f} "

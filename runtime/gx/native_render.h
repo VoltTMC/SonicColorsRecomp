@@ -58,6 +58,19 @@ struct NativeRenderStats
     uint64_t sealPipeInternNs = 0;    // A111: Intern exclusive
     uint64_t sealMatParamNs = 0;      // A112: FromLegacyConstants / sticky param path
     uint64_t sealMatIrNs = 0;         // A112: FromMaterialSnapshot+Intern / IR reuse path
+    // A113: AssembleDrawPacket exclusive substages (sum ≤ submitAssembleNs; not nested in seal*)
+    uint64_t asmCopyNs = 0;
+    uint64_t asmLayoutNs = 0;
+    uint64_t asmBindNs = 0;
+    uint64_t asmRtNs = 0;
+    uint64_t asmRetainNs = 0;
+    uint64_t asmLastCopyNs = 0;
+    uint64_t asmLayoutReuse = 0;
+    uint64_t asmLayoutMiss = 0;
+    uint64_t asmBindReuse = 0;
+    uint64_t asmBindMiss = 0;
+    uint64_t asmRtReuse = 0;
+    uint64_t asmRtMiss = 0;
     uint64_t drawFails = 0;
 
     uint64_t geomSeals = 0;

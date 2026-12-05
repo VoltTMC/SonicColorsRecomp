@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-05 — A113: AssembleDrawPacket sticky Layout/RT reuse
+
+**Direct `main`.** Post-A112: `assembleMs` ~203 ms exclusive (outside `submitSealMs`); SealPrimary+FromProgram dominated avoidable work. Shipped default-on `SCR_A113_ASM_REUSE` — sticky Layout by Program*, sticky primary Target by generation+pipeline; SubmitDraw assembles into LastDrawPacket. Bindings sticky rejected (GfxTexBind memcmp slower than BuildBindings). Matched ~80 Mi RTX: **assembleMs −23%** (203→157); **rtMs −76%**; **layMs −64%**; layPct 91.7% / rtPct 89.0%. A112–A109 reuse preserved. Tests `scr_a113_*` + 224 regression; MinGW + Wine OK. A105 cyan absent; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A113_NATIVE_DRAW_ASSEMBLY_OPTIMISATION.md`. Evidence `out/a113_repro/`.
+
 ## 2026-12-05 — A112: Material miss-path IR/param reuse
 
 **Direct `main`.** Post-A111: `sealMatMs` ~340 ms dominates `submitSealMs`; `matShare` ≈100% but A110 `matAlready` only 9.6% — miss path rebuilt IR every time. Shipped default-on `SCR_A112_MAT_MISS_REUSE` — cache Program on HostShaderIdentity + sticky FromLegacyConstants. Matched ~80 Mi RTX: **sealMatMs −51%** (340→165); **irMs −97%**; **irReusePct 100%**; **submitSealMs −28%**. A110/A111/A109 reuse preserved. Tests `scr_a112_*` + 221 regression; MinGW + Wine OK. A105 cyan absent; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A112_NATIVE_DRAW_PREPARATION_OPTIMISATION.md`. Evidence `out/a112_repro/`.

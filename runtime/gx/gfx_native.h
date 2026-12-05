@@ -90,6 +90,11 @@ bool GfxNative_PipeSealReuseEnabled();
 // vs/ps match. Default ON; =0 always rebuild IR/params on every full seal.
 bool GfxNative_MatMissReuseEnabled();
 
+// A113: SCR_A113_ASM_REUSE — AssembleDrawPacket sticky-reuses resource Layout (by Program*)
+// and SealPrimary Target (by primary generation + pipeline). SubmitDraw assembles into
+// LastDrawPacket to skip a mirror copy. Default ON; =0 always rebuild layout/RT.
+bool GfxNative_AsmReuseEnabled();
+
 // A83/A85/A93: canonical indexed-XF command both paths produce before native apply.
 // Direct: EnqueueIndexedXfCmd / EnqueueXfIdx. FIFO/DL: LoadIndexedXF → MakeFromFifo.
 // A93: CP base/stride/guestEa are filled by ResolveIndexedXfCp at ordered apply time
