@@ -69,6 +69,7 @@ int s_xfImmFifoBeFuse = -1;
 int s_xfSealReuse = -1; // A109 SCR_A109_XF_SEAL_REUSE
 int s_matSealReuse = -1; // A110 SCR_A110_MAT_SEAL_REUSE
 int s_pipeSealReuse = -1; // A111 SCR_A111_PIPE_SEAL_REUSE
+int s_matMissReuse = -1; // A112 SCR_A112_MAT_MISS_REUSE
 int s_prof = -1;
 int s_decodeProf = -1;
 
@@ -241,6 +242,14 @@ void EnsureFlags()
         if (s_pipeSealReuse)
             LOG_INFO("A111: PIPE_SEAL_REUSE=1 (default) — SealPipeline sticky Description reuse when "
                      "StateSnapshot+shader+layout+topo+RT match; Flush skips PipelineSnap copy on same gen");
+    }
+    if (s_matMissReuse < 0)
+    {
+        const char* e = std::getenv("SCR_A112_MAT_MISS_REUSE");
+        s_matMissReuse = (e && e[0] == '0') ? 0 : 1;
+        if (s_matMissReuse)
+            LOG_INFO("A112: MAT_MISS_REUSE=1 (default) — SealMaterial miss-path reuses HostShaderIdentity "
+                     "Program + sticky FromLegacyConstants when vs/ps match");
     }
     if (s_prof < 0)
     {
@@ -708,6 +717,12 @@ bool GfxNative_PipeSealReuseEnabled()
     return s_pipeSealReuse != 0;
 }
 
+bool GfxNative_MatMissReuseEnabled()
+{
+    EnsureFlags();
+    return s_matMissReuse != 0;
+}
+
 bool GfxNative_ProfEnabled()
 {
     EnsureFlags();
@@ -832,6 +847,14 @@ void GfxNative_LogStats(const char* tag)
                  pipeOps ? (100.0 * (double)nr.pipeStickyReuse / (double)pipeOps) : 0.0,
                  nr.pipeSnapGenReuse, nr.sealPipeFromBatchNs / 1e6, nr.sealPipeInternNs / 1e6,
                  nr.sealPipeNs / 1e6, nr.pipeSeals, nr.pipeInternHits, nr.pipeInternMisses);
+        const uint64_t matMissOps = nr.matSeals;
+        LOG_INFO("A112-{}: matIrReuse={} matParamReuse={} irReusePct={:.1f}% paramReusePct={:.1f}% "
+                 "paramMs={:.1f} irMs={:.1f} sealMatMs={:.1f} matSeals={} matAlready={} matShare={}",
+                 tag ? tag : "stats", nr.matIrReuse, nr.matParamReuse,
+                 matMissOps ? (100.0 * (double)nr.matIrReuse / (double)matMissOps) : 0.0,
+                 matMissOps ? (100.0 * (double)nr.matParamReuse / (double)matMissOps) : 0.0,
+                 nr.sealMatParamNs / 1e6, nr.sealMatIrNs / 1e6, nr.sealMatNs / 1e6, nr.matSeals,
+                 nr.matAlreadySealed, nr.matSealShared);
     }
     LOG_INFO("A5k-{}: flushIdx={} flushOther={} empty={} nonEmpty={} batches={} verts={} idx={} "
              "maxV={} maxI={} texDecMs={:.1f} texSkip={} texMaps={} prepMs={:.1f} submitMs={:.1f} "

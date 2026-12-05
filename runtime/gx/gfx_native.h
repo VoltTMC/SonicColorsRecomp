@@ -85,6 +85,11 @@ bool GfxNative_MatSealReuseEnabled();
 // Default ON; =0 always FromSealedBatch+Intern.
 bool GfxNative_PipeSealReuseEnabled();
 
+// A112: SCR_A112_MAT_MISS_REUSE — on SealMaterial misses, reuse interned Program cached on
+// HostShaderIdentity (pure function of MaterialSnapshot) and sticky FromLegacyConstants when
+// vs/ps match. Default ON; =0 always rebuild IR/params on every full seal.
+bool GfxNative_MatMissReuseEnabled();
+
 // A83/A85/A93: canonical indexed-XF command both paths produce before native apply.
 // Direct: EnqueueIndexedXfCmd / EnqueueXfIdx. FIFO/DL: LoadIndexedXF → MakeFromFifo.
 // A93: CP base/stride/guestEa are filled by ResolveIndexedXfCp at ordered apply time

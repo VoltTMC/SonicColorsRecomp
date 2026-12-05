@@ -2159,6 +2159,54 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A112: Material miss-path IR/param reuse + isolation / defaults.
+    set(SCR_A112_SEAL_SRCS
+        runtime/gx/native_render.cpp
+        runtime/render/native_resource_layout.cpp
+        runtime/render/native_resource_lifetime.cpp
+        runtime/render/native_frame.cpp
+        runtime/render/native_render_target.cpp
+        runtime/render/native_shader_parameters.cpp
+        runtime/gx/texture_decode.cpp
+        runtime/render/native_texture.cpp
+        runtime/render/native_shader_ir.cpp
+        runtime/render/native_vertex_layout.cpp
+        runtime/render/native_draw.cpp
+        runtime/render/native_pipeline.cpp
+        runtime/gx/shadergen_glsl.cpp)
+    foreach(a112_linked scr_a112_mat_miss_reuse_test
+                        scr_a112_draw_state_isolation_test)
+        string(REPLACE "scr_" "" a112_dir "${a112_linked}")
+        add_executable(${a112_linked} EXCLUDE_FROM_ALL tools/${a112_dir}/main.cpp ${SCR_A112_SEAL_SRCS})
+        target_include_directories(${a112_linked} PRIVATE runtime)
+        if(LINUX)
+            target_compile_options(${a112_linked} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a112_linked} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_compile_options(${a112_linked} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a112_linked} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a112_linked} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                         RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                         RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                         RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+    foreach(a112_t scr_a112_defaults_on_test)
+        string(REPLACE "scr_" "" a112_dir "${a112_t}")
+        add_executable(${a112_t} EXCLUDE_FROM_ALL tools/${a112_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a112_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a112_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a112_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A111: Pipeline sticky Description reuse + StateSnapshot gen / isolation / defaults.
     set(SCR_A111_SEAL_SRCS
         runtime/gx/native_render.cpp

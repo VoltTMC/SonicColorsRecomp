@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-05 — A112: Material miss-path IR/param reuse
+
+**Direct `main`.** Post-A111: `sealMatMs` ~340 ms dominates `submitSealMs`; `matShare` ≈100% but A110 `matAlready` only 9.6% — miss path rebuilt IR every time. Shipped default-on `SCR_A112_MAT_MISS_REUSE` — cache Program on HostShaderIdentity + sticky FromLegacyConstants. Matched ~80 Mi RTX: **sealMatMs −51%** (340→165); **irMs −97%**; **irReusePct 100%**; **submitSealMs −28%**. A110/A111/A109 reuse preserved. Tests `scr_a112_*` + 221 regression; MinGW + Wine OK. A105 cyan absent; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A112_NATIVE_DRAW_PREPARATION_OPTIMISATION.md`. Evidence `out/a112_repro/`.
+
 ## 2026-12-05 — A111: Pipeline sticky Description reuse
 
 **Direct `main`.** Post-A110: `sealPipeMs` ~432 ms dominated by repeated `FromSealedBatch` (~214 ms) despite Intern hits ~99.9%. NativeBP already generation-gates `StateSnapshot` rebuild. Shipped default-on `SCR_A111_PIPE_SEAL_REUSE` — sticky interned Description when snap+shader+layout+topo+RT match; Flush skips PipelineSnap copy on same `PipelineGeneration`. Matched ~80 Mi RTX: **sealPipeMs −74%** (432→112); **stickyPct 88.9%**; **submitSealMs −36%**; **xfImmMs −19%**. Tests `scr_a111_*` + 218 regression; MinGW + Wine OK. A105 cyan absent; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A111_NATIVE_PIPELINE_SNAPSHOT_REUSE.md`. Evidence `out/a111_repro/`.

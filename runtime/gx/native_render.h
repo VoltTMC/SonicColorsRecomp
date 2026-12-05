@@ -56,6 +56,8 @@ struct NativeRenderStats
     uint64_t sealPipeNs = 0;
     uint64_t sealPipeFromBatchNs = 0; // A111: FromSealedBatch exclusive
     uint64_t sealPipeInternNs = 0;    // A111: Intern exclusive
+    uint64_t sealMatParamNs = 0;      // A112: FromLegacyConstants / sticky param path
+    uint64_t sealMatIrNs = 0;         // A112: FromMaterialSnapshot+Intern / IR reuse path
     uint64_t drawFails = 0;
 
     uint64_t geomSeals = 0;
@@ -98,6 +100,9 @@ struct NativeRenderStats
     uint64_t paramSeals = 0;
     uint64_t paramSealBytes = 0;
     uint64_t paramSerialize = 0; // counted when packet carries params (seal path)
+    // A112: miss-path reuse (MaterialIsSealed missed but pure functions already known)
+    uint64_t matIrReuse = 0;    // HostShaderIdentity.program hit — skipped FromMaterialSnapshot+Intern
+    uint64_t matParamReuse = 0; // sticky vs/ps → Parameters hit — skipped FromLegacyConstants
 
     // A7p: resource layout + bindings
     uint64_t resLayouts = 0;

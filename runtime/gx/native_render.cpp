@@ -37,6 +37,7 @@ bool s_xfSnapValid = false;
 int s_xfSealReuse = -1; // SCR_A109_XF_SEAL_REUSE (default on)
 int s_matSealReuse = -1; // SCR_A110_MAT_SEAL_REUSE (default on)
 int s_pipeSealReuse = -1; // SCR_A111_PIPE_SEAL_REUSE (default on)
+int s_matMissReuse = -1; // SCR_A112_MAT_MISS_REUSE (default on)
 
 bool XfSealReuseEnabled()
 {
@@ -66,6 +67,16 @@ bool PipeSealReuseEnabled()
         s_pipeSealReuse = (e && e[0] == '0') ? 0 : 1;
     }
     return s_pipeSealReuse != 0;
+}
+
+bool MatMissReuseEnabled()
+{
+    if (s_matMissReuse < 0)
+    {
+        const char* e = std::getenv("SCR_A112_MAT_MISS_REUSE");
+        s_matMissReuse = (e && e[0] == '0') ? 0 : 1;
+    }
+    return s_matMissReuse != 0;
 }
 
 // A111: last interned Description + complete identity inputs (not BP generation alone).
@@ -885,11 +896,23 @@ struct HostShaderIdentity
     NativeShader::MaterialSnapshot snap{};
     uint64_t hash = 0;
     uint64_t lastGen = 0;
+    // A112: Program is a pure function of MaterialSnapshot — cache interned IR once.
+    const NativeShader::Program* program = nullptr;
 };
 
 std::unordered_map<uint64_t, std::unique_ptr<HostShaderIdentity>> s_shaderIds;
 uint64_t s_matSealGen = 0;
 constexpr size_t kMaxShaderIds = 4096;
+
+// A112: FromLegacyConstants is a pure function of vs/ps — sticky memo across MaterialIsSealed misses.
+struct StickyMatParams
+{
+    bool valid = false;
+    VSConstants vs{};
+    PSConstants ps{};
+    NativeShader::Parameters params{};
+};
+StickyMatParams s_stickyMatParams{};
 
 struct MaterialSlot
 {
@@ -1118,10 +1141,29 @@ bool SealMaterial(GfxDrawBatch& batch)
     dst.vs = batch.vs;
     dst.ps = batch.ps;
     // A7o: host-native parameter snapshot from boundary FillVS/FillPS values.
-    dst.shaderParams = NativeShader::FromLegacyConstants(batch.vs, batch.ps);
-    dst.hasShaderParams = true;
-    s_stats.paramSeals++;
-    s_stats.paramSealBytes += sizeof(NativeShader::Parameters);
+    // A112: skip FromLegacyConstants when vs/ps match the last sealed params (pure function).
+    {
+        const uint64_t tPar0 = MonoNsPacket();
+        if (MatMissReuseEnabled() && s_stickyMatParams.valid &&
+            std::memcmp(&batch.vs, &s_stickyMatParams.vs, sizeof(VSConstants)) == 0 &&
+            std::memcmp(&batch.ps, &s_stickyMatParams.ps, sizeof(PSConstants)) == 0)
+        {
+            dst.shaderParams = s_stickyMatParams.params;
+            s_stats.matParamReuse++;
+        }
+        else
+        {
+            dst.shaderParams = NativeShader::FromLegacyConstants(batch.vs, batch.ps);
+            s_stickyMatParams.vs = batch.vs;
+            s_stickyMatParams.ps = batch.ps;
+            s_stickyMatParams.params = dst.shaderParams;
+            s_stickyMatParams.valid = true;
+            s_stats.paramSeals++;
+            s_stats.paramSealBytes += sizeof(NativeShader::Parameters);
+        }
+        dst.hasShaderParams = true;
+        s_stats.sealMatParamNs += MonoNsPacket() - tPar0;
+    }
     dst.topo = batch.topo;
     dst.cull = batch.cull;
     dst.viewport = batch.viewport;
@@ -1137,32 +1179,51 @@ bool SealMaterial(GfxDrawBatch& batch)
     dst.hasShaderKeys = true;
 
     // A90: MaterialSnapshot → Program directly (no FromGxKeys on normal path).
+    // A112: HostShaderIdentity caches the interned Program (pure function of snap).
     {
-        NativeShader::Program prog{};
-        std::string err;
-        if (!NativeShader::FromMaterialSnapshot(dst.materialSnap, prog, &err))
+        const uint64_t tIr0 = MonoNsPacket();
+        if (MatMissReuseEnabled() && id->program)
         {
-            s_stats.shaderIrFails++;
-            dst.nativeShader = nullptr;
+            dst.nativeShader = id->program;
+            s_stats.matIrReuse++;
+            if (batch.nativeVertexLayout && dst.nativeShader)
+            {
+                std::string err;
+                if (!NativeVertex::MatchesShader(*batch.nativeVertexLayout, *dst.nativeShader, &err))
+                    s_stats.vertLayoutMatchFails++;
+            }
         }
         else
         {
-            const uint64_t beforeHits = NativeShader::Stats().cacheHits;
-            const uint64_t beforeMiss = NativeShader::Stats().cacheMisses;
-            dst.nativeShader = NativeShader::Intern(prog);
-            s_stats.shaderIrTranslations++;
-            if (NativeShader::Stats().cacheHits > beforeHits)
-                s_stats.shaderIrInternHits++;
-            if (NativeShader::Stats().cacheMisses > beforeMiss)
-                s_stats.shaderIrInternMisses++;
-            s_stats.shaderIrUnique = NativeShader::Stats().uniquePrograms;
-
-            if (batch.nativeVertexLayout &&
-                !NativeVertex::MatchesShader(*batch.nativeVertexLayout, *dst.nativeShader, &err))
+            NativeShader::Program prog{};
+            std::string err;
+            if (!NativeShader::FromMaterialSnapshot(dst.materialSnap, prog, &err))
             {
-                s_stats.vertLayoutMatchFails++;
+                s_stats.shaderIrFails++;
+                dst.nativeShader = nullptr;
+            }
+            else
+            {
+                const uint64_t beforeHits = NativeShader::Stats().cacheHits;
+                const uint64_t beforeMiss = NativeShader::Stats().cacheMisses;
+                dst.nativeShader = NativeShader::Intern(prog);
+                s_stats.shaderIrTranslations++;
+                if (NativeShader::Stats().cacheHits > beforeHits)
+                    s_stats.shaderIrInternHits++;
+                if (NativeShader::Stats().cacheMisses > beforeMiss)
+                    s_stats.shaderIrInternMisses++;
+                s_stats.shaderIrUnique = NativeShader::Stats().uniquePrograms;
+                if (MatMissReuseEnabled())
+                    id->program = dst.nativeShader;
+
+                if (batch.nativeVertexLayout && dst.nativeShader &&
+                    !NativeVertex::MatchesShader(*batch.nativeVertexLayout, *dst.nativeShader, &err))
+                {
+                    s_stats.vertLayoutMatchFails++;
+                }
             }
         }
+        s_stats.sealMatIrNs += MonoNsPacket() - tIr0;
     }
     ApplyMaterialSlot(batch, dst);
     s_matWrite++;
@@ -1183,6 +1244,7 @@ void NativeRender_ResetStats()
     s_xfSnapGen = 0;
     s_xfSnapValid = false;
     s_stickyPipe = {};
+    s_stickyMatParams = {};
 }
 
 void NativeRender_NotePipeSnapGenReuse() { s_stats.pipeSnapGenReuse++; }
