@@ -71,6 +71,7 @@ int s_matSealReuse = -1; // A110 SCR_A110_MAT_SEAL_REUSE
 int s_pipeSealReuse = -1; // A111 SCR_A111_PIPE_SEAL_REUSE
 int s_matMissReuse = -1; // A112 SCR_A112_MAT_MISS_REUSE
 int s_asmReuse = -1;     // A113 SCR_A113_ASM_REUSE
+int s_matSlotFast = -1;  // A114 SCR_A114_MAT_SLOT_FAST
 int s_prof = -1;
 int s_decodeProf = -1;
 
@@ -259,6 +260,14 @@ void EnsureFlags()
         if (s_asmReuse)
             LOG_INFO("A113: ASM_REUSE=1 (default) — AssembleDrawPacket sticky Layout/RT reuse; "
                      "SubmitDraw assembles into LastDrawPacket");
+    }
+    if (s_matSlotFast < 0)
+    {
+        const char* e = std::getenv("SCR_A114_MAT_SLOT_FAST");
+        s_matSlotFast = (e && e[0] == '0') ? 0 : 1;
+        if (s_matSlotFast)
+            LOG_INFO("A114: MAT_SLOT_FAST=1 (default) — SealMaterial params-only Apply + vs/ps-first "
+                     "ParamsMatchSlot; skip GxKeysFromSnapshot when Flush keys present");
     }
     if (s_prof < 0)
     {
@@ -738,6 +747,12 @@ bool GfxNative_AsmReuseEnabled()
     return s_asmReuse != 0;
 }
 
+bool GfxNative_MatSlotFastEnabled()
+{
+    EnsureFlags();
+    return s_matSlotFast != 0;
+}
+
 bool GfxNative_ProfEnabled()
 {
     EnsureFlags();
@@ -882,6 +897,12 @@ void GfxNative_LogStats(const char* tag)
                  rtOps ? (100.0 * (double)nr.asmRtReuse / (double)rtOps) : 0.0, nr.asmCopyNs / 1e6,
                  nr.asmLayoutNs / 1e6, nr.asmBindNs / 1e6, nr.asmRtNs / 1e6, nr.asmRetainNs / 1e6,
                  nr.asmLastCopyNs / 1e6, nr.submitAssembleNs / 1e6);
+        LOG_INFO("A114-{}: partialApply={} idSticky={} matchMs={:.1f} applyMs={:.1f} idMs={:.1f} "
+                 "slotFillMs={:.1f} paramMs={:.1f} irMs={:.1f} sealMatMs={:.1f} matSeals={} matAlready={}",
+                 tag ? tag : "stats", nr.matSlotPartialApply, nr.matIdStickyReuse,
+                 nr.sealMatMatchNs / 1e6, nr.sealMatApplyNs / 1e6, nr.sealMatIdNs / 1e6,
+                 nr.sealMatSlotFillNs / 1e6, nr.sealMatParamNs / 1e6, nr.sealMatIrNs / 1e6,
+                 nr.sealMatNs / 1e6, nr.matSeals, nr.matAlreadySealed);
     }
     LOG_INFO("A5k-{}: flushIdx={} flushOther={} empty={} nonEmpty={} batches={} verts={} idx={} "
              "maxV={} maxI={} texDecMs={:.1f} texSkip={} texMaps={} prepMs={:.1f} submitMs={:.1f} "

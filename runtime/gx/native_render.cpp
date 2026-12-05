@@ -39,6 +39,7 @@ int s_matSealReuse = -1; // SCR_A110_MAT_SEAL_REUSE (default on)
 int s_pipeSealReuse = -1; // SCR_A111_PIPE_SEAL_REUSE (default on)
 int s_matMissReuse = -1; // SCR_A112_MAT_MISS_REUSE (default on)
 int s_asmReuse = -1;     // SCR_A113_ASM_REUSE (default on)
+int s_matSlotFast = -1;  // SCR_A114_MAT_SLOT_FAST (default on)
 
 bool XfSealReuseEnabled()
 {
@@ -88,6 +89,16 @@ bool AsmReuseEnabled()
         s_asmReuse = (e && e[0] == '0') ? 0 : 1;
     }
     return s_asmReuse != 0;
+}
+
+bool MatSlotFastEnabled()
+{
+    if (s_matSlotFast < 0)
+    {
+        const char* e = std::getenv("SCR_A114_MAT_SLOT_FAST");
+        s_matSlotFast = (e && e[0] == '0') ? 0 : 1;
+    }
+    return s_matSlotFast != 0;
 }
 
 // A111: last interned Description + complete identity inputs (not BP generation alone).
@@ -928,6 +939,8 @@ struct HostShaderIdentity
 std::unordered_map<uint64_t, std::unique_ptr<HostShaderIdentity>> s_shaderIds;
 uint64_t s_matSealGen = 0;
 constexpr size_t kMaxShaderIds = 4096;
+// A114: last HostShaderIdentity — consecutive draws usually share MaterialSnapshot (matShare≈100%).
+HostShaderIdentity* s_stickyShaderId = nullptr;
 
 // A112: FromLegacyConstants is a pure function of vs/ps — sticky memo across MaterialIsSealed misses.
 struct StickyMatParams
@@ -992,31 +1005,42 @@ bool KeysMatchIdentity(const GfxDrawBatch& batch, const HostShaderIdentity& id)
 bool ParamsMatchSlot(const GfxDrawBatch& batch, const MaterialSlot& s)
 {
     if (!s.hasShaderKeys || !batch.hasShaderKeys) return false;
+    auto paramsOk = [&]() -> bool {
+        // A110: Flush never pre-fills shaderParams (hasShaderParams stays false until Apply).
+        // Derived params are a pure function of vs/ps — equality of vs/ps is sufficient.
+        if (MatSealReuseEnabled())
+        {
+            if (s.hasShaderParams && batch.hasShaderParams && batch.shaderParams != s.shaderParams)
+                return false;
+            if (!s.hasShaderParams && batch.hasShaderParams) return false;
+            return true;
+        }
+        return s.hasShaderParams && batch.hasShaderParams && batch.shaderParams == s.shaderParams;
+    };
+    auto rasterOk = [&]() -> bool {
+        return batch.topo == s.topo && batch.cull == s.cull && batch.depthTest == s.depthTest &&
+               batch.depthWrite == s.depthWrite && batch.depthCompare == s.depthCompare &&
+               batch.blendEnable == s.blendEnable && batch.blendMode == s.blendMode &&
+               batch.colorWriteMask == s.colorWriteMask && batch.pixelFormat == s.pixelFormat &&
+               std::memcmp(&batch.viewport, &s.viewport, sizeof(GfxViewport)) == 0 &&
+               std::memcmp(&batch.scissor, &s.scissor, sizeof(GfxScissor)) == 0 &&
+               batch.pipelineSnap == s.pipelineSnap;
+    };
+    if (MatSlotFastEnabled())
+    {
+        // A114: high-churn fields first — MaterialSnapshot usually matches while vs/ps differ.
+        if (std::memcmp(&batch.vs, &s.vs, sizeof(VSConstants)) != 0) return false;
+        if (std::memcmp(&batch.ps, &s.ps, sizeof(PSConstants)) != 0) return false;
+        if (!rasterOk()) return false;
+        if (!(batch.materialSnap == s.materialSnap)) return false;
+        return paramsOk();
+    }
+    // Pre-A114 order (snap first) for SCR_A114_MAT_SLOT_FAST=0 baselines.
     if (!(batch.materialSnap == s.materialSnap)) return false;
     if (std::memcmp(&batch.vs, &s.vs, sizeof(VSConstants)) != 0) return false;
     if (std::memcmp(&batch.ps, &s.ps, sizeof(PSConstants)) != 0) return false;
-    // A110: Flush never pre-fills shaderParams (hasShaderParams stays false until ApplyMaterialSlot).
-    // Derived params are a pure function of vs/ps — equality of vs/ps is sufficient.
-    // =0 restores the A109 gate that required batch.hasShaderParams (always missed).
-    if (MatSealReuseEnabled())
-    {
-        if (s.hasShaderParams && batch.hasShaderParams && batch.shaderParams != s.shaderParams)
-            return false;
-        if (!s.hasShaderParams && batch.hasShaderParams)
-            return false;
-    }
-    else
-    {
-        if (!s.hasShaderParams || !batch.hasShaderParams || batch.shaderParams != s.shaderParams)
-            return false;
-    }
-    if (!(batch.pipelineSnap == s.pipelineSnap)) return false;
-    return batch.topo == s.topo && batch.cull == s.cull && batch.depthTest == s.depthTest &&
-           batch.depthWrite == s.depthWrite && batch.depthCompare == s.depthCompare &&
-           batch.blendEnable == s.blendEnable && batch.blendMode == s.blendMode &&
-           batch.colorWriteMask == s.colorWriteMask && batch.pixelFormat == s.pixelFormat &&
-           std::memcmp(&batch.viewport, &s.viewport, sizeof(GfxViewport)) == 0 &&
-           std::memcmp(&batch.scissor, &s.scissor, sizeof(GfxScissor)) == 0;
+    if (!paramsOk()) return false;
+    return rasterOk();
 }
 
 void ApplyMaterialSlot(GfxDrawBatch& batch, const MaterialSlot& s)
@@ -1044,6 +1068,18 @@ void ApplyMaterialSlot(GfxDrawBatch& batch, const MaterialSlot& s)
     batch.pipelineSnap = s.pipelineSnap;
 }
 
+// A114: Flush already owns snap/vs/ps/viewport/pipeline on the batch. After ParamsMatchSlot
+// (already-sealed) or after filling the slot from the batch (miss), only params + Program
+// need to be written back for AssembleDrawPacket.
+void ApplyMaterialSlotParamsOnly(GfxDrawBatch& batch, const MaterialSlot& s)
+{
+    batch.shaderParams = s.shaderParams;
+    batch.hasShaderParams = s.hasShaderParams;
+    batch.nativeShader = s.nativeShader;
+    batch.hasShaderKeys = s.hasShaderKeys;
+    s_stats.matSlotPartialApply++;
+}
+
 void PruneShaderIds()
 {
     if (s_shaderIds.size() <= kMaxShaderIds) return;
@@ -1067,7 +1103,11 @@ void PruneShaderIds()
                 break;
             }
         }
-        if (!live) s_shaderIds.erase(it);
+        if (!live)
+        {
+            if (it->second.get() == s_stickyShaderId) s_stickyShaderId = nullptr;
+            s_shaderIds.erase(it);
+        }
     }
     s_stats.shaderIdentities = s_shaderIds.size();
 }
@@ -1080,20 +1120,32 @@ bool SealMaterial(GfxDrawBatch& batch)
         s_stats.matEmpty++;
         return true;
     }
-    if (NativeRender_MaterialIsSealed(batch))
+    const bool slotFast = MatSlotFastEnabled();
     {
-        s_stats.matAlreadySealed++;
-        // A110: Flush-style batches omit shaderParams; restore the full sealed slot
-        // (params + nativeShader + keys) so AssembleDrawPacket has UBO contents.
+        // Single scan: A110 restore + A114 avoid a second ParamsMatchSlot pass.
+        const uint64_t tMatch0 = MonoNsPacket();
+        MaterialSlot* hit = nullptr;
         for (unsigned s = 0; s < 2; s++)
         {
-            if (ParamsMatchSlot(batch, s_matSlots[s]) && s_matSlots[s].id)
+            if (ParamsMatchSlot(batch, s_matSlots[s]) && s_matSlots[s].id &&
+                KeysMatchIdentity(batch, *s_matSlots[s].id))
             {
-                ApplyMaterialSlot(batch, s_matSlots[s]);
+                hit = &s_matSlots[s];
                 break;
             }
         }
-        return true;
+        s_stats.sealMatMatchNs += MonoNsPacket() - tMatch0;
+        if (hit)
+        {
+            s_stats.matAlreadySealed++;
+            const uint64_t tAp0 = MonoNsPacket();
+            if (slotFast)
+                ApplyMaterialSlotParamsOnly(batch, *hit);
+            else
+                ApplyMaterialSlot(batch, *hit);
+            s_stats.sealMatApplyNs += MonoNsPacket() - tAp0;
+            return true;
+        }
     }
 
     // A90: sealed MaterialSnapshot is authoritative. Tests that only fill VSKey/PSKey
@@ -1105,64 +1157,86 @@ bool SealMaterial(GfxDrawBatch& batch)
         s_stats.matSealFails++;
         return false;
     }
-    const NativeShader::MaterialSnapshot snap = batch.materialSnap;
-    const uint64_t hk = NativeShader::Hash(snap);
-
+    const NativeShader::MaterialSnapshot& snap = batch.materialSnap;
+    const uint64_t tId0 = MonoNsPacket();
     HostShaderIdentity* id = nullptr;
-    auto it = s_shaderIds.find(hk);
-    if (it != s_shaderIds.end() && it->second && it->second->snap == snap)
+    // A114: sticky identity when the previous miss shared this exact MaterialSnapshot —
+    // skips Hash + unordered_map (matShare≈100% on TR1; consecutive snaps often identical).
+    if (slotFast && s_stickyShaderId && s_stickyShaderId->snap == snap)
     {
-        id = it->second.get();
+        id = s_stickyShaderId;
         s_stats.matSealShared++;
+        s_stats.matIdStickyReuse++;
     }
     else
     {
-        if (it != s_shaderIds.end() && it->second && !(it->second->snap == snap))
+        const uint64_t hk = NativeShader::Hash(snap);
+        auto it = s_shaderIds.find(hk);
+        if (it != s_shaderIds.end() && it->second && it->second->snap == snap)
         {
-            for (auto& kv : s_shaderIds)
+            id = it->second.get();
+            s_stats.matSealShared++;
+        }
+        else
+        {
+            if (it != s_shaderIds.end() && it->second && !(it->second->snap == snap))
             {
-                if (kv.second && kv.second->snap == snap)
+                for (auto& kv : s_shaderIds)
                 {
-                    id = kv.second.get();
-                    s_stats.matSealShared++;
-                    break;
+                    if (kv.second && kv.second->snap == snap)
+                    {
+                        id = kv.second.get();
+                        s_stats.matSealShared++;
+                        break;
+                    }
+                }
+            }
+            if (!id)
+            {
+                try
+                {
+                    auto owned = std::make_unique<HostShaderIdentity>();
+                    owned->snap = snap;
+                    owned->hash = hk;
+                    id = owned.get();
+                    uint64_t storeKey = hk;
+                    if (it != s_shaderIds.end() && it->second && !(it->second->snap == snap))
+                    {
+                        storeKey = hk ^ (s_matSealGen + 1) ^ 0xA7DA7DA7DA7DA7DAull;
+                        while (s_shaderIds.count(storeKey))
+                            storeKey ^= (storeKey << 1) | 1;
+                    }
+                    s_shaderIds[storeKey] = std::move(owned);
+                    s_stats.matSealBytes += sizeof(NativeShader::MaterialSnapshot);
+                }
+                catch (const std::bad_alloc&)
+                {
+                    s_stats.sealMatIdNs += MonoNsPacket() - tId0;
+                    s_stats.matSealFails++;
+                    return false;
                 }
             }
         }
-        if (!id)
-        {
-            try
-            {
-                auto owned = std::make_unique<HostShaderIdentity>();
-                owned->snap = snap;
-                owned->hash = hk;
-                id = owned.get();
-                uint64_t storeKey = hk;
-                if (it != s_shaderIds.end() && it->second && !(it->second->snap == snap))
-                {
-                    storeKey = hk ^ (s_matSealGen + 1) ^ 0xA7DA7DA7DA7DA7DAull;
-                    while (s_shaderIds.count(storeKey))
-                        storeKey ^= (storeKey << 1) | 1;
-                }
-                s_shaderIds[storeKey] = std::move(owned);
-                s_stats.matSealBytes += sizeof(NativeShader::MaterialSnapshot);
-            }
-            catch (const std::bad_alloc&)
-            {
-                s_stats.matSealFails++;
-                return false;
-            }
-        }
+        if (slotFast) s_stickyShaderId = id;
     }
+    s_stats.sealMatIdNs += MonoNsPacket() - tId0;
 
     s_matSealGen++;
     id->lastGen = s_matSealGen;
 
+    const uint64_t tFill0 = MonoNsPacket();
     const unsigned slot = s_matWrite % 2u;
     MaterialSlot& dst = s_matSlots[slot];
     dst.id = id;
     dst.materialSnap = id->snap;
-    NativeShader::GxKeysFromSnapshot(id->snap, dst.vsKey, dst.psKey);
+    // A114: Flush already derived keys from the same sealed snap — copy instead of rebuild.
+    if (slotFast && batch.hasShaderKeys)
+    {
+        dst.vsKey = batch.vsKey;
+        dst.psKey = batch.psKey;
+    }
+    else
+        NativeShader::GxKeysFromSnapshot(id->snap, dst.vsKey, dst.psKey);
     dst.vs = batch.vs;
     dst.ps = batch.ps;
     // A7o: host-native parameter snapshot from boundary FillVS/FillPS values.
@@ -1202,6 +1276,7 @@ bool SealMaterial(GfxDrawBatch& batch)
     dst.pixelFormat = batch.pixelFormat;
     dst.pipelineSnap = batch.pipelineSnap;
     dst.hasShaderKeys = true;
+    s_stats.sealMatSlotFillNs += MonoNsPacket() - tFill0;
 
     // A90: MaterialSnapshot → Program directly (no FromGxKeys on normal path).
     // A112: HostShaderIdentity caches the interned Program (pure function of snap).
@@ -1250,7 +1325,15 @@ bool SealMaterial(GfxDrawBatch& batch)
         }
         s_stats.sealMatIrNs += MonoNsPacket() - tIr0;
     }
-    ApplyMaterialSlot(batch, dst);
+    {
+        const uint64_t tAp0 = MonoNsPacket();
+        // A114: slot was filled from this batch — only params + Program are new.
+        if (slotFast)
+            ApplyMaterialSlotParamsOnly(batch, dst);
+        else
+            ApplyMaterialSlot(batch, dst);
+        s_stats.sealMatApplyNs += MonoNsPacket() - tAp0;
+    }
     s_matWrite++;
     s_stats.matSeals++;
     s_stats.matSealBytes += sizeof(VSConstants) + sizeof(PSConstants);
@@ -1271,6 +1354,7 @@ void NativeRender_ResetStats()
     s_stickyPipe = {};
     s_stickyMatParams = {};
     s_stickyAsm = {};
+    s_stickyShaderId = nullptr;
 }
 
 void NativeRender_NotePipeSnapGenReuse() { s_stats.pipeSnapGenReuse++; }

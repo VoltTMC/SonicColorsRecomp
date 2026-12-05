@@ -58,6 +58,13 @@ struct NativeRenderStats
     uint64_t sealPipeInternNs = 0;    // A111: Intern exclusive
     uint64_t sealMatParamNs = 0;      // A112: FromLegacyConstants / sticky param path
     uint64_t sealMatIrNs = 0;         // A112: FromMaterialSnapshot+Intern / IR reuse path
+    // A114: SealMaterial exclusive substages (match/apply/id/slot-fill; + param/ir above)
+    uint64_t sealMatMatchNs = 0;
+    uint64_t sealMatApplyNs = 0;
+    uint64_t sealMatIdNs = 0;
+    uint64_t sealMatSlotFillNs = 0;
+    uint64_t matSlotPartialApply = 0; // params+Program only (skipped full slot mirror)
+    uint64_t matIdStickyReuse = 0;    // HostShaderIdentity sticky (same snap as last miss)
     // A113: AssembleDrawPacket exclusive substages (sum ≤ submitAssembleNs; not nested in seal*)
     uint64_t asmCopyNs = 0;
     uint64_t asmLayoutNs = 0;

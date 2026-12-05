@@ -95,6 +95,11 @@ bool GfxNative_MatMissReuseEnabled();
 // LastDrawPacket to skip a mirror copy. Default ON; =0 always rebuild layout/RT.
 bool GfxNative_AsmReuseEnabled();
 
+// A114: SCR_A114_MAT_SLOT_FAST — SealMaterial params-only Apply after match/slot fill,
+// vs/ps-first ParamsMatchSlot order, skip GxKeysFromSnapshot when Flush keys present.
+// Default ON; =0 restores full ApplyMaterialSlot + snap-first match order.
+bool GfxNative_MatSlotFastEnabled();
+
 // A83/A85/A93: canonical indexed-XF command both paths produce before native apply.
 // Direct: EnqueueIndexedXfCmd / EnqueueXfIdx. FIFO/DL: LoadIndexedXF → MakeFromFifo.
 // A93: CP base/stride/guestEa are filled by ResolveIndexedXfCp at ordered apply time

@@ -2159,6 +2159,54 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A114: Material slot params-only Apply + match order / isolation / defaults.
+    set(SCR_A114_SEAL_SRCS
+        runtime/gx/native_render.cpp
+        runtime/render/native_resource_layout.cpp
+        runtime/render/native_resource_lifetime.cpp
+        runtime/render/native_frame.cpp
+        runtime/render/native_render_target.cpp
+        runtime/render/native_shader_parameters.cpp
+        runtime/gx/texture_decode.cpp
+        runtime/render/native_texture.cpp
+        runtime/render/native_shader_ir.cpp
+        runtime/render/native_vertex_layout.cpp
+        runtime/render/native_draw.cpp
+        runtime/render/native_pipeline.cpp
+        runtime/gx/shadergen_glsl.cpp)
+    foreach(a114_linked scr_a114_mat_slot_fast_test
+                        scr_a114_draw_state_isolation_test)
+        string(REPLACE "scr_" "" a114_dir "${a114_linked}")
+        add_executable(${a114_linked} EXCLUDE_FROM_ALL tools/${a114_dir}/main.cpp ${SCR_A114_SEAL_SRCS})
+        target_include_directories(${a114_linked} PRIVATE runtime)
+        if(LINUX)
+            target_compile_options(${a114_linked} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a114_linked} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_compile_options(${a114_linked} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a114_linked} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a114_linked} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                         RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                         RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                         RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+    foreach(a114_t scr_a114_defaults_on_test)
+        string(REPLACE "scr_" "" a114_dir "${a114_t}")
+        add_executable(${a114_t} EXCLUDE_FROM_ALL tools/${a114_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a114_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a114_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a114_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A113: AssembleDrawPacket sticky Layout/RT/Bindings reuse + isolation / defaults.
     set(SCR_A113_SEAL_SRCS
         runtime/gx/native_render.cpp

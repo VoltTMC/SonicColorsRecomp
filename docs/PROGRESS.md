@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-05 — A114: Material slot sticky identity + params-only Apply
+
+**Direct `main`.** Post-A113: `sealMatMs` ~205 ms with IR already cheap (A112); exclusive `idMs` ~106 ms dominated HostShaderIdentity Hash/map despite `matShare`≈100%. Shipped default-on `SCR_A114_MAT_SLOT_FAST` — sticky HostShaderIdentity on identical MaterialSnapshot, params-only Apply after match/slot fill, vs/ps-first ParamsMatchSlot, skip GxKeysFromSnapshot when Flush keys present. Matched ~80 Mi RTX: **sealMatMs −47.5%** (205→108); **idMs −80%**; **submitSealMs −21%**; idSticky ~229k/draw-window; A113 assemble/retain unchanged; A112–A109 reuse preserved. Tests `scr_a114_*` + 223 regression; MinGW + Wine OK. A105 cyan absent; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A114_NATIVE_MATERIAL_SLOT_REUSE.md`. Evidence `out/a114_repro/`.
+
 ## 2026-12-05 — A113: AssembleDrawPacket sticky Layout/RT reuse
 
 **Direct `main`.** Post-A112: `assembleMs` ~203 ms exclusive (outside `submitSealMs`); SealPrimary+FromProgram dominated avoidable work. Shipped default-on `SCR_A113_ASM_REUSE` — sticky Layout by Program*, sticky primary Target by generation+pipeline; SubmitDraw assembles into LastDrawPacket. Bindings sticky rejected (GfxTexBind memcmp slower than BuildBindings). Matched ~80 Mi RTX: **assembleMs −23%** (203→157); **rtMs −76%**; **layMs −64%**; layPct 91.7% / rtPct 89.0%. A112–A109 reuse preserved. Tests `scr_a113_*` + 224 regression; MinGW + Wine OK. A105 cyan absent; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A113_NATIVE_DRAW_ASSEMBLY_OPTIMISATION.md`. Evidence `out/a113_repro/`.
