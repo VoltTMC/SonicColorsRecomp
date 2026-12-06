@@ -222,9 +222,16 @@ void GX_ApplyBpWord(uint32_t word)
     }
 
     // Identical ordinary write with a valid shadow: pure no-op (A5b bpNop).
-    if (nv == old && !special && wasValid)
+    // A134: TEV color/konst (0xE0–0xE7, GxBpClass::Special) with nv==old also no-ops —
+    // OnBP would only re-latch the same g_tevKonst/color bits. Triggers (EFB/TLUT/PE/TX_INVAL)
+    // still fire on identical writes.
+    const GxBpClass cls = GxShadow_Classify(reg);
+    const bool a134TevIdent = GfxNative_TevIdentSkipEnabled() && cls == GxBpClass::Special;
+    if (nv == old && wasValid && (!special || a134TevIdent))
     {
         GfxNative_NoteBpNop();
+        if (a134TevIdent)
+            GfxNative_NoteTevIdentNop();
         if (s_bpProf)
         {
             std::lock_guard lk(s_mu);

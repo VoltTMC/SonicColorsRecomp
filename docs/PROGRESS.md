@@ -1,12 +1,13 @@
 # Progress log
 
-## 2026-12-06 — A134 next (profile): per-XFB CPU budget still >> 16.7 ms
+## 2026-12-06 — A134: identical TEV color/konst BP nop (default ON)
 
-Post-A133 outdoor (~15.9 unique_xfb): per XFB ≈ topDecode 19.6 ms (incl. nested),
-bp 13.4 ms (incl. ~7.4 ms `0x52` PresentXfb), nestDecode 5.8 ms, Flush body 4.4 ms,
-Vulkan exec 1.5 ms. Present chain (A124) already on. **Next:** nestDecode/DL path or
-exclusive BP CommitReg — not more descriptor micro-opts. Softlock intermittent; Win/iGPU
-UNVERIFIED. Tip `1292e87`.
+**Direct `main`.** A103 outdoor profile: `0xE0–0xE7` had ~6M+ `same=` writes still on the
+Special path. Shipped `SCR_A134_TEV_IDENT_SKIP` — A5b-style nop for identical TEV
+color/konst; EFB/TLUT/PE/TX_INVAL triggers unchanged. Matched RTX: **tevIdentNop ~6.26M**;
+**onBpCall −60%** (10.4M→4.1M); unique_xfb ~15.9. Tests `scr_a134_*` + regression; MinGW +
+Wine OK. Softlock intermittent; Win/iGPU UNVERIFIED. Docs `A134_TEV_IDENT_SKIP.md`.
+Evidence `out/a134_repro/`. **Next:** nestDecode / PresentXfb (~7.4 ms/xfb) toward 60 FPS.
 
 ## 2026-12-06 — A133: skip no-op Render_OnBP (default ON)
 

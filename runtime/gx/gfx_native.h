@@ -69,6 +69,12 @@ bool GfxNative_BpEmptyFlushSkipEnabled();
 bool GfxNative_BpOnBpSkipEnabled();
 void GfxNative_NoteBpOnBpSkip();
 
+// A134: SCR_A134_TEV_IDENT_SKIP — treat identical TEV color/konst BP writes (0xE0–0xE7) as
+// A5b nops (nv==old). Triggers (EFB/TLUT/PE/TX_INVAL) unchanged. Default ON; =0 restores
+// always-process for Special TEV regs.
+bool GfxNative_TevIdentSkipEnabled();
+void GfxNative_NoteTevIdentNop();
+
 // A107: SCR_A107_XF_IMM_IDENTICAL_SKIP — Imm XF (FIFO 0x10 + typed ApplyXf) early-outs when
 // NativeTransform already holds the payload (memcmp): no Flush, no WriteWords, no OnXF
 // (A5i parity). Also aligns typed ApplyXf empty Flush with A104. Default ON; =0 restores
@@ -271,6 +277,7 @@ struct GfxNativeStats
     uint64_t bpEmptyFlushSkip = 0;    // A122: empty Render_Flush skipped in GX_ApplyBpWord
     uint64_t bpOnBpSkip = 0;          // A133: no-op Render_OnBP skipped
     uint64_t bpOnBpCall = 0;          // A133: Render_OnBP invoked
+    uint64_t tevIdentNop = 0;         // A134: identical 0xE0–0xE7 skipped
     uint64_t bpEmptyFlushCall = 0;    // A122: Render_Flush entered from GX_ApplyBpWord
     uint64_t xfImmApply = 0;          // A107: Imm XF apply invocations (FIFO + typed)
     uint64_t xfImmIdentical = 0;      // A107: payload matched NativeTransform

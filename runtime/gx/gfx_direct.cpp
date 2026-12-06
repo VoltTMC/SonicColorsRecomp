@@ -66,6 +66,7 @@ int s_bpDispatch = -1;
 int s_xfImmFlushSkip = -1;
 int s_bpEmptyFlushSkip = -1; // A122 SCR_A122_BP_EMPTY_FLUSH_SKIP
 int s_bpOnBpSkip = -1;       // A133 SCR_A133_BP_ONBP_SKIP
+int s_tevIdentSkip = -1;     // A134 SCR_A134_TEV_IDENT_SKIP
 int s_xfImmIdenticalSkip = -1;
 int s_xfImmFifoBeFuse = -1;
 int s_xfSealReuse = -1; // A109 SCR_A109_XF_SEAL_REUSE
@@ -229,6 +230,13 @@ void EnsureFlags()
         if (s_bpOnBpSkip)
             LOG_INFO("A133: BP_ONBP_SKIP=1 (default) — skip no-op Render_OnBP (EFB/TLUT/konst still immediate; "
                      "A5f unchanged)");
+    }
+    if (s_tevIdentSkip < 0)
+    {
+        const char* e = std::getenv("SCR_A134_TEV_IDENT_SKIP");
+        s_tevIdentSkip = (e && e[0] == '0') ? 0 : 1;
+        if (s_tevIdentSkip)
+            LOG_INFO("A134: TEV_IDENT_SKIP=1 (default) — identical TEV color/konst BP (0xE0–0xE7) as A5b nop");
     }
     if (s_xfImmIdenticalSkip < 0)
     {
@@ -797,6 +805,12 @@ bool GfxNative_BpOnBpSkipEnabled()
     return s_bpOnBpSkip != 0;
 }
 
+bool GfxNative_TevIdentSkipEnabled()
+{
+    EnsureFlags();
+    return s_tevIdentSkip != 0;
+}
+
 bool GfxNative_XfImmIdenticalSkipEnabled()
 {
     EnsureFlags();
@@ -988,6 +1002,8 @@ void GfxNative_LogStats(const char* tag)
                  ? (100.0 * (double)s.bpOnBpSkip / (double)(s.bpOnBpCall + s.bpOnBpSkip))
                  : 0.0,
              s.bpOnBpNs / 1e6, GfxNative_BpOnBpSkipEnabled() ? 1 : 0);
+    LOG_INFO("A134-{}: tevIdentNop={} bpNop={} tevIdentOpt={}", tag ? tag : "stats", s.tevIdentNop, s.bpNop,
+             GfxNative_TevIdentSkipEnabled() ? 1 : 0);
     LOG_INFO("A104-{}: xfImmFlushCall={} xfImmFlushSkip={} xfImmInclusiveMs={:.1f}",
              tag ? tag : "stats", s.xfImmFlushCall, s.xfImmFlushSkip,
              s.catNs[(size_t)GfxDecodeCat::XfImm] / 1e6);
@@ -1285,6 +1301,13 @@ void GfxNative_NoteBpOnBpCall()
     if (!GfxNative_ProfEnabled()) return;
     std::lock_guard lk(s_statsMu);
     s_stats.bpOnBpCall++;
+}
+
+void GfxNative_NoteTevIdentNop()
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.tevIdentNop++;
 }
 
 void GfxNative_NoteBpEmptyFlush(bool skipped)
