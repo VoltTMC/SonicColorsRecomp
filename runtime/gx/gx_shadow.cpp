@@ -242,13 +242,21 @@ void GX_ApplyBpWord(uint32_t word)
     }
 
     // Flush pending geometry under the *previous* BP/NativeBP state, then commit.
-    // A5f: when deferred, skip empty Flush (no pending geometry).
+    // A122: skip empty Flush when !HasPendingDraw (same nonempty gate as Flush / A104 XF).
+    // A5f also skips empty Flush when deferred; CommitReg + OnBP remain immediate unless A5f.
     if (nv != old || special)
     {
-        if (GxDefer_Enabled() && !Render_HasPendingDraw())
-            GxDefer_NoteFlushSkipped();
+        const bool pending = Render_HasPendingDraw();
+        const bool skipEmpty = !pending && (GfxNative_BpEmptyFlushSkipEnabled() || GxDefer_Enabled());
+        if (skipEmpty)
+        {
+            GfxNative_NoteBpEmptyFlush(true);
+            if (GxDefer_Enabled())
+                GxDefer_NoteFlushSkipped();
+        }
         else
         {
+            GfxNative_NoteBpEmptyFlush(false);
             const auto tf = GfxNative_ProfEnabled() ? clock::now() : clock::time_point{};
             Render_Flush();
             if (GfxNative_ProfEnabled())

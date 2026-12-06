@@ -35,11 +35,12 @@ static bool FreshnessHit(const Freshness& f)
     return f.lookHash == f.entryHash && f.entryRamSize != 0;
 }
 
-// ApplyBpWord always Flushes before OnBP; DoEFBCopy also Flushes (must remain).
-static int ModelFlushCount(bool /*pending*/, bool doEfbCopy)
+// A122: ApplyBpWord skips empty Flush when !pending; DoEFBCopy still Flushes (must remain).
+static int ModelFlushCount(bool pending, bool doEfbCopy)
 {
-    // Prepare→Flush→Commit→OnBP; DoEFBCopy always calls Flush again.
-    return doEfbCopy ? 2 : 1;
+    // Prepare→(Flush if pending)→Commit→OnBP; DoEFBCopy always calls Flush again.
+    const int pre = pending ? 1 : 0;
+    return pre + (doEfbCopy ? 1 : 0);
 }
 
 int main()
@@ -66,9 +67,10 @@ int main()
     legacy.entryHash = 0x1;
     if (FreshnessHit(legacy)) return Fail("legacy fp mismatch miss");
 
-    if (ModelFlushCount(false, true) != 2) return Fail("DoEFBCopy retains second Flush");
-    if (ModelFlushCount(true, true) != 2) return Fail("pending also two Flushes");
-    if (ModelFlushCount(false, false) != 1) return Fail("non-copy BP one Flush");
+    if (ModelFlushCount(false, true) != 1) return Fail("empty+copy: only DoEFBCopy Flush");
+    if (ModelFlushCount(true, true) != 2) return Fail("pending+copy: pre + DoEFBCopy Flush");
+    if (ModelFlushCount(false, false) != 0) return Fail("A122 empty non-copy skips Flush");
+    if (ModelFlushCount(true, false) != 1) return Fail("pending non-copy one Flush");
 
     // XFB and EFB→tex are not interchangeable: XFB presents; tex seals destKey.
     if (xfb.toXfb == tex.toXfb) return Fail("xfb vs tex distinct");

@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-06 — A122: BP empty Flush skip (ApplyBpWord)
+
+**Direct `main`.** Post-A121 exclusive BP profile: `bpDispatchMs` ~95 ms, `bpFlushMs` ~1.25 s, `bpOnBpMs` ~8.4 s (XFB-wait dominated); A5k empty Flushes ~1.23 M. Shipped default-on `SCR_A122_BP_EMPTY_FLUSH_SKIP` — same `!HasPendingDraw` gate as A104 XF; Commit/OnBP stay immediate (A5f remains opt-in). Matched ~80 Mi RTX: **skipPct 86.5%**; A5k empty **−95%**; `bpFlushMs`/`topDecodeMs` ~−3% within noise (no FPS claim). Tests `scr_a122_*` + **230** regression; MinGW + Wine OK. A105 cyan path untouched; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A122_BP_EMPTY_FLUSH_SKIP.md`. Evidence `out/a122_repro/`.
+
 ## 2026-12-06 — A121: CB-local sticky texture view/sampler reuse
 
 **Direct `main`.** Post-A120: exclusive `texMs` ~111 ms; ~99.9% texCache hits but every used map still did texCache+sampler map finds; ~229 uploads (~60 ms) required. Shipped default-on `SCR_A121_VK_TEXTURE_OPT` — recording-CB sticky image-view+sampler on key+contentHash+sampler/lod (EFB always resolved; hash0 miss). Matched ~80 Mi RTX: **texMs −19.8%** (111.5→89.4); lookMs −79%; sampMs −48%; stickyPct ≈55.8%; uploads unchanged; A120 descMs flat; A119 irPtrSkip ≈91.8%. Tests `scr_a121_*` + **227** regression; MinGW + Wine OK. A105 cyan absent; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A121_VULKAN_TEXTURE_EXECUTION_OPTIMISATION.md`. Evidence `out/a121_repro/`.

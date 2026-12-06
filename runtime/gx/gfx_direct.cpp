@@ -64,6 +64,7 @@ int s_idxXfDispatch = -1;
 int s_idxXfFlushOpt = -1;
 int s_bpDispatch = -1;
 int s_xfImmFlushSkip = -1;
+int s_bpEmptyFlushSkip = -1; // A122 SCR_A122_BP_EMPTY_FLUSH_SKIP
 int s_xfImmIdenticalSkip = -1;
 int s_xfImmFifoBeFuse = -1;
 int s_xfSealReuse = -1; // A109 SCR_A109_XF_SEAL_REUSE
@@ -211,6 +212,14 @@ void EnsureFlags()
         s_xfImmFlushSkip = (e && e[0] == '0') ? 0 : 1;
         if (s_xfImmFlushSkip)
             LOG_INFO("A104: XF_IMM_FLUSH_SKIP=1 (default) — ordinary FIFO 0x10 skips empty Render_Flush");
+    }
+    if (s_bpEmptyFlushSkip < 0)
+    {
+        const char* e = std::getenv("SCR_A122_BP_EMPTY_FLUSH_SKIP");
+        s_bpEmptyFlushSkip = (e && e[0] == '0') ? 0 : 1;
+        if (s_bpEmptyFlushSkip)
+            LOG_INFO("A122: BP_EMPTY_FLUSH_SKIP=1 (default) — GX_ApplyBpWord skips empty Render_Flush "
+                     "(Commit/OnBP immediate; A5f OnBP defer unchanged)");
     }
     if (s_xfImmIdenticalSkip < 0)
     {
@@ -767,6 +776,12 @@ bool GfxNative_XfImmFlushSkipEnabled()
     return s_xfImmFlushSkip != 0;
 }
 
+bool GfxNative_BpEmptyFlushSkipEnabled()
+{
+    EnsureFlags();
+    return s_bpEmptyFlushSkip != 0;
+}
+
 bool GfxNative_XfImmIdenticalSkipEnabled()
 {
     EnsureFlags();
@@ -946,6 +961,12 @@ void GfxNative_LogStats(const char* tag)
     LOG_INFO("A104-{}: bpDispatchCmds={} bpDispatchMs={:.1f} bpHandlerMs={:.1f} bpFlushMs={:.1f} bpOnBpMs={:.1f}",
              tag ? tag : "stats", s.bpDispatchCmds, s.bpDispatchNs / 1e6, s.bpHandlerNs / 1e6,
              s.bpFlushNs / 1e6, s.bpOnBpNs / 1e6);
+    LOG_INFO("A122-{}: bpEmptyFlushCall={} bpEmptyFlushSkip={} skipPct={:.1f}%",
+             tag ? tag : "stats", s.bpEmptyFlushCall, s.bpEmptyFlushSkip,
+             (s.bpEmptyFlushCall + s.bpEmptyFlushSkip)
+                 ? (100.0 * (double)s.bpEmptyFlushSkip /
+                    (double)(s.bpEmptyFlushCall + s.bpEmptyFlushSkip))
+                 : 0.0);
     LOG_INFO("A104-{}: xfImmFlushCall={} xfImmFlushSkip={} xfImmInclusiveMs={:.1f}",
              tag ? tag : "stats", s.xfImmFlushCall, s.xfImmFlushSkip,
              s.catNs[(size_t)GfxDecodeCat::XfImm] / 1e6);
@@ -1229,6 +1250,16 @@ void GfxNative_NoteXfImmFlush(bool skipped)
         s_stats.xfImmFlushSkip++;
     else
         s_stats.xfImmFlushCall++;
+}
+
+void GfxNative_NoteBpEmptyFlush(bool skipped)
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    if (skipped)
+        s_stats.bpEmptyFlushSkip++;
+    else
+        s_stats.bpEmptyFlushCall++;
 }
 
 void GfxNative_NoteXfImmApply(bool identical, bool skippedOnXf)

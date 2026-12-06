@@ -58,6 +58,11 @@ bool GfxNative_BpDispatchOptEnabled();
 // when Render_HasPendingDraw() is false (same non-empty gate Flush uses). Default ON.
 bool GfxNative_XfImmFlushSkipEnabled();
 
+// A122: SCR_A122_BP_EMPTY_FLUSH_SKIP — GX_ApplyBpWord skips empty Render_Flush when
+// !Render_HasPendingDraw() (same nonempty gate as Flush / A104 XF). CommitReg + OnBP stay
+// immediate; does not enable A5f OnBP defer. Default ON; =0 restores always-Flush.
+bool GfxNative_BpEmptyFlushSkipEnabled();
+
 // A107: SCR_A107_XF_IMM_IDENTICAL_SKIP — Imm XF (FIFO 0x10 + typed ApplyXf) early-outs when
 // NativeTransform already holds the payload (memcmp): no Flush, no WriteWords, no OnXF
 // (A5i parity). Also aligns typed ApplyXf empty Flush with A104. Default ON; =0 restores
@@ -257,6 +262,8 @@ struct GfxNativeStats
     uint64_t idxXfNoteNs = 0;         // A5j: time spent in idx Note* helpers (overhead)
     uint64_t xfImmFlushSkip = 0;      // A104: empty Render_Flush skipped for FIFO 0x10
     uint64_t xfImmFlushCall = 0;      // A104: Render_Flush actually entered for FIFO 0x10
+    uint64_t bpEmptyFlushSkip = 0;    // A122: empty Render_Flush skipped in GX_ApplyBpWord
+    uint64_t bpEmptyFlushCall = 0;    // A122: Render_Flush entered from GX_ApplyBpWord
     uint64_t xfImmApply = 0;          // A107: Imm XF apply invocations (FIFO + typed)
     uint64_t xfImmIdentical = 0;      // A107: payload matched NativeTransform
     uint64_t xfImmChanged = 0;        // A107: payload differed
@@ -348,6 +355,7 @@ void GfxNative_NoteOpcodeTimingMix(uint64_t op20, uint64_t op28, uint64_t op30, 
 void GfxNative_NoteDecodeCat(GfxDecodeCat cat, uint64_t ns);
 void GfxNative_NoteBpNop();
 void GfxNative_NoteXfImmFlush(bool skipped);
+void GfxNative_NoteBpEmptyFlush(bool skipped);
 void GfxNative_NoteXfImmApply(bool identical, bool skippedOnXf);
 void GfxNative_NoteXfImmOrigin(bool fromFifo, bool inDisplayList, bool fused, bool forcedWrite);
 void GfxNative_NoteXfImmStage(uint64_t beNs, uint64_t identNs, uint64_t writeNs, uint64_t words,
