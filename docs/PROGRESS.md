@@ -1,5 +1,13 @@
 # Progress log
 
+## 2026-12-06 — A134 next (profile): per-XFB CPU budget still >> 16.7 ms
+
+Post-A133 outdoor (~15.9 unique_xfb): per XFB ≈ topDecode 19.6 ms (incl. nested),
+bp 13.4 ms (incl. ~7.4 ms `0x52` PresentXfb), nestDecode 5.8 ms, Flush body 4.4 ms,
+Vulkan exec 1.5 ms. Present chain (A124) already on. **Next:** nestDecode/DL path or
+exclusive BP CommitReg — not more descriptor micro-opts. Softlock intermittent; Win/iGPU
+UNVERIFIED. Tip `1292e87`.
+
 ## 2026-12-06 — A133: skip no-op Render_OnBP (default ON)
 
 **Direct `main`.** Re-profiled outdoor: inclusive BP/`bpOnBpMs` still large but mostly `0x52`
