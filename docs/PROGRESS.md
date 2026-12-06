@@ -1,5 +1,16 @@
 # Progress log
 
+## 2026-12-06 — A136: early non-blocking mid-frame draw submit (default ON)
+
+**Direct `main`.** nestDecode is mostly nested BP/draw handlers; Present `drawFlush`
+(~3.6 ms/XFB) waited while GPU ran draws submitted only at Present (`midFlush=0`).
+Shipped `SCR_A136_EARLY_DRAW_SUBMIT` — submit every 512 draws, rotate frame slot
+without waiting; A124 final fence kept. Matched RTX: **drawFlush −30%**; host present
+~11→~6 ms; **unique_xfb ~15.2→~16.8**. Softlock intermittent; Win/iGPU UNVERIFIED.
+Tests `scr_a136_*` + 252 regression; MinGW + Wine OK. Docs
+`A136_TROPICAL_RESORT_XFB_CRITICAL_PATH_OPTIMISATION.md`. Evidence `out/a136_repro/`.
+**Next (A137):** topDecode/nestDecode/BP exclusive CPU path toward 60 XFB/s.
+
 ## 2026-12-06 — A135: Present WaitLastSubmit defer (default ON)
 
 **Direct `main`.** Profiled PresentXfb (~7.4 ms/xfb) vs nestDecode (~5.8 ms/xfb).

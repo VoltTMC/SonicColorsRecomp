@@ -95,6 +95,8 @@ struct VkGxStats
     uint64_t presentEndWaitNs = 0;     // A135: WaitLastSubmit still taken at Present end
     uint64_t presentDeferHits = 0;     // A135: presents that skipped end WaitLastSubmit
     uint64_t presentFenceReady = 0;    // A135: GetFenceStatus already-signaled hits
+    uint64_t earlyDrawSubmit = 0;      // A136: non-blocking mid-frame draw submits
+    uint64_t earlyDrawRotateWaitNs = 0; // A136: waits only when recycling a busy frame slot
     uint64_t presentCount = 0;
     uint64_t drawRecordNs = 0;
     uint64_t descUpdates = 0;

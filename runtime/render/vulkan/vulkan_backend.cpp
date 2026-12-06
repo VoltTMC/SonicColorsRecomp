@@ -377,6 +377,9 @@ int s_vkDescOpt = -1;     // SCR_A120_VK_DESCRIPTOR_OPT
 int s_vkTexOpt = -1;      // SCR_A121_VK_TEXTURE_OPT
 int s_xfDynSsbo = -1;     // SCR_A125_XF_DYNAMIC_SSBO
 int s_descParamGenSticky = -1; // SCR_A128_DESC_PARAM_GEN_STICKY
+int s_a136EarlySubmit = -1;    // SCR_A136_EARLY_DRAW_SUBMIT
+uint32_t s_a136EarlyChunk = 512;
+uint32_t s_drawsInCb = 0;
 NativeShader::IrHashCache s_irHashCache{};
 // A121: CB-local sticky image-view + sampler per texmap (skips texCache/sampler map find).
 struct StickyTexSlot
@@ -880,6 +883,28 @@ static bool XfUploadOptEnabled()
     return s_xfUploadOpt != 0;
 }
 
+static bool EarlyDrawSubmitEnabled()
+{
+    if (s_a136EarlySubmit < 0)
+    {
+        const char* e = std::getenv("SCR_A136_EARLY_DRAW_SUBMIT");
+        s_a136EarlySubmit = !(e && e[0] == '0') ? 1 : 0;
+        const char* c = std::getenv("SCR_A136_EARLY_DRAW_CHUNK");
+        if (c && c[0])
+        {
+            const int v = atoi(c);
+            if (v >= 64) s_a136EarlyChunk = (uint32_t)v;
+        }
+        if (s_a136EarlySubmit)
+            LOG_INFO("A136: EARLY_DRAW_SUBMIT=1 (default) — non-blocking mid-frame draw submit "
+                     "every {} draws (set SCR_A136_EARLY_DRAW_SUBMIT=0 to disable)",
+                     s_a136EarlyChunk);
+        else
+            LOG_INFO("A136: EARLY_DRAW_SUBMIT=0 — mid-frame draw submit disabled");
+    }
+    return s_a136EarlySubmit != 0;
+}
+
 static bool XfDirtyPatchEnabled()
 {
     if (s_xfDirtyPatchOpt < 0)
@@ -1306,6 +1331,43 @@ static void MarkFrameSubmitted(const FrameSlot& fr)
         }
 }
 
+static void EndEfbPass(FrameSlot& fr); // A136 EarlySubmitRotate
+
+// A136: submit the current recording CB without waiting, then rotate to the next
+// frame slot. Same-queue order keeps EFB writes serial; Present still joins on the
+// final draw fence (A124). XF ring + descriptor pool stay alive for in-flight CBs.
+// Caller holds s_mu.
+static bool EarlySubmitRotate(std::string& error)
+{
+    FrameSlot& fr = s_frames[s_frameIdx];
+    if (!fr.recording) return true;
+    EndEfbPass(fr);
+    if (pfn_vkEndCommandBuffer(fr.cmd) != VK_SUCCESS)
+    {
+        error = "A136 early submit: EndCommandBuffer failed";
+        return false;
+    }
+    fr.recording = false;
+    InvalidateStickyDesc();
+    VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &fr.cmd;
+    auto qsubmit = LoadDev<PFN_vkQueueSubmit>("vkQueueSubmit");
+    const VkResult sr = qsubmit(Vk_GetGraphicsQueue(), 1, &si, fr.fence);
+    if (sr != VK_SUCCESS)
+    {
+        if (sr == VK_ERROR_DEVICE_LOST) s_deviceLost = true;
+        error = "A136 early submit: vkQueueSubmit failed (" + std::to_string((int)sr) + ")";
+        return false;
+    }
+    MarkFrameSubmitted(fr);
+    s_stats.midFrameFlushes++;
+    s_stats.earlyDrawSubmit++;
+    s_drawsInCb = 0;
+    s_frameIdx = (s_frameIdx + 1) % kFrames;
+    return true;
+}
+
 // A5q: retired VkImages may still be sampled by in-flight frame-slot CBs.
 // Only wait fences that have been QueueSubmit'd since ResetFences — never wait a
 // fence that EnsureFrameRecording reset while its CB is still open (deadlock).
@@ -1708,12 +1770,23 @@ static void Barrier(VkCommandBuffer cmd, VkImage img, VkImageLayout oldL, VkImag
 static bool EnsureFrameRecording(FrameSlot& fr, std::string& error)
 {
     if (fr.recording) return true;
-    pfn_vkWaitForFences(Vk_GetDevice(), 1, &fr.fence, VK_TRUE, UINT64_MAX);
+    // A136: when recycling a slot after early submit, this wait is the only block —
+    // counted separately from Present's safe-chain drawFlush.
+    const uint64_t tw0 = MonoNs();
+    if (pfn_vkGetFenceStatus && pfn_vkGetFenceStatus(Vk_GetDevice(), fr.fence) == VK_SUCCESS)
+        s_stats.presentFenceReady++;
+    else
+        pfn_vkWaitForFences(Vk_GetDevice(), 1, &fr.fence, VK_TRUE, UINT64_MAX);
+    if (EarlyDrawSubmitEnabled())
+        s_stats.earlyDrawRotateWaitNs += MonoNs() - tw0;
+    else
+        (void)tw0;
     pfn_vkResetFences(Vk_GetDevice(), 1, &fr.fence);
     s_frameFenceSubmitted[s_frameIdx] = false;
     pfn_vkResetCommandBuffer(fr.cmd, 0);
     fr.vbPos = 0;
     fr.ibPos = 0;
+    s_drawsInCb = 0;
     VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     if (pfn_vkBeginCommandBuffer(fr.cmd, &bi) != VK_SUCCESS)
@@ -4149,8 +4222,18 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
     // Mid-frame drain: GPU owns prior VB/IB/XF/desc ranges until the fence signals.
     // A5m geom-only path reclaims VB/IB after the wait but keeps XF/desc bump state
     // (same CB retired → those ranges are also idle; continuing the bump avoids re-upload).
-    auto flushFrame = [&](FrameSlot& fr, FlushReason reason) {
-        if (!fr.recording) return;
+    // A136: geom exhaustion uses non-blocking EarlySubmitRotate (next slot's arenas)
+    // instead of waiting on the same slot — GPU overlaps remaining CPU decode/draw.
+    auto flushFrame = [&](FrameSlot& fr, FlushReason reason) -> bool {
+        if (!fr.recording) return true;
+        if (EarlyDrawSubmitEnabled() && reason == FlushReason::Geom)
+        {
+            s_stats.flushGeom++;
+            s_stats.flushGeomSoft++;
+            if (!EarlySubmitRotate(error)) return false;
+            ResetInlineCopyBudget();
+            return true;
+        }
         s_stats.midFrameFlushes++;
         if (reason == FlushReason::Geom) s_stats.flushGeom++;
         else if (reason == FlushReason::Xf) s_stats.flushXf++;
@@ -4192,6 +4275,7 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
             ResetInlineCopyBudget();
             if (reason == FlushReason::Geom) s_stats.flushGeomFull++;
         }
+        return true;
     };
 
     FrameSlot* f = &s_frames[s_frameIdx];
@@ -4201,7 +4285,7 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
     if (vbOff > f->vbPos) s_stats.geomVbPad += (vbOff - f->vbPos);
     if (vbOff + vbytes > f->vb.size || f->ibPos + ibytes > f->ib.size)
     {
-        flushFrame(*f, FlushReason::Geom);
+        if (!flushFrame(*f, FlushReason::Geom)) return false;
         f = &s_frames[s_frameIdx];
         if (!EnsureFrameRecording(*f, error)) return false;
         vbOff = 0;
@@ -4270,7 +4354,7 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
     if (vbOff > f->vbPos) s_stats.geomVbPad += (vbOff - f->vbPos);
     if (vbOff + vbytes > f->vb.size || f->ibPos + ibytes > f->ib.size)
     {
-        flushFrame(*f, FlushReason::Geom);
+        if (!flushFrame(*f, FlushReason::Geom)) return false;
         f = &s_frames[s_frameIdx];
         if (!EnsureFrameRecording(*f, error)) return false;
         vbOff = 0;
@@ -4283,7 +4367,7 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
         std::string xfErr;
         if (!uploadXfSlot(packet, xfErr))
         {
-            flushFrame(*f, FlushReason::Xf);
+            if (!flushFrame(*f, FlushReason::Xf)) return false;
             f = &s_frames[s_frameIdx];
             if (!EnsureFrameRecording(*f, error)) return false;
             vbOff = 0;
@@ -4302,7 +4386,7 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
     if (!AllocDrawDescriptors(packet, texViews, texSamps, drawSet, error))
     {
         if (!s_allocNeedFlush) return false;
-        flushFrame(*f, FlushReason::Desc);
+        if (!flushFrame(*f, FlushReason::Desc)) return false;
         s_dynUboPos = 0;
         f = &s_frames[s_frameIdx];
         if (!EnsureFrameRecording(*f, error)) return false;
@@ -4487,6 +4571,7 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
                          draw.firstInstance);
     s_stats.drawRecordNsEx += MonoNs() - tRec0;
     s_stats.draws++;
+    s_drawsInCb++;
     s_stats.vertices += draw.vertexCount;
     s_stats.indices += draw.indexCount;
     s_stats.drawEntryNs += MonoNs() - tDraw0;
@@ -4519,6 +4604,12 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
         s_lastDraw.psKeyHash =
             packet.shader ? NativeShader::Hash(packet.shader->ps)
                           : (packet.hasShaderKeys ? fnv(&packet.psKey, sizeof(packet.psKey)) : 0);
+    }
+    // A136: kick GPU while GX continues nestDecode / further draws (A124 Present still
+    // waits the final draw fence before Acquire/SubmitPresent).
+    if (EarlyDrawSubmitEnabled() && s_drawsInCb >= s_a136EarlyChunk)
+    {
+        if (!EarlySubmitRotate(error)) return false;
     }
     return true;
 }
@@ -4877,6 +4968,7 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
             return false;
         }
         MarkFrameSubmitted(fr);
+        s_drawsInCb = 0;
         if (drawSignaledSem)
             s_efbReadySemPending = true;
         else
@@ -5171,6 +5263,11 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
                  s_a135Defer, s_stats.presentDeferHits, s_stats.presentEntryWaitNs / 1e6,
                  s_stats.presentEndWaitNs / 1e6, s_stats.presentFenceReady, s_stats.presentWaitNs / 1e6,
                  s_stats.presentDrawFlushNs / 1e6);
+        LOG_INFO("A136-present: early={} submits={} rotateWaitMs={:.1f} midFlush={} drawFlushMs={:.1f} "
+                 "chunk={}",
+                 EarlyDrawSubmitEnabled() ? 1 : 0, s_stats.earlyDrawSubmit,
+                 s_stats.earlyDrawRotateWaitNs / 1e6, s_stats.midFrameFlushes,
+                 s_stats.presentDrawFlushNs / 1e6, s_a136EarlyChunk);
         LOG_INFO("A5l-present: draws={} drawMs={:.1f} shMs={:.1f} xfMs={:.1f} texMs={:.1f} descMs={:.1f} "
                  "copyMs={:.1f} pipeMs={:.1f} recMs={:.1f} flushWaitMs={:.1f} midFlush={} "
                  "stickyFull={} stickyPart={} stickyMiss={} descUp={} "

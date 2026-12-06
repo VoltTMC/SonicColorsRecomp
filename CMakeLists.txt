@@ -2650,6 +2650,23 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A136: early non-blocking mid-frame draw submit.
+    foreach(a136_t scr_a136_early_draw_submit_test
+                   scr_a136_defaults_on_test)
+        string(REPLACE "scr_" "" a136_dir "${a136_t}")
+        add_executable(${a136_t} EXCLUDE_FROM_ALL tools/${a136_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a136_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a136_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a136_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A115: geom/draw-command/assemble sealed-input fast path.
     set(SCR_A115_SEAL_SRCS
         runtime/gx/native_render.cpp
