@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-06 — A127: desc param-hash full sticky (REJECTED — hash tax)
+
+**Direct `main` (doc only).** Restored full sticky under A120 via vertex/fragment param hash (with A125 key). stickyFullPct ~44%; uboBulk/serMs ~−45%; **descMs +7%** (hash cost); drawMs/unique_xfb flat. **Reverted**. Evidence `out/a127_repro/`. Docs `A127_DESC_PARAM_HASH_STICKY_REJECTED.md`.
+
 ## 2026-12-06 — A126: XF slot-copy publish (REJECTED — no win)
 
 **Direct `main` (doc only).** Tried CPU-mirror + single 16 KiB XF slot publish vs dual memcpy/memset. Matched TR1: memcpyMs/xfMs/drawMs within noise; unique_xfb flat. **Reverted** to A125 tip. Evidence `out/a126_repro/`. Docs `A126_XF_SLOT_COPY_REJECTED.md`. Next: geom `copyMs` / `recMs`.
