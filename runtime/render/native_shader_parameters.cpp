@@ -3,6 +3,7 @@
 #include "gx/shadergen.h"
 
 #include <cstddef>
+#include <cstring>
 
 namespace NativeShader
 {
@@ -34,28 +35,58 @@ bool Parameters::operator==(const Parameters& o) const
            std::memcmp(&fragment, &o.fragment, sizeof(fragment)) == 0;
 }
 
+void FromLegacyConstantsInto(const VSConstants& vs, const PSConstants& ps, Parameters& out,
+                             bool bulkLayout)
+{
+    // A118 bulk: vertex+fragment are fully overwritten — skip Parameters{} zero of 744 B.
+    if (bulkLayout)
+    {
+        static_assert(sizeof(out.vertex) == sizeof(VSConstants), "VertexParams↔VSConstants");
+        static_assert(sizeof(out.fragment) == sizeof(PSConstants), "FragmentParams↔PSConstants");
+        static_assert(offsetof(VertexParams, projection) == offsetof(VSConstants, proj), "proj");
+        static_assert(offsetof(VertexParams, depthScale) == offsetof(VSConstants, depth), "depth");
+        static_assert(offsetof(VertexParams, channelMaterials) == offsetof(VSConstants, materials),
+                      "materials");
+        static_assert(offsetof(VertexParams, pixelOffset) == offsetof(VSConstants, pixelOffset),
+                      "pixelOffset");
+        static_assert(offsetof(FragmentParams, tevColors) == offsetof(PSConstants, colors), "colors");
+        static_assert(offsetof(FragmentParams, fogParamF) == offsetof(PSConstants, fogF), "fogF");
+        static_assert(offsetof(FragmentParams, depthParams) == offsetof(PSConstants, depthParams),
+                      "depthParams");
+        out.schemaVersion = 1;
+        std::memset(out._pad0, 0, sizeof(out._pad0));
+        std::memcpy(&out.vertex, &vs, sizeof(out.vertex));
+        std::memcpy(&out.fragment, &ps, sizeof(out.fragment));
+    }
+    else
+    {
+        out = {};
+        out.schemaVersion = 1;
+        CopyArray2(out.vertex.projection, vs.proj);
+        CopyArray(out.vertex.depthScale, vs.depth);
+        CopyArray2(out.vertex.channelMaterials, vs.materials);
+        CopyArray(out.vertex.pixelOffset, vs.pixelOffset);
+
+        CopyArray2(out.fragment.tevColors, ps.colors);
+        CopyArray2(out.fragment.tevKonst, ps.konst);
+        CopyArray(out.fragment.alphaRef, ps.alphaRef);
+        CopyArray2(out.fragment.textureSize, ps.texDim);
+        CopyArray2(out.fragment.indTexScale, ps.indTexScale);
+        CopyArray2(out.fragment.indTexMatrix, ps.indTexMtx);
+        CopyArray2(out.fragment.zTextureBias, ps.zBias);
+        CopyArray(out.fragment.fogParamF, ps.fogF);
+        CopyArray(out.fragment.fogParamI, ps.fogI);
+        CopyArray(out.fragment.fogColor, ps.fogColor);
+        CopyArray2(out.fragment.fogRange, ps.fogRange);
+        CopyArray(out.fragment.depthParams, ps.depthParams);
+    }
+    s_stats.translations++;
+}
+
 Parameters FromLegacyConstants(const VSConstants& vs, const PSConstants& ps)
 {
     Parameters p{};
-    p.schemaVersion = 1;
-    CopyArray2(p.vertex.projection, vs.proj);
-    CopyArray(p.vertex.depthScale, vs.depth);
-    CopyArray2(p.vertex.channelMaterials, vs.materials);
-    CopyArray(p.vertex.pixelOffset, vs.pixelOffset);
-
-    CopyArray2(p.fragment.tevColors, ps.colors);
-    CopyArray2(p.fragment.tevKonst, ps.konst);
-    CopyArray(p.fragment.alphaRef, ps.alphaRef);
-    CopyArray2(p.fragment.textureSize, ps.texDim);
-    CopyArray2(p.fragment.indTexScale, ps.indTexScale);
-    CopyArray2(p.fragment.indTexMatrix, ps.indTexMtx);
-    CopyArray2(p.fragment.zTextureBias, ps.zBias);
-    CopyArray(p.fragment.fogParamF, ps.fogF);
-    CopyArray(p.fragment.fogParamI, ps.fogI);
-    CopyArray(p.fragment.fogColor, ps.fogColor);
-    CopyArray2(p.fragment.fogRange, ps.fogRange);
-    CopyArray(p.fragment.depthParams, ps.depthParams);
-    s_stats.translations++;
+    FromLegacyConstantsInto(vs, ps, p, false);
     return p;
 }
 

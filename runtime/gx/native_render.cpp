@@ -42,6 +42,7 @@ int s_asmReuse = -1;     // SCR_A113_ASM_REUSE (default on)
 int s_matSlotFast = -1;  // SCR_A114_MAT_SLOT_FAST (default on)
 int s_sealOpt = -1;      // SCR_A115_SEAL_OPT (default on)
 int s_packetCopyOpt = -1; // SCR_A117_PACKET_COPY_OPT (default on)
+int s_matSealOpt = -1;    // SCR_A118_MATERIAL_SEAL_OPT (default on)
 
 bool XfSealReuseEnabled()
 {
@@ -121,6 +122,16 @@ bool PacketCopyOptEnabled()
         s_packetCopyOpt = (e && e[0] == '0') ? 0 : 1;
     }
     return s_packetCopyOpt != 0;
+}
+
+bool MatSealOptEnabled()
+{
+    if (s_matSealOpt < 0)
+    {
+        const char* e = std::getenv("SCR_A118_MATERIAL_SEAL_OPT");
+        s_matSealOpt = (e && e[0] == '0') ? 0 : 1;
+    }
+    return s_matSealOpt != 0;
 }
 
 // A117: cheap tex identity for LastDrawPacket payload skip (not full GfxTexBind memcmp).
@@ -1078,9 +1089,19 @@ bool KeysMatchIdentity(const GfxDrawBatch& batch, const HostShaderIdentity& id)
     return batch.hasShaderKeys && batch.materialSnap.sealed && batch.materialSnap == id.snap;
 }
 
-bool ParamsMatchSlot(const GfxDrawBatch& batch, const MaterialSlot& s)
+// A118: match result + miss reason for SealMaterial diagnostics (no extra memcmp pass).
+enum class SlotMatch : uint8_t
 {
-    if (!s.hasShaderKeys || !batch.hasShaderKeys) return false;
+    Hit = 0,
+    MissVsPs = 1,
+    MissSnap = 2,
+    MissRaster = 3,
+    MissOther = 4
+};
+
+SlotMatch ClassifySlotMatch(const GfxDrawBatch& batch, const MaterialSlot& s)
+{
+    if (!s.hasShaderKeys || !batch.hasShaderKeys) return SlotMatch::MissOther;
     auto paramsOk = [&]() -> bool {
         // A110: Flush never pre-fills shaderParams (hasShaderParams stays false until Apply).
         // Derived params are a pure function of vs/ps — equality of vs/ps is sufficient.
@@ -1105,18 +1126,25 @@ bool ParamsMatchSlot(const GfxDrawBatch& batch, const MaterialSlot& s)
     if (MatSlotFastEnabled())
     {
         // A114: high-churn fields first — MaterialSnapshot usually matches while vs/ps differ.
-        if (std::memcmp(&batch.vs, &s.vs, sizeof(VSConstants)) != 0) return false;
-        if (std::memcmp(&batch.ps, &s.ps, sizeof(PSConstants)) != 0) return false;
-        if (!rasterOk()) return false;
-        if (!(batch.materialSnap == s.materialSnap)) return false;
-        return paramsOk();
+        if (std::memcmp(&batch.vs, &s.vs, sizeof(VSConstants)) != 0) return SlotMatch::MissVsPs;
+        if (std::memcmp(&batch.ps, &s.ps, sizeof(PSConstants)) != 0) return SlotMatch::MissVsPs;
+        if (!rasterOk()) return SlotMatch::MissRaster;
+        if (!(batch.materialSnap == s.materialSnap)) return SlotMatch::MissSnap;
+        if (!paramsOk()) return SlotMatch::MissOther;
+        return SlotMatch::Hit;
     }
     // Pre-A114 order (snap first) for SCR_A114_MAT_SLOT_FAST=0 baselines.
-    if (!(batch.materialSnap == s.materialSnap)) return false;
-    if (std::memcmp(&batch.vs, &s.vs, sizeof(VSConstants)) != 0) return false;
-    if (std::memcmp(&batch.ps, &s.ps, sizeof(PSConstants)) != 0) return false;
-    if (!paramsOk()) return false;
-    return rasterOk();
+    if (!(batch.materialSnap == s.materialSnap)) return SlotMatch::MissSnap;
+    if (std::memcmp(&batch.vs, &s.vs, sizeof(VSConstants)) != 0) return SlotMatch::MissVsPs;
+    if (std::memcmp(&batch.ps, &s.ps, sizeof(PSConstants)) != 0) return SlotMatch::MissVsPs;
+    if (!paramsOk()) return SlotMatch::MissOther;
+    if (!rasterOk()) return SlotMatch::MissRaster;
+    return SlotMatch::Hit;
+}
+
+bool ParamsMatchSlot(const GfxDrawBatch& batch, const MaterialSlot& s)
+{
+    return ClassifySlotMatch(batch, s) == SlotMatch::Hit;
 }
 
 void ApplyMaterialSlot(GfxDrawBatch& batch, const MaterialSlot& s)
@@ -1197,17 +1225,41 @@ bool SealMaterial(GfxDrawBatch& batch)
         return true;
     }
     const bool slotFast = MatSlotFastEnabled();
+    const bool matOpt = MatSealOptEnabled();
+    // A118: when every live slot missed on vs/ps, sticky/last-slot param reuse cannot hit —
+    // skip the redundant 736 B memcmp (+ sticky 1.5 KiB refresh) on the miss fill.
+    bool missVsPsAll = false;
     {
         // Single scan: A110 restore + A114 avoid a second ParamsMatchSlot pass.
+        // A118: probe last-written slot first (ping-pong) — same equality, faster hits.
         const uint64_t tMatch0 = MonoNsPacket();
         MaterialSlot* hit = nullptr;
-        for (unsigned s = 0; s < 2; s++)
+        unsigned order[2] = {0, 1};
+        if (matOpt)
         {
-            if (ParamsMatchSlot(batch, s_matSlots[s]) && s_matSlots[s].id &&
+            order[0] = (s_matWrite + 1u) % 2u; // last filled
+            order[1] = s_matWrite % 2u;
+            s_stats.matMatchLastFirst++;
+        }
+        uint8_t nVsPs = 0, nSnap = 0, nRaster = 0, nOther = 0, nLive = 0;
+        for (unsigned oi = 0; oi < 2; oi++)
+        {
+            const unsigned s = order[oi];
+            if (!s_matSlots[s].hasShaderKeys) continue; // cold empty ping-pong slot
+            nLive++;
+            const SlotMatch m = ClassifySlotMatch(batch, s_matSlots[s]);
+            if (m == SlotMatch::Hit && s_matSlots[s].id &&
                 KeysMatchIdentity(batch, *s_matSlots[s].id))
             {
                 hit = &s_matSlots[s];
                 break;
+            }
+            switch (m)
+            {
+            case SlotMatch::MissVsPs: nVsPs++; break;
+            case SlotMatch::MissSnap: nSnap++; break;
+            case SlotMatch::MissRaster: nRaster++; break;
+            default: nOther++; break;
             }
         }
         s_stats.sealMatMatchNs += MonoNsPacket() - tMatch0;
@@ -1222,6 +1274,16 @@ bool SealMaterial(GfxDrawBatch& batch)
             s_stats.sealMatApplyNs += MonoNsPacket() - tAp0;
             return true;
         }
+        // Dominant miss class among live slots (TR1: almost always vs/ps constants).
+        if (nLive == 0) s_stats.matMissOther++;
+        else if (nVsPs == nLive)
+        {
+            s_stats.matMissVsPs++;
+            missVsPsAll = true;
+        }
+        else if (nSnap) s_stats.matMissSnap++;
+        else if (nRaster) s_stats.matMissRaster++;
+        else s_stats.matMissOther++;
     }
 
     // A90: sealed MaterialSnapshot is authoritative. Tests that only fill VSKey/PSKey
@@ -1317,22 +1379,52 @@ bool SealMaterial(GfxDrawBatch& batch)
     dst.ps = batch.ps;
     // A7o: host-native parameter snapshot from boundary FillVS/FillPS values.
     // A112: skip FromLegacyConstants when vs/ps match the last sealed params (pure function).
+    // A118: MissVsPs-all → reuse impossible; skip sticky memcmp. Opt path uses last-written
+    // slot for rare raster-only reuse (no separate 1.5 KiB sticky refresh on every miss).
     {
         const uint64_t tPar0 = MonoNsPacket();
-        if (MatMissReuseEnabled() && s_stickyMatParams.valid &&
-            std::memcmp(&batch.vs, &s_stickyMatParams.vs, sizeof(VSConstants)) == 0 &&
-            std::memcmp(&batch.ps, &s_stickyMatParams.ps, sizeof(PSConstants)) == 0)
+        bool reused = false;
+        if (MatMissReuseEnabled())
         {
-            dst.shaderParams = s_stickyMatParams.params;
-            s_stats.matParamReuse++;
+            if (matOpt && missVsPsAll)
+            {
+                // Match already proved vs/ps differ from every live slot — reuse impossible.
+                s_stats.matParamReuseSkip++;
+            }
+            else if (matOpt)
+            {
+                const MaterialSlot& prev = s_matSlots[(s_matWrite + 1u) % 2u];
+                if (prev.hasShaderParams &&
+                    std::memcmp(&batch.vs, &prev.vs, sizeof(VSConstants)) == 0 &&
+                    std::memcmp(&batch.ps, &prev.ps, sizeof(PSConstants)) == 0)
+                {
+                    dst.shaderParams = prev.shaderParams;
+                    s_stats.matParamReuse++;
+                    reused = true;
+                }
+            }
+            else if (s_stickyMatParams.valid &&
+                     std::memcmp(&batch.vs, &s_stickyMatParams.vs, sizeof(VSConstants)) == 0 &&
+                     std::memcmp(&batch.ps, &s_stickyMatParams.ps, sizeof(PSConstants)) == 0)
+            {
+                dst.shaderParams = s_stickyMatParams.params;
+                s_stats.matParamReuse++;
+                reused = true;
+            }
         }
-        else
+
+        if (!reused)
         {
-            dst.shaderParams = NativeShader::FromLegacyConstants(batch.vs, batch.ps);
-            s_stickyMatParams.vs = batch.vs;
-            s_stickyMatParams.ps = batch.ps;
-            s_stickyMatParams.params = dst.shaderParams;
-            s_stickyMatParams.valid = true;
+            // A118: bulk layout memcpy into the slot (no temporary Parameters return).
+            NativeShader::FromLegacyConstantsInto(batch.vs, batch.ps, dst.shaderParams, matOpt);
+            if (matOpt) s_stats.matParamBulkCopy++;
+            if (!matOpt)
+            {
+                s_stickyMatParams.vs = batch.vs;
+                s_stickyMatParams.ps = batch.ps;
+                s_stickyMatParams.params = dst.shaderParams;
+                s_stickyMatParams.valid = true;
+            }
             s_stats.paramSeals++;
             s_stats.paramSealBytes += sizeof(NativeShader::Parameters);
         }

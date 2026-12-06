@@ -112,6 +112,11 @@ bool GfxNative_RetainReuseEnabled();
 // sticky retain in-place geom/XF patch. Default ON; =0 always copy / full sticky table copy.
 bool GfxNative_PacketCopyOptEnabled();
 
+// A118: SCR_A118_MATERIAL_SEAL_OPT — SealMaterial miss-path: skip sticky param memcmp when
+// match already classified MissVsPs for all live slots; bulk FromLegacyConstants memcpy;
+// last-written slot first match + last-slot param reuse (no sticky refresh). Default ON.
+bool GfxNative_MatSealOptEnabled();
+
 // A83/A85/A93: canonical indexed-XF command both paths produce before native apply.
 // Direct: EnqueueIndexedXfCmd / EnqueueXfIdx. FIFO/DL: LoadIndexedXF → MakeFromFifo.
 // A93: CP base/stride/guestEa are filled by ResolveIndexedXfCp at ordered apply time

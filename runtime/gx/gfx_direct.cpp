@@ -75,6 +75,7 @@ int s_matSlotFast = -1;  // A114 SCR_A114_MAT_SLOT_FAST
 int s_sealOpt = -1;      // A115 SCR_A115_SEAL_OPT
 int s_retainReuse = -1;  // A116 SCR_A116_RETAIN_REUSE
 int s_packetCopyOpt = -1; // A117 SCR_A117_PACKET_COPY_OPT
+int s_matSealOpt = -1;    // A118 SCR_A118_MATERIAL_SEAL_OPT
 int s_prof = -1;
 int s_decodeProf = -1;
 
@@ -295,6 +296,14 @@ void EnsureFlags()
         if (s_packetCopyOpt)
             LOG_INFO("A117: PACKET_COPY_OPT=1 (default) — skip LastDrawPacket tex payload copy when "
                      "identity matches; sticky retain in-place geom/XF patch");
+    }
+    if (s_matSealOpt < 0)
+    {
+        const char* e = std::getenv("SCR_A118_MATERIAL_SEAL_OPT");
+        s_matSealOpt = (e && e[0] == '0') ? 0 : 1;
+        if (s_matSealOpt)
+            LOG_INFO("A118: MATERIAL_SEAL_OPT=1 (default) — SealMaterial miss-path: skip sticky "
+                     "param memcmp on MissVsPs, bulk FromLegacyConstants, last-slot match/reuse");
     }
     if (s_prof < 0)
     {
@@ -798,6 +807,12 @@ bool GfxNative_PacketCopyOptEnabled()
     return s_packetCopyOpt != 0;
 }
 
+bool GfxNative_MatSealOptEnabled()
+{
+    EnsureFlags();
+    return s_matSealOpt != 0;
+}
+
 bool GfxNative_ProfEnabled()
 {
     EnsureFlags();
@@ -972,6 +987,18 @@ void GfxNative_LogStats(const char* tag)
                  nr.asmCopyKeysNs / 1e6, nr.asmCopyNs / 1e6, nr.asmRetainNs / 1e6,
                  nr.submitAssembleNs / 1e6);
         (void)copySkipOps;
+        const uint64_t matOps118 = nr.matAlreadySealed + nr.matSeals;
+        LOG_INFO("A118-{}: matAlready={} matSeals={} matReusePct={:.1f}% missVsPs={} missSnap={} "
+                 "missRaster={} missOther={} bulkParam={} lastFirst={} paramSkip={} "
+                 "matchMs={:.1f} paramMs={:.1f} idMs={:.1f} slotFillMs={:.1f} applyMs={:.1f} "
+                 "irMs={:.1f} sealMatMs={:.1f} submitSealMs={:.1f}",
+                 tag ? tag : "stats", nr.matAlreadySealed, nr.matSeals,
+                 matOps118 ? (100.0 * (double)nr.matAlreadySealed / (double)matOps118) : 0.0,
+                 nr.matMissVsPs, nr.matMissSnap, nr.matMissRaster, nr.matMissOther,
+                 nr.matParamBulkCopy, nr.matMatchLastFirst, nr.matParamReuseSkip,
+                 nr.sealMatMatchNs / 1e6, nr.sealMatParamNs / 1e6, nr.sealMatIdNs / 1e6,
+                 nr.sealMatSlotFillNs / 1e6, nr.sealMatApplyNs / 1e6, nr.sealMatIrNs / 1e6,
+                 nr.sealMatNs / 1e6, nr.submitSealNs / 1e6);
     }
     LOG_INFO("A5k-{}: flushIdx={} flushOther={} empty={} nonEmpty={} batches={} verts={} idx={} "
              "maxV={} maxI={} texDecMs={:.1f} texSkip={} texMaps={} prepMs={:.1f} submitMs={:.1f} "

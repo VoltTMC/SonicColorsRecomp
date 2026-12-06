@@ -99,6 +99,10 @@ void ResetParamStats();
 
 // Boundary: copy legacy FillVS/FillPS output into host Parameters (byte-equivalent).
 Parameters FromLegacyConstants(const VSConstants& vs, const PSConstants& ps);
+// A118: write directly into an existing Parameters (avoids temporary return copy).
+// bulkLayout=true uses two sizeof memcpys when VertexParams/FragmentParams match VS/PS layout.
+void FromLegacyConstantsInto(const VSConstants& vs, const PSConstants& ps, Parameters& out,
+                             bool bulkLayout = false);
 
 // Round-trip helpers for tests / D3D adapters (not used by Vulkan upload).
 void ToLegacyConstants(const Parameters& p, VSConstants& vs, PSConstants& ps);

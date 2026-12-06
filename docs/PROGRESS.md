@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-06 — A118: Material seal miss-path (MissVsPs param skip + bulk Into)
+
+**Direct `main`.** Post-A117: `sealMatMs` ~104 ms with `matAlready` ~9.6%. Miss diagnostics: ~97.5% `missVsPs` (genuine FillVS/FillPS churn), not a defective cache — A112 IR ~100%. Shipped default-on `SCR_A118_MATERIAL_SEAL_OPT` — skip sticky/last-slot param memcmp when match already classified MissVsPs-all; bulk layout-identical `FromLegacyConstantsInto` (no Parameters zero); last-written slot first match + last-slot param reuse (no sticky 1.5 KiB refresh). Matched ~80 Mi RTX: **paramMs −45.7%** (14.4→7.8); **sealMatMs −4.1%** (104→100); matAlready unchanged 9.6%; A112/A111/A116/A114 preserved. Tests `scr_a118_*` + **217** regression; MinGW + Wine OK. A105 cyan absent; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A118_NATIVE_MATERIAL_SEALING_OPTIMISATION.md`. Evidence `out/a118_repro/`.
+
 ## 2026-12-05 — A117: LastDrawPacket tex copy skip + retain in-place
 
 **Direct `main`.** Post-A116: exclusive `copyMs` ~53 ms dominated assemble residual (tex payload ~18 ms). Shipped default-on `SCR_A117_PACKET_COPY_OPT` — skip LastDrawPacket `GfxTexBind[8]` copy when identity matches under A115 memset-skip; sticky retain in-place geom/XF patch (no table memcpy). Params/keys memcmp skip rejected (net-negative on TR1). Matched ~80 Mi RTX: **copyMs −11.6%** (53→47); **copyTexMs −35%**; **assembleMs −2.6%** (166→162); texSkip ≈222k; retainInPlace ≈193k; A116 retainPct ≈69.5%. Tests `scr_a117_*` + 214 regression; MinGW + Wine OK. A105 cyan absent; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A117_NATIVE_DRAW_PACKET_ASSEMBLY_OPTIMISATION.md`. Evidence `out/a117_repro/`.

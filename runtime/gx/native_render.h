@@ -67,6 +67,15 @@ struct NativeRenderStats
     uint64_t sealMatSlotFillNs = 0;
     uint64_t matSlotPartialApply = 0; // params+Program only (skipped full slot mirror)
     uint64_t matIdStickyReuse = 0;    // HostShaderIdentity sticky (same snap as last miss)
+    // A118: SealMaterial miss-path + eligibility diagnostics
+    // matAlreadySealed / (matAlreadySealed + matSeals) = matReusePct (A110 present line)
+    uint64_t matMissVsPs = 0;     // both slots failed; last slot vs/ps differ (dominant)
+    uint64_t matMissSnap = 0;     // vs/ps matched last slot but MaterialSnapshot differed
+    uint64_t matMissRaster = 0;   // snap+vs/ps matched last; raster/pipelineSnap differed
+    uint64_t matMissOther = 0;    // keys/identity/edge
+    uint64_t matParamBulkCopy = 0; // A118 FromLegacyConstants bulk memcpy path
+    uint64_t matMatchLastFirst = 0; // ParamsMatchSlot checked last-written slot first
+    uint64_t matParamReuseSkip = 0; // A118: skipped sticky/last-slot param memcmp (MissVsPs)
     // A115: geom/draw-command/assemble sealed-input fast path
     uint64_t geomLayoutReuse = 0;     // skipped FromHostComponents+Intern (layout already set)
     uint64_t indexValidationSkip = 0; // ExpandGx-trusted indices
