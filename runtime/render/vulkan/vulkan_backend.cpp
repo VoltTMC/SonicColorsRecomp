@@ -388,6 +388,7 @@ struct StickyTexSlot
 StickyTexSlot s_stickyTex[8]{};
 int s_geomStreamOpt = -1; // SCR_A5M_VULKAN_GEOMETRY_STREAM_OPT
 int s_xfUploadOpt = -1; // SCR_A5N_VULKAN_XF_UPLOAD_OPT
+int s_xfDirtyPatchOpt = -1; // SCR_A130_XF_DIRTY_PATCH
 int s_xfRingOpt = -1;   // SCR_A123_XF_RING
 int s_shaderPipeOpt = -1; // SCR_A5O_VULKAN_SHADER_PIPE_OPT
 int s_geomCopyOpt = -1; // SCR_A5O_VULKAN_GEOMETRY_COPY_OPT
@@ -863,6 +864,18 @@ static bool XfUploadOptEnabled()
             LOG_INFO("A5n: XF_UPLOAD_OPT=1 — dirty-range fast-reject + full exact memcmp; no hot-path hash");
     }
     return s_xfUploadOpt != 0;
+}
+
+static bool XfDirtyPatchEnabled()
+{
+    if (s_xfDirtyPatchOpt < 0)
+    {
+        const char* e = std::getenv("SCR_A130_XF_DIRTY_PATCH");
+        s_xfDirtyPatchOpt = (e && e[0] == '0') ? 0 : 1;
+        if (s_xfDirtyPatchOpt)
+            LOG_INFO("A130: XF_DIRTY_PATCH=1 (default) — shadow lastCpu dirty-range patch on upload");
+    }
+    return s_xfDirtyPatchOpt != 0;
 }
 
 static bool XfRingOptEnabled()
@@ -3595,6 +3608,17 @@ bool VkGx_DrawOptEnabled() { return DrawOptEnabled(); }
 bool VkGx_GeomStreamOptEnabled() { return GeomStreamOptEnabled(); }
 bool VkGx_XfRingOptEnabled() { return XfRingOptEnabled(); }
 bool VkGx_XfUploadOptEnabled() { return XfUploadOptEnabled(); }
+bool VkGx_XfDirtyPatchEnabled() { return XfDirtyPatchEnabled(); }
+void VkGx_LogA130Stats(const char* tag)
+{
+    LOG_INFO("A130-{}: patchUp={} patchMiB={:.1f} fullShadow={} hostCopyMiB={:.1f} memcpyMs={:.1f} "
+             "xfMs={:.1f} up={} upMiB={:.1f} dirtyPatch={}",
+             tag ? tag : "stats", s_stats.xfShadowPatchUploads,
+             s_stats.xfShadowPatchBytes / (1024.0 * 1024.0), s_stats.xfShadowFullCopies,
+             s_stats.xfHostCopyBytes / (1024.0 * 1024.0), s_stats.xfMemcpyNs / 1e6,
+             s_stats.drawXfNs / 1e6, s_stats.xfUploads, s_stats.xfBytesUploaded / (1024.0 * 1024.0),
+             XfDirtyPatchEnabled() ? 1 : 0);
+}
 bool VkGx_ShaderPipeOptEnabled() { return ShaderPipeOptEnabled(); }
 bool VkGx_GeomCopyOptEnabled() { return GeomCopyOptEnabled(); }
 bool VkGx_ShaderLookupOptEnabled() { return ShaderLookupOptEnabled(); }
@@ -3992,22 +4016,41 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
         s_stats.xfPrepNs += MonoNs() - tSel0;
         const uint64_t tm0 = MonoNs();
         // New ring version must be a complete GPU-visible snapshot (cannot patch in-place while
-        // prior draws reference the previous slot). Dirty-range only informs dedup/stats; host
-        // source is always xfmem[0..floatN). A4n: copy 0x680 floats (D3D parity) then zero the
+        // prior draws reference the previous slot). GPU slot is always copied from authoritative
+        // xfmem[0..floatN). A130: when A5n dirty metadata is valid and a prior shadow exists,
+        // refresh s_xfLastCpu via dirty-range patch instead of a second full memcpy (dedup shadow
+        // only — never a substitute for the GPU slot copy). A4n: copy 0x680 floats then zero the
         // remainder of the 16 KiB slot so descriptor-range reads past the payload are defined.
         if (b.xfmem)
         {
             memcpy(dst, b.xfmem, n);
-            memcpy(s_xfLastCpu, b.xfmem, n);
-            if (n < kXfSlotBytes)
+            s_stats.xfHostCopyBytes += n;
+            const bool rangeOk = b.xfDirtyEnd > b.xfDirtyBegin && b.xfDirtyEnd <= floatN;
+            const bool shadowPatch = XfDirtyPatchEnabled() && a5n && rangeOk && s_xfUploaded &&
+                                     n == s_xfLastBytes && n > 0;
+            if (shadowPatch)
             {
-                memset(dst + n, 0, (size_t)(kXfSlotBytes - n));
-                memset(s_xfLastCpu + n, 0, (size_t)(kXfSlotBytes - n));
+                const size_t offB = (size_t)b.xfDirtyBegin * sizeof(float);
+                const size_t nb = (size_t)(b.xfDirtyEnd - b.xfDirtyBegin) * sizeof(float);
+                memcpy(s_xfLastCpu + offB, (const uint8_t*)b.xfmem + offB, nb);
+                s_stats.xfHostCopyBytes += nb;
+                s_stats.xfShadowPatchUploads++;
+                s_stats.xfShadowPatchBytes += nb;
+                s_stats.xfDirtyPatches++;
             }
+            else
+            {
+                memcpy(s_xfLastCpu, b.xfmem, n);
+                s_stats.xfHostCopyBytes += n;
+                s_stats.xfShadowFullCopies++;
+                if (n < kXfSlotBytes)
+                    memset(s_xfLastCpu + n, 0, (size_t)(kXfSlotBytes - n));
+                if (rangeOk) s_stats.xfDirtyPatches++;
+            }
+            if (n < kXfSlotBytes)
+                memset(dst + n, 0, (size_t)(kXfSlotBytes - n));
             s_stats.xfBytesUploaded += n;
             s_stats.uploadBytes += n;
-            if (b.xfDirtyEnd > b.xfDirtyBegin && b.xfDirtyEnd <= floatN)
-                s_stats.xfDirtyPatches++; // counted as "dirty-aware uploads" for profiling
         }
         s_stats.xfMemcpyNs += MonoNs() - tm0;
         s_xfBindOffset = off;
@@ -5002,6 +5045,12 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
                  s_stats.xfDirtyRangeHits, s_stats.xfDirtyRangeMisses, s_stats.xfFullCompareFallbacks,
                  s_stats.xfBindCount, s_stats.xfBindReuse, s_stats.xfPeakSlots,
                  s_stats.drawXfNs / 1e6, s_stats.drawEntryNs / 1e6, XfUploadOptEnabled() ? 1 : 0);
+        LOG_INFO("A130-present: patchUp={} patchMiB={:.1f} fullShadow={} hostCopyMiB={:.1f} "
+                 "memcpyMs={:.1f} xfMs={:.1f} up={} upMiB={:.1f} dirtyPatch={}",
+                 s_stats.xfShadowPatchUploads, s_stats.xfShadowPatchBytes / (1024.0 * 1024.0),
+                 s_stats.xfShadowFullCopies, s_stats.xfHostCopyBytes / (1024.0 * 1024.0),
+                 s_stats.xfMemcpyNs / 1e6, s_stats.drawXfNs / 1e6, s_stats.xfUploads,
+                 s_stats.xfBytesUploaded / (1024.0 * 1024.0), XfDirtyPatchEnabled() ? 1 : 0);
         LOG_INFO("A5o-present: shHashMs={:.1f} shLookMs={:.1f} shCompMs={:.1f} shStickHit={} shStickMiss={} "
                  "pipeKeyMs={:.1f} pipeLookMs={:.1f} pipeCreateMs={:.1f} pipeStickHit={} pipeStickMiss={} "
                  "pipeHit={} pipeMiss={} vbCopyMs={:.1f} ibCopyMs={:.1f} copySmall={} copyLarge={} "

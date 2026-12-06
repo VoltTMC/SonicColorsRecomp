@@ -2548,6 +2548,23 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A130: XF shadow dirty-range patch on upload.
+    foreach(a130_t scr_a130_xf_dirty_patch_test
+                   scr_a130_defaults_on_test)
+        string(REPLACE "scr_" "" a130_dir "${a130_t}")
+        add_executable(${a130_t} EXCLUDE_FROM_ALL tools/${a130_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a130_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a130_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a130_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A115: geom/draw-command/assemble sealed-input fast path.
     set(SCR_A115_SEAL_SRCS
         runtime/gx/native_render.cpp

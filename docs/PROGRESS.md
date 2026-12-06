@@ -1,5 +1,14 @@
 # Progress log
 
+## 2026-12-06 — A130: XF shadow dirty-range patch (default ON)
+
+**Direct `main`.** Outdoor TR `xfMs` dominated by dual full XF memcpy (~6.6 KiB ×2) while dirty
+ranges average ~590 B. Shipped `SCR_A130_XF_DIRTY_PATCH` — GPU slot still from `xfmem`;
+`s_xfLastCpu` dirty-patched when A5n range metadata is valid. Matched RTX outdoor:
+**memcpyMs −31%** (582→400); **xfMs −23%** (792→602); **hostCopyMiB −45%**; **drawMs −4%**;
+unique_xfb ~16 (noise). Tests `scr_a130_*` + 240 regression; MinGW + Wine OK. Softlock
+intermittent (baseline_r3). Docs `A130_XF_DIRTY_PATCH.md`. Evidence `out/a130_repro/`.
+
 ## 2026-12-06 — A129: desc bind skip (REJECTED — ~0.6% hit rate)
 
 **Direct `main` (doc only).** Skip redundant `vkCmdBindDescriptorSets` when set+dynOffs match. Hit rate ~15k/2.4M; recMs/drawMs flat. **Reverted**. Evidence `out/a129_repro/`. Docs `A129_DESC_BIND_SKIP_REJECTED.md`.

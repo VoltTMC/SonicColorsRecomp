@@ -101,6 +101,10 @@ struct VkGxStats
     uint64_t xfMemcpyNs = 0;
     uint64_t xfHashNs = 0;
     uint64_t xfDirtyPatches = 0;
+    uint64_t xfShadowPatchUploads = 0; // A130: lastCpu dirty-patched (not full shadow memcpy)
+    uint64_t xfShadowPatchBytes = 0;   // A130: bytes copied into lastCpu on patch path
+    uint64_t xfShadowFullCopies = 0;   // A130: full lastCpu refreshes
+    uint64_t xfHostCopyBytes = 0;      // A130: total host memcpy volume (dst + shadow)
     uint64_t xfBytesAvoided = 0;
     uint64_t descCacheHits = 0;
     uint64_t descCacheMisses = 0;
@@ -235,6 +239,11 @@ void VkGx_LogA125Stats(const char* tag);
 // A128: SCR_A128_DESC_PARAM_GEN_STICKY — full sticky via sealed paramGeneration. Default ON.
 bool VkGx_DescParamGenStickyEnabled();
 void VkGx_LogA128Stats(const char* tag);
+
+// A130: SCR_A130_XF_DIRTY_PATCH — on XF ring upload, refresh s_xfLastCpu via dirty-range
+// patch when A5n dirty metadata is valid (GPU slot still always copied from xfmem). Default ON.
+bool VkGx_XfDirtyPatchEnabled();
+void VkGx_LogA130Stats(const char* tag);
 
 struct VkGxLastDrawInfo
 {
