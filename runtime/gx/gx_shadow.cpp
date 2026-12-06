@@ -294,22 +294,22 @@ void GX_ApplyBpWord(uint32_t word)
     }
 
     if (GxDefer_Enabled())
-    {
         GxDefer_MarkBp(reg);
-        // Only call OnBP for registers with immediate side effects (EFB/TLUT/konst).
-        if (GxDefer_NeedsImmediateOnBp(reg))
-        {
-            const auto to = GfxNative_ProfEnabled() ? clock::now() : clock::time_point{};
-            Render_OnBP(reg, old, nv);
-            if (GfxNative_ProfEnabled())
-                onBpNs =
-                    (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - to).count();
-        }
-        else
+
+    // A133: skip no-op OnBP (ordinary regs). Immediate work remains EFB/TLUT/konst.
+    // A5f MarkBp still runs above when deferred; CommitReg/Flush already done.
+    const bool needOnBp = GxDefer_NeedsImmediateOnBp(reg);
+    const bool skipNoopOnBp =
+        !needOnBp && (GfxNative_BpOnBpSkipEnabled() || GxDefer_Enabled());
+    if (skipNoopOnBp)
+    {
+        GfxNative_NoteBpOnBpSkip();
+        if (GxDefer_Enabled())
             GxDefer_NoteOnBpSkipped();
     }
     else
     {
+        GfxNative_NoteBpOnBpCall();
         const auto to = GfxNative_ProfEnabled() ? clock::now() : clock::time_point{};
         Render_OnBP(reg, old, nv);
         if (GfxNative_ProfEnabled())

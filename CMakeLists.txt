@@ -2599,6 +2599,23 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A133: skip no-op Render_OnBP.
+    foreach(a133_t scr_a133_bp_onbp_skip_test
+                   scr_a133_defaults_on_test)
+        string(REPLACE "scr_" "" a133_dir "${a133_t}")
+        add_executable(${a133_t} EXCLUDE_FROM_ALL tools/${a133_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a133_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a133_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a133_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A115: geom/draw-command/assemble sealed-input fast path.
     set(SCR_A115_SEAL_SRCS
         runtime/gx/native_render.cpp

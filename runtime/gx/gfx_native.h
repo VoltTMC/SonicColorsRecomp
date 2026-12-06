@@ -63,6 +63,12 @@ bool GfxNative_XfImmFlushSkipEnabled();
 // immediate; does not enable A5f OnBP defer. Default ON; =0 restores always-Flush.
 bool GfxNative_BpEmptyFlushSkipEnabled();
 
+// A133: SCR_A133_BP_ONBP_SKIP — skip Render_OnBP when the register has no immediate OnBP
+// work (only 0x52 EFB, 0x65 TLUT, 0xE0–0xE7 konst/color latch). NativeBP::CommitReg and
+// Flush barriers unchanged; does not enable A5f. Default ON; =0 always calls OnBP.
+bool GfxNative_BpOnBpSkipEnabled();
+void GfxNative_NoteBpOnBpSkip();
+
 // A107: SCR_A107_XF_IMM_IDENTICAL_SKIP — Imm XF (FIFO 0x10 + typed ApplyXf) early-outs when
 // NativeTransform already holds the payload (memcmp): no Flush, no WriteWords, no OnXF
 // (A5i parity). Also aligns typed ApplyXf empty Flush with A104. Default ON; =0 restores
@@ -263,6 +269,8 @@ struct GfxNativeStats
     uint64_t xfImmFlushSkip = 0;      // A104: empty Render_Flush skipped for FIFO 0x10
     uint64_t xfImmFlushCall = 0;      // A104: Render_Flush actually entered for FIFO 0x10
     uint64_t bpEmptyFlushSkip = 0;    // A122: empty Render_Flush skipped in GX_ApplyBpWord
+    uint64_t bpOnBpSkip = 0;          // A133: no-op Render_OnBP skipped
+    uint64_t bpOnBpCall = 0;          // A133: Render_OnBP invoked
     uint64_t bpEmptyFlushCall = 0;    // A122: Render_Flush entered from GX_ApplyBpWord
     uint64_t xfImmApply = 0;          // A107: Imm XF apply invocations (FIFO + typed)
     uint64_t xfImmIdentical = 0;      // A107: payload matched NativeTransform
@@ -356,6 +364,7 @@ void GfxNative_NoteDecodeCat(GfxDecodeCat cat, uint64_t ns);
 void GfxNative_NoteBpNop();
 void GfxNative_NoteXfImmFlush(bool skipped);
 void GfxNative_NoteBpEmptyFlush(bool skipped);
+void GfxNative_NoteBpOnBpCall();
 void GfxNative_NoteXfImmApply(bool identical, bool skippedOnXf);
 void GfxNative_NoteXfImmOrigin(bool fromFifo, bool inDisplayList, bool fused, bool forcedWrite);
 void GfxNative_NoteXfImmStage(uint64_t beNs, uint64_t identNs, uint64_t writeNs, uint64_t words,

@@ -1,5 +1,13 @@
 # Progress log
 
+## 2026-12-06 — A133: skip no-op Render_OnBP (default ON)
+
+**Direct `main`.** Re-profiled outdoor: inclusive BP/`bpOnBpMs` still large but mostly `0x52`
+EFB/XFB; ordinary regs paid no-op `Render_OnBP` calls. Shipped `SCR_A133_BP_ONBP_SKIP` —
+skip OnBP unless EFB/TLUT/konst (A5f unchanged). Matched RTX: **onBpSkip ~27%**;
+bpHandlerMs ~−2%; unique_xfb ~15.9. Tests `scr_a133_*` + regression; MinGW + Wine OK.
+Docs `A133_BP_ONBP_SKIP.md`. Evidence `out/a133_repro/`.
+
 ## 2026-12-06 — A132: VB/IB base bind + DrawIndexed offsets (default ON)
 
 **Direct `main`.** Post-A131 `recMs`≈430 from per-draw VB/IB binds. Shipped
