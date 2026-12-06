@@ -362,6 +362,8 @@ int s_drawOpt = -1; // SCR_A5L_VULKAN_DRAW_OPT
 // A81 diagnostic: sub-features of A5l (default on when A5l on). Set to 0 to isolate.
 int s_a5lStickyDesc = -1; // SCR_A81_A5L_STICKY_DESC
 int s_a5lBindSkip = -1;   // SCR_A81_A5L_BIND_SKIP
+int s_vkExecOpt = -1;     // SCR_A119_VK_EXEC_OPT
+NativeShader::IrHashCache s_irHashCache{};
 int s_geomStreamOpt = -1; // SCR_A5M_VULKAN_GEOMETRY_STREAM_OPT
 int s_xfUploadOpt = -1; // SCR_A5N_VULKAN_XF_UPLOAD_OPT
 int s_shaderPipeOpt = -1; // SCR_A5O_VULKAN_SHADER_PIPE_OPT
@@ -710,6 +712,18 @@ static bool DrawOptEnabled()
             LOG_INFO("A5l: VULKAN_DRAW_OPT=1 — sticky in-CB desc reuse + bind skip");
     }
     return s_drawOpt != 0;
+}
+
+static bool VkExecOptEnabled()
+{
+    if (s_vkExecOpt < 0)
+    {
+        const char* e = std::getenv("SCR_A119_VK_EXEC_OPT");
+        s_vkExecOpt = (e && e[0] == '0') ? 0 : 1;
+        if (s_vkExecOpt)
+            LOG_INFO("A119: VK_EXEC_OPT=1 (default) — skip FNV IR hash when interned Program* unchanged");
+    }
+    return s_vkExecOpt != 0;
 }
 
 // A81: when A5l is on, sticky descriptor reuse can be disabled independently.
@@ -3569,11 +3583,17 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
         const uint64_t tHash0 = MonoNs();
         if (packet.shader)
         {
-            vsHash = NativeShader::Hash(packet.shader->vs);
-            psHash = NativeShader::Hash(packet.shader->ps);
+            // A119: interned Program* is immutable — reuse last vs/ps FNV when pointer matches.
+            const uint64_t hitsBefore = s_irHashCache.hits;
+            const uint64_t missBefore = s_irHashCache.misses;
+            NativeShader::ResolveVsPsHashes(packet.shader, vsHash, psHash, s_irHashCache,
+                                            VkExecOptEnabled());
+            if (s_irHashCache.hits > hitsBefore) s_stats.shIrPtrHashSkip++;
+            if (s_irHashCache.misses > missBefore) s_stats.shIrPtrHashMiss++;
         }
         else
         {
+            s_irHashCache = {};
             vsHash = HashKeyBytes(&packet.vsKey, sizeof(packet.vsKey));
             psHash = HashKeyBytes(&packet.psKey, sizeof(packet.psKey));
         }
@@ -4761,7 +4781,10 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
     }
     // A5b: emit decode/direct counters without requiring A4n present profiling.
     if (GfxNative_ProfEnabled() && (s_stats.presentCount % 64ull) == 1ull)
+    {
         GfxNative_LogStats("present");
+        VkGx_LogA119Stats("present");
+    }
     ResetFrameDescriptors();
     s_dynUboPos = 0;
     s_xfRingPos = 0;
@@ -4918,7 +4941,26 @@ VkGxStats VkGx_Stats()
 void VkGx_ResetStats()
 {
     s_stats = {};
+    s_irHashCache = {};
     VkSpv_ResetStats();
+}
+
+bool VkGx_VkExecOptEnabled() { return VkExecOptEnabled(); }
+
+void VkGx_LogA119Stats(const char* tag)
+{
+    const uint64_t hashOps = s_stats.shIrPtrHashSkip + s_stats.shIrPtrHashMiss;
+    LOG_INFO("A119-{}: execDrawMs={:.1f} shMs={:.1f} shHashMs={:.1f} irPtrSkip={} irPtrMiss={} "
+             "irPtrSkipPct={:.1f}% descMs={:.1f} texMs={:.1f} copyMs={:.1f} recMs={:.1f} "
+             "xfMs={:.1f} pipeMs={:.1f} flushWaitMs={:.1f} pipeSkip={} vpSkip={} scSkip={} "
+             "stickyFull={} stickyPart={} draws={}",
+             tag ? tag : "stats", s_stats.drawEntryNs / 1e6, s_stats.drawShaderNs / 1e6,
+             s_stats.shKeyHashNs / 1e6, s_stats.shIrPtrHashSkip, s_stats.shIrPtrHashMiss,
+             hashOps ? (100.0 * (double)s_stats.shIrPtrHashSkip / (double)hashOps) : 0.0,
+             s_stats.drawDescNs / 1e6, s_stats.drawTexNs / 1e6, s_stats.drawCopyNs / 1e6,
+             s_stats.drawRecordNsEx / 1e6, s_stats.drawXfNs / 1e6, s_stats.drawPipeNs / 1e6,
+             s_stats.drawFlushWaitNs / 1e6, s_stats.bindPipeSkip, s_stats.bindVpSkip,
+             s_stats.bindScissorSkip, s_stats.descStickyFull, s_stats.descStickyPartial, s_stats.draws);
 }
 
 VkGxLastDrawInfo VkGx_LastDrawInfo() { return s_lastDraw; }

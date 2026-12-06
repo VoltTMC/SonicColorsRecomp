@@ -248,6 +248,33 @@ std::unordered_map<uint64_t, std::unique_ptr<Program>> s_intern;
 uint64_t s_internGen = 0;
 } // namespace
 
+void ResolveVsPsHashes(const Program* prog, uint64_t& vsHash, uint64_t& psHash, IrHashCache& cache,
+                       bool reuse)
+{
+    if (!prog)
+    {
+        cache.prog = nullptr;
+        cache.vsHash = 0;
+        cache.psHash = 0;
+        vsHash = 0;
+        psHash = 0;
+        return;
+    }
+    if (reuse && cache.prog == prog)
+    {
+        vsHash = cache.vsHash;
+        psHash = cache.psHash;
+        cache.hits++;
+        return;
+    }
+    vsHash = Hash(prog->vs);
+    psHash = Hash(prog->ps);
+    cache.prog = prog;
+    cache.vsHash = vsHash;
+    cache.psHash = psHash;
+    cache.misses++;
+}
+
 const Program* Intern(const Program& p)
 {
     const uint64_t h = Hash(p);

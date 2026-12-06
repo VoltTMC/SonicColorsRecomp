@@ -76,6 +76,7 @@ int s_sealOpt = -1;      // A115 SCR_A115_SEAL_OPT
 int s_retainReuse = -1;  // A116 SCR_A116_RETAIN_REUSE
 int s_packetCopyOpt = -1; // A117 SCR_A117_PACKET_COPY_OPT
 int s_matSealOpt = -1;    // A118 SCR_A118_MATERIAL_SEAL_OPT
+int s_vkExecOpt = -1;     // A119 SCR_A119_VK_EXEC_OPT (mirrors VkGx; logged here for parity)
 int s_prof = -1;
 int s_decodeProf = -1;
 
@@ -304,6 +305,13 @@ void EnsureFlags()
         if (s_matSealOpt)
             LOG_INFO("A118: MATERIAL_SEAL_OPT=1 (default) — SealMaterial miss-path: skip sticky "
                      "param memcmp on MissVsPs, bulk FromLegacyConstants, last-slot match/reuse");
+    }
+    if (s_vkExecOpt < 0)
+    {
+        const char* e = std::getenv("SCR_A119_VK_EXEC_OPT");
+        s_vkExecOpt = (e && e[0] == '0') ? 0 : 1;
+        if (s_vkExecOpt)
+            LOG_INFO("A119: VK_EXEC_OPT=1 (default) — skip FNV IR hash when interned Program* unchanged");
     }
     if (s_prof < 0)
     {
@@ -811,6 +819,12 @@ bool GfxNative_MatSealOptEnabled()
 {
     EnsureFlags();
     return s_matSealOpt != 0;
+}
+
+bool GfxNative_VkExecOptEnabled()
+{
+    EnsureFlags();
+    return s_vkExecOpt != 0;
 }
 
 bool GfxNative_ProfEnabled()

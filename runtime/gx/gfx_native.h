@@ -117,6 +117,10 @@ bool GfxNative_PacketCopyOptEnabled();
 // last-written slot first match + last-slot param reuse (no sticky refresh). Default ON.
 bool GfxNative_MatSealOptEnabled();
 
+// A119: SCR_A119_VK_EXEC_OPT — Vulkan DrawPacket: skip FNV IR hashing when the sealed
+// interned Program* is unchanged from the previous draw. Default ON.
+bool GfxNative_VkExecOptEnabled();
+
 // A83/A85/A93: canonical indexed-XF command both paths produce before native apply.
 // Direct: EnqueueIndexedXfCmd / EnqueueXfIdx. FIFO/DL: LoadIndexedXF → MakeFromFifo.
 // A93: CP base/stride/guestEa are filled by ResolveIndexedXfCp at ordered apply time

@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-06 — A119: Skip FNV IR hash on unchanged interned Program*
+
+**Direct `main`.** Post-A118: `execMs` ~821 ms CPU (not GPU); exclusive `drawMs` ~630 ms dominated by `shHashMs` ~174 ms re-FNV of immutable IR every draw despite ~92% sticky module hits. Shipped default-on `SCR_A119_VK_EXEC_OPT` — `ResolveVsPsHashes` reuses vs/ps FNV when sealed `Program*` unchanged. Matched ~80 Mi RTX: **execMs −17.7%** (821→676); **drawMs −22.7%**; **shHashMs −88.3%** (174→20); irPtrSkipPct ≈91.6%; A118–A109 reuse preserved. Tests `scr_a119_*` + **220** regression; MinGW + Wine OK. A105 cyan absent; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A119_VULKAN_DRAW_EXECUTION_OPTIMISATION.md`. Evidence `out/a119_repro/`.
+
 ## 2026-12-06 — A118: Material seal miss-path (MissVsPs param skip + bulk Into)
 
 **Direct `main`.** Post-A117: `sealMatMs` ~104 ms with `matAlready` ~9.6%. Miss diagnostics: ~97.5% `missVsPs` (genuine FillVS/FillPS churn), not a defective cache — A112 IR ~100%. Shipped default-on `SCR_A118_MATERIAL_SEAL_OPT` — skip sticky/last-slot param memcmp when match already classified MissVsPs-all; bulk layout-identical `FromLegacyConstantsInto` (no Parameters zero); last-written slot first match + last-slot param reuse (no sticky 1.5 KiB refresh). Matched ~80 Mi RTX: **paramMs −45.7%** (14.4→7.8); **sealMatMs −4.1%** (104→100); matAlready unchanged 9.6%; A112/A111/A116/A114 preserved. Tests `scr_a118_*` + **217** regression; MinGW + Wine OK. A105 cyan absent; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A118_NATIVE_MATERIAL_SEALING_OPTIMISATION.md`. Evidence `out/a118_repro/`.

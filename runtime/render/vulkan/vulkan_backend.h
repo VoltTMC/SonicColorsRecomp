@@ -171,6 +171,9 @@ struct VkGxStats
     uint64_t shHashSkip = 0;
     uint64_t shLastHit = 0;
     uint64_t shLastMiss = 0;
+    // A119: skipped FNV of interned Program vs/ps when Program* matches last draw
+    uint64_t shIrPtrHashSkip = 0;
+    uint64_t shIrPtrHashMiss = 0;
     // A87: sealed NativeShader IR path vs diagnostic GX-key fallback
     uint64_t a87NativeIr = 0;
     uint64_t a87GxFallback = 0;
@@ -198,6 +201,10 @@ struct VkGxStats
 };
 VkGxStats VkGx_Stats();
 void VkGx_ResetStats();
+
+// A119: SCR_A119_VK_EXEC_OPT — skip FNV IR hashing when interned Program* unchanged. Default ON.
+bool VkGx_VkExecOptEnabled();
+void VkGx_LogA119Stats(const char* tag);
 
 struct VkGxLastDrawInfo
 {

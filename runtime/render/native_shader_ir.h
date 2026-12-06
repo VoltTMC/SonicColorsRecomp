@@ -219,6 +219,21 @@ uint64_t Hash(const MaterialSnapshot& snap);
 // Equality is memcmp; hash collisions fall back to equality scan.
 const Program* Intern(const Program& p);
 
+// A119: interned Program* is immutable — pointer equality ⇒ identical vs/ps IR bytes.
+// ResolveVsPsHashes reuses cached FNV when `prog` matches the last pointer (opt path).
+struct IrHashCache
+{
+    const Program* prog = nullptr;
+    uint64_t vsHash = 0;
+    uint64_t psHash = 0;
+    uint64_t hits = 0;
+    uint64_t misses = 0;
+};
+// When reuse=true and prog==cache.prog (non-null), copies cached hashes and increments hits.
+// Otherwise computes Hash(vs)/Hash(ps), updates cache, increments misses. prog==nullptr clears cache.
+void ResolveVsPsHashes(const Program* prog, uint64_t& vsHash, uint64_t& psHash, IrHashCache& cache,
+                       bool reuse);
+
 // Generate GLSL from native IR (Vulkan path).
 std::string GenerateVertexGlsl(const VertexProgram& vs);
 std::string GeneratePixelGlsl(const PixelProgram& ps);

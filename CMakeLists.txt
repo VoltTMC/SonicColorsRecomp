@@ -2351,6 +2351,43 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A119: Vulkan DrawPacket IR hash reuse (interned Program* sticky FNV skip).
+    set(SCR_A119_IR_SRCS
+        runtime/render/native_shader_ir.cpp
+        runtime/gx/shadergen_glsl.cpp)
+    foreach(a119_linked scr_a119_ir_hash_reuse_test
+                        scr_a119_draw_state_isolation_test)
+        string(REPLACE "scr_" "" a119_dir "${a119_linked}")
+        add_executable(${a119_linked} EXCLUDE_FROM_ALL tools/${a119_dir}/main.cpp ${SCR_A119_IR_SRCS})
+        target_include_directories(${a119_linked} PRIVATE runtime)
+        if(LINUX)
+            target_compile_options(${a119_linked} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a119_linked} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_compile_options(${a119_linked} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a119_linked} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a119_linked} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                         RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                         RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                         RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+    foreach(a119_t scr_a119_defaults_on_test)
+        string(REPLACE "scr_" "" a119_dir "${a119_t}")
+        add_executable(${a119_t} EXCLUDE_FROM_ALL tools/${a119_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a119_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a119_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a119_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A115: geom/draw-command/assemble sealed-input fast path.
     set(SCR_A115_SEAL_SRCS
         runtime/gx/native_render.cpp
