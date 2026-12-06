@@ -303,25 +303,59 @@ void GX_ApplyBpWord(uint32_t word)
     if (GxDefer_Enabled())
         GxDefer_MarkBp(reg);
 
-    // A133: skip no-op OnBP (ordinary regs). Immediate work remains EFB/TLUT/konst.
-    // A5f MarkBp still runs above when deferred; CommitReg/Flush already done.
-    const bool needOnBp = GxDefer_NeedsImmediateOnBp(reg);
-    const bool skipNoopOnBp =
-        !needOnBp && (GfxNative_BpOnBpSkipEnabled() || GxDefer_Enabled());
-    if (skipNoopOnBp)
+    // A137: TEV 0xE0–0xE7 — color already in NativeBP after CommitReg; konst latches into
+    // g_tevKonst + ForceReg (same as Render_OnBP). Avoid millions of OnBP calls/XFB.
+    bool a137TevHandled = false;
+    if (GfxNative_TevOnBpFastEnabled() && reg >= 0xE0 && reg <= 0xE7)
     {
-        GfxNative_NoteBpOnBpSkip();
-        if (GxDefer_Enabled())
-            GxDefer_NoteOnBpSkipped();
+        NativeBP::NoteSideEffect(reg);
+        const bool isKonst = (nv >> 23) & 1;
+        if (isKonst)
+        {
+            extern int32_t g_tevKonst[4][4];
+            const uint32_t idx = (reg - 0xE0) >> 1;
+            if ((reg & 1) == 0)
+            {
+                g_tevKonst[idx][0] = (int32_t)(nv & 0xFF);
+                g_tevKonst[idx][3] = (int32_t)((nv >> 12) & 0xFF);
+            }
+            else
+            {
+                g_tevKonst[idx][2] = (int32_t)(nv & 0xFF);
+                g_tevKonst[idx][1] = (int32_t)((nv >> 12) & 0xFF);
+            }
+            // Konst packet must not leave the type/payload in the color BP shadow.
+            NativeBP::ForceReg(reg, old);
+            GfxNative_NoteA137TevKonstInline();
+        }
+        else
+            GfxNative_NoteA137TevColorSkip();
+        a137TevHandled = true;
     }
-    else
+
+    // A133: skip no-op OnBP (ordinary regs). Immediate work remains EFB/TLUT/konst
+    // (konst/color handled above when A137 is on).
+    // A5f MarkBp still runs above when deferred; CommitReg/Flush already done.
+    if (!a137TevHandled)
     {
-        GfxNative_NoteBpOnBpCall();
-        const auto to = GfxNative_ProfEnabled() ? clock::now() : clock::time_point{};
-        Render_OnBP(reg, old, nv);
-        if (GfxNative_ProfEnabled())
-            onBpNs =
-                (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - to).count();
+        const bool needOnBp = GxDefer_NeedsImmediateOnBp(reg);
+        const bool skipNoopOnBp =
+            !needOnBp && (GfxNative_BpOnBpSkipEnabled() || GxDefer_Enabled());
+        if (skipNoopOnBp)
+        {
+            GfxNative_NoteBpOnBpSkip();
+            if (GxDefer_Enabled())
+                GxDefer_NoteOnBpSkipped();
+        }
+        else
+        {
+            GfxNative_NoteBpOnBpCall();
+            const auto to = GfxNative_ProfEnabled() ? clock::now() : clock::time_point{};
+            Render_OnBP(reg, old, nv);
+            if (GfxNative_ProfEnabled())
+                onBpNs =
+                    (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - to).count();
+        }
     }
     if (GfxNative_ProfEnabled())
     {

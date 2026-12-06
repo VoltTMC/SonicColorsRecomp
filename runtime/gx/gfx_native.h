@@ -75,6 +75,15 @@ void GfxNative_NoteBpOnBpSkip();
 bool GfxNative_TevIdentSkipEnabled();
 void GfxNative_NoteTevIdentNop();
 
+// A137: SCR_A137_TEV_ONBP_FAST / SCR_A137_GX_DECODE_OPT — handle TEV 0xE0–0xE7 side effects
+// inside GX_ApplyBpWord after CommitReg: color (bit23=0) needs no OnBP (NativeBP already
+// holds the value); konst (bit23=1) latches g_tevKonst + ForceReg inline. Skips Render_OnBP
+// for those regs. Flush/Commit/A134 identical-nop/A133 ordinary-skip/EFB/TLUT unchanged.
+// Default ON; =0 restores Render_OnBP for all changing TEV writes.
+bool GfxNative_TevOnBpFastEnabled();
+void GfxNative_NoteA137TevColorSkip();
+void GfxNative_NoteA137TevKonstInline();
+
 // A107: SCR_A107_XF_IMM_IDENTICAL_SKIP — Imm XF (FIFO 0x10 + typed ApplyXf) early-outs when
 // NativeTransform already holds the payload (memcmp): no Flush, no WriteWords, no OnXF
 // (A5i parity). Also aligns typed ApplyXf empty Flush with A104. Default ON; =0 restores
@@ -278,6 +287,8 @@ struct GfxNativeStats
     uint64_t bpOnBpSkip = 0;          // A133: no-op Render_OnBP skipped
     uint64_t bpOnBpCall = 0;          // A133: Render_OnBP invoked
     uint64_t tevIdentNop = 0;         // A134: identical 0xE0–0xE7 skipped
+    uint64_t a137TevColorSkip = 0;    // A137: changing TEV color OnBP skipped (Commit owns color)
+    uint64_t a137TevKonstInline = 0;  // A137: konst latch+ForceReg inlined (no Render_OnBP)
     uint64_t bpEmptyFlushCall = 0;    // A122: Render_Flush entered from GX_ApplyBpWord
     uint64_t xfImmApply = 0;          // A107: Imm XF apply invocations (FIFO + typed)
     uint64_t xfImmIdentical = 0;      // A107: payload matched NativeTransform

@@ -67,6 +67,7 @@ int s_xfImmFlushSkip = -1;
 int s_bpEmptyFlushSkip = -1; // A122 SCR_A122_BP_EMPTY_FLUSH_SKIP
 int s_bpOnBpSkip = -1;       // A133 SCR_A133_BP_ONBP_SKIP
 int s_tevIdentSkip = -1;     // A134 SCR_A134_TEV_IDENT_SKIP
+int s_tevOnBpFast = -1;      // A137 SCR_A137_TEV_ONBP_FAST
 int s_xfImmIdenticalSkip = -1;
 int s_xfImmFifoBeFuse = -1;
 int s_xfSealReuse = -1; // A109 SCR_A109_XF_SEAL_REUSE
@@ -237,6 +238,18 @@ void EnsureFlags()
         s_tevIdentSkip = (e && e[0] == '0') ? 0 : 1;
         if (s_tevIdentSkip)
             LOG_INFO("A134: TEV_IDENT_SKIP=1 (default) — identical TEV color/konst BP (0xE0–0xE7) as A5b nop");
+    }
+    if (s_tevOnBpFast < 0)
+    {
+        // SCR_A137_GX_DECODE_OPT is the programme alias; TEV_ONBP_FAST is the specific gate.
+        const char* e = std::getenv("SCR_A137_TEV_ONBP_FAST");
+        if (!e || !e[0]) e = std::getenv("SCR_A137_GX_DECODE_OPT");
+        s_tevOnBpFast = (e && e[0] == '0') ? 0 : 1;
+        if (s_tevOnBpFast)
+            LOG_INFO("A137: TEV_ONBP_FAST=1 (default; SCR_A137_GX_DECODE_OPT) — TEV 0xE0–0xE7 color "
+                     "skip / konst inline (no Render_OnBP; CommitReg + A134 identical-nop unchanged)");
+        else
+            LOG_INFO("A137: TEV_ONBP_FAST=0 — TEV OnBP via Render_OnBP");
     }
     if (s_xfImmIdenticalSkip < 0)
     {
@@ -811,6 +824,12 @@ bool GfxNative_TevIdentSkipEnabled()
     return s_tevIdentSkip != 0;
 }
 
+bool GfxNative_TevOnBpFastEnabled()
+{
+    EnsureFlags();
+    return s_tevOnBpFast != 0;
+}
+
 bool GfxNative_XfImmIdenticalSkipEnabled()
 {
     EnsureFlags();
@@ -1004,6 +1023,9 @@ void GfxNative_LogStats(const char* tag)
              s.bpOnBpNs / 1e6, GfxNative_BpOnBpSkipEnabled() ? 1 : 0);
     LOG_INFO("A134-{}: tevIdentNop={} bpNop={} tevIdentOpt={}", tag ? tag : "stats", s.tevIdentNop, s.bpNop,
              GfxNative_TevIdentSkipEnabled() ? 1 : 0);
+    LOG_INFO("A137-{}: tevColorSkip={} tevKonstInline={} tevOnBpFast={} onBpCall={} onBpMs={:.1f}",
+             tag ? tag : "stats", s.a137TevColorSkip, s.a137TevKonstInline,
+             GfxNative_TevOnBpFastEnabled() ? 1 : 0, s.bpOnBpCall, s.bpOnBpNs / 1e6);
     LOG_INFO("A104-{}: xfImmFlushCall={} xfImmFlushSkip={} xfImmInclusiveMs={:.1f}",
              tag ? tag : "stats", s.xfImmFlushCall, s.xfImmFlushSkip,
              s.catNs[(size_t)GfxDecodeCat::XfImm] / 1e6);
@@ -1308,6 +1330,20 @@ void GfxNative_NoteTevIdentNop()
     if (!GfxNative_ProfEnabled()) return;
     std::lock_guard lk(s_statsMu);
     s_stats.tevIdentNop++;
+}
+
+void GfxNative_NoteA137TevColorSkip()
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a137TevColorSkip++;
+}
+
+void GfxNative_NoteA137TevKonstInline()
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a137TevKonstInline++;
 }
 
 void GfxNative_NoteBpEmptyFlush(bool skipped)

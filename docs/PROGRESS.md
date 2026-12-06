@@ -1,5 +1,17 @@
 # Progress log
 
+## 2026-12-06 — A137: TEV 0xE0–0xE7 OnBP fast path (default ON)
+
+**Direct `main`.** Exclusive top/nest/BP profile: after A136, `bpOnBpMs` ≈ 9.4 ms/XFB
+with ~4.3M OnBP calls — almost all changing TEV color/konst (Present xfbMs still
+~5.6 ms of that). Shipped `SCR_A137_TEV_ONBP_FAST` / `SCR_A137_GX_DECODE_OPT` —
+color skip + konst inline in `GX_ApplyBpWord` (no `Render_OnBP`). Matched RTX:
+**onBpCall ~5.4M→53k**; **onBpMs/XFB −1.2**; unique_xfb **~17.1→~16.7** (noise, not
+a throughput win). Softlock intermittent; Win/iGPU UNVERIFIED. Tests `scr_a137_*`
++ 254 regression; MinGW + Wine OK. Docs
+`A137_TROPICAL_RESORT_GX_DECODE_OPTIMISATION.md`. Evidence `out/a137_repro/`.
+**Next (A138):** PresentXfb/EFB-copy CPU and remaining nestDecode BP flush/draw.
+
 ## 2026-12-06 — A136: early non-blocking mid-frame draw submit (default ON)
 
 **Direct `main`.** nestDecode is mostly nested BP/draw handlers; Present `drawFlush`
@@ -9,7 +21,7 @@ without waiting; A124 final fence kept. Matched RTX: **drawFlush −30%**; host 
 ~11→~6 ms; **unique_xfb ~15.2→~16.8**. Softlock intermittent; Win/iGPU UNVERIFIED.
 Tests `scr_a136_*` + 252 regression; MinGW + Wine OK. Docs
 `A136_TROPICAL_RESORT_XFB_CRITICAL_PATH_OPTIMISATION.md`. Evidence `out/a136_repro/`.
-**Next (A137):** topDecode/nestDecode/BP exclusive CPU path toward 60 XFB/s.
+**Next (A137):** done — see A137 entry above.
 
 ## 2026-12-06 — A135: Present WaitLastSubmit defer (default ON)
 
