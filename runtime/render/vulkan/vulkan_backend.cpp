@@ -76,7 +76,7 @@ L(vkCmdBindDescriptorSets); L(vkCmdSetViewport); L(vkCmdSetScissor);
 L(vkCmdDrawIndexed); L(vkCmdClearAttachments); L(vkCmdClearColorImage);
 L(vkCmdPipelineBarrier); L(vkCmdCopyBuffer); L(vkCmdCopyBufferToImage); L(vkCmdCopyImageToBuffer);
 L(vkCmdCopyImage); L(vkCmdBlitImage); L(vkCmdDraw); L(vkCmdPushConstants);
-L(vkCreateFence); L(vkDestroyFence); L(vkWaitForFences); L(vkResetFences);
+L(vkCreateFence); L(vkDestroyFence); L(vkWaitForFences); L(vkGetFenceStatus); L(vkResetFences);
 L(vkCreateSemaphore); L(vkDestroySemaphore);
 L(vkCreateQueryPool); L(vkDestroyQueryPool); L(vkCmdWriteTimestamp); L(vkGetQueryPoolResults); L(vkCmdResetQueryPool);
 L(vkResetDescriptorPool);
@@ -120,6 +120,7 @@ static bool LoadFns()
     LD(vkCmdPipelineBarrier); LD(vkCmdCopyBuffer); LD(vkCmdCopyBufferToImage); LD(vkCmdCopyImageToBuffer);
     LD(vkCmdCopyImage); LD(vkCmdBlitImage); LD(vkCmdDraw); LD(vkCmdPushConstants);
     LD(vkCreateFence); LD(vkDestroyFence); LD(vkWaitForFences); LD(vkResetFences);
+    pfn_vkGetFenceStatus = LoadDev<PFN_vkGetFenceStatus>("vkGetFenceStatus");
     LD(vkCreateSemaphore); LD(vkDestroySemaphore);
     LD(vkCreateQueryPool); LD(vkDestroyQueryPool); LD(vkCmdWriteTimestamp); LD(vkGetQueryPoolResults);
     LD(vkCmdResetQueryPool);
@@ -305,6 +306,8 @@ bool s_frameFenceSubmitted[kFrames]{};
 bool s_xfUploaded = false;
 bool s_deviceLost = false;
 VkCommandBuffer s_presentCmd = VK_NULL_HANDLE;
+// A135: previous Present's CB is still in flight until WaitLastSubmit (entry or forced end).
+bool s_presentCbInFlight = false;
 // A4m: draw-flush → present GPU dependency (avoids a separate CPU WaitForFences on the draw fence).
 VkSemaphore s_efbReadySem = VK_NULL_HANDLE;
 bool s_efbReadySemPending = false; // signaled by draw flush, must be waited by present
@@ -3621,6 +3624,7 @@ void VkGx_Shutdown()
     }
     s_gpuTs = 0;
     s_presentCmd = VK_NULL_HANDLE;
+    s_presentCbInFlight = false;
     s_descCache.clear();
     s_frameDescSets.clear();
     s_descCursor = 0;
@@ -4764,6 +4768,7 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
     static int s_presentChain = -1;
     static int s_a4mProf = -1;
     static int s_chainDiag = -1;
+    static int s_a135Defer = -1;
     static const char* s_chainStage = "idle";
     if (s_presentChain < 0)
     {
@@ -4783,6 +4788,19 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
         else
             LOG_INFO("A124: present chain off (SCR_A124_PRESENT_CHAIN=0)");
     }
+    if (s_a135Defer < 0)
+    {
+        // A135: defer WaitLastSubmit to the next Present entry so GX decode/draw can
+        // overlap GPU present. Same-queue submit order keeps EFB/present lifetime safe;
+        // entry wait still gates presentCmd reset. Opt-out SCR_A135_PRESENT_WAIT_DEFER=0.
+        const char* e135 = std::getenv("SCR_A135_PRESENT_WAIT_DEFER");
+        s_a135Defer = !(e135 && e135[0] == '0') ? 1 : 0;
+        if (s_a135Defer)
+            LOG_INFO("A135: PRESENT_WAIT_DEFER=1 (default) — WaitLastSubmit at next Present entry "
+                     "(set SCR_A135_PRESENT_WAIT_DEFER=0 to restore end-of-present wait)");
+        else
+            LOG_INFO("A135: PRESENT_WAIT_DEFER=0 — WaitLastSubmit at Present end");
+    }
     if (s_a4mProf < 0) s_a4mProf = EnvFlag("SCR_A4M_PROF") || EnvFlag("SCR_A4N_PROF");
     if (s_chainDiag < 0) s_chainDiag = EnvFlag("SCR_A4N_CHAIN_DIAG");
     static int s_asyncChain = -1;
@@ -4794,6 +4812,20 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
                                   s_efbReadySemPending ? 1 : 0);
     };
     setStage("present_enter");
+
+    // A135: retire previous present CB before ResetCommandBuffer (required for reuse).
+    // Between XFBs the GX thread usually spends tens of ms in decode — fence is ready.
+    if (s_presentCbInFlight)
+    {
+        setStage("entry_wait_last_submit");
+        Vk_WaitLastSubmit();
+        const uint64_t entryNs = Vk_LastPresentWaitNs();
+        s_stats.presentEntryWaitNs += entryNs;
+        s_stats.presentWaitNs += entryNs;
+        if (Vk_LastPresentAlreadySignaled()) s_stats.presentFenceReady++;
+        ResolveGpuTimestamps();
+        s_presentCbInFlight = false;
+    }
 
     // Consume a signaled efb-ready semaphore if present submit will not wait on it
     // (Acquire/Begin failure after draw flush). Binary semaphores must be waited once.
@@ -4907,8 +4939,19 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
     {
         const uint64_t tw0 = MonoNs();
         setStage("safe_chain_wait_draw");
-        const VkResult wr =
-            pfn_vkWaitForFences(Vk_GetDevice(), 1, &fr.fence, VK_TRUE, 8ull * 1000ull * 1000ull * 1000ull);
+        VkResult wr = VK_SUCCESS;
+        // A135: skip WaitForFences when draw already finished during present-record overlap.
+        if (pfn_vkGetFenceStatus &&
+            pfn_vkGetFenceStatus(Vk_GetDevice(), fr.fence) == VK_SUCCESS)
+        {
+            s_stats.presentFenceReady++;
+            wr = VK_SUCCESS;
+        }
+        else
+        {
+            wr = pfn_vkWaitForFences(Vk_GetDevice(), 1, &fr.fence, VK_TRUE,
+                                    8ull * 1000ull * 1000ull * 1000ull);
+        }
         s_stats.presentDrawFlushNs += MonoNs() - tw0;
         if (wr == VK_TIMEOUT)
         {
@@ -5085,12 +5128,31 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
         return false;
     }
 
-    setStage("wait_last_submit");
-    Vk_WaitLastSubmit();
-    // A7y: final swapchain RGBA readback (after GPU present work completes).
-    A7yDumpFinalSwapchain(imageIndex, ext.width, ext.height, sx, sy, sw, sh, lb);
-    ResolveGpuTimestamps();
-    s_stats.presentWaitNs += Vk_LastPresentWaitNs();
+    // A135: force end wait when A7y dump or GPU timestamp resolve need completed present work.
+    // Otherwise defer WaitLastSubmit to the next Present entry (overlaps GX decode).
+    const bool a7yDumpEnv = []() {
+        const char* d = std::getenv("SCR_A7Y_SWAP_DUMP");
+        return d && d[0];
+    }();
+    const bool needEndWait = !s_a135Defer || a7yDumpEnv || (s_gpuTs && s_tsPending > 0);
+    if (needEndWait)
+    {
+        setStage("wait_last_submit");
+        Vk_WaitLastSubmit();
+        const uint64_t endNs = Vk_LastPresentWaitNs();
+        s_stats.presentEndWaitNs += endNs;
+        s_stats.presentWaitNs += endNs;
+        if (Vk_LastPresentAlreadySignaled()) s_stats.presentFenceReady++;
+        A7yDumpFinalSwapchain(imageIndex, ext.width, ext.height, sx, sy, sw, sh, lb);
+        ResolveGpuTimestamps();
+        s_presentCbInFlight = false;
+    }
+    else
+    {
+        setStage("defer_wait_last_submit");
+        s_presentCbInFlight = true;
+        s_stats.presentDeferHits++;
+    }
     s_stats.presentCount++;
     NandAutosave_Tick();
     setStage("retire");
@@ -5104,6 +5166,11 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
                  s_stats.xfDedupHits, s_stats.xfBytesUploaded, s_stats.xfMemcpyNs / 1e6, s_stats.descUpdates,
                  s_stats.descCacheHits, s_stats.gpuEfbCopyNs / 1e6, s_stats.gpuEfbCopySamples,
                  s_stats.gpuPresentNs / 1e6);
+        LOG_INFO("A135-present: defer={} hits={} entryWaitMs={:.1f} endWaitMs={:.1f} fenceReady={} "
+                 "presentWaitMs={:.1f} drawFlushMs={:.1f}",
+                 s_a135Defer, s_stats.presentDeferHits, s_stats.presentEntryWaitNs / 1e6,
+                 s_stats.presentEndWaitNs / 1e6, s_stats.presentFenceReady, s_stats.presentWaitNs / 1e6,
+                 s_stats.presentDrawFlushNs / 1e6);
         LOG_INFO("A5l-present: draws={} drawMs={:.1f} shMs={:.1f} xfMs={:.1f} texMs={:.1f} descMs={:.1f} "
                  "copyMs={:.1f} pipeMs={:.1f} recMs={:.1f} flushWaitMs={:.1f} midFlush={} "
                  "stickyFull={} stickyPart={} stickyMiss={} descUp={} "
@@ -5211,7 +5278,17 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
     // fence) raced in-flight draw CBs → flicker / missing textured geometry.
     if (!fr.recording)
     {
-        const VkResult wr = pfn_vkWaitForFences(Vk_GetDevice(), 1, &fr.fence, VK_TRUE, 5ull * 1000ull * 1000ull * 1000ull);
+        VkResult wr = VK_SUCCESS;
+        if (pfn_vkGetFenceStatus &&
+            pfn_vkGetFenceStatus(Vk_GetDevice(), fr.fence) == VK_SUCCESS)
+        {
+            s_stats.presentFenceReady++;
+        }
+        else
+        {
+            wr = pfn_vkWaitForFences(Vk_GetDevice(), 1, &fr.fence, VK_TRUE,
+                                    5ull * 1000ull * 1000ull * 1000ull);
+        }
         if (wr == VK_TIMEOUT)
         {
             LOG_ERROR("A4m: draw fence wait TIMEOUT after present (chain={} pendingSem={})",

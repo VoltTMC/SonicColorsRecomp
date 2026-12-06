@@ -1,5 +1,16 @@
 # Progress log
 
+## 2026-12-06 — A135: Present WaitLastSubmit defer (default ON)
+
+**Direct `main`.** Profiled PresentXfb (~7.4 ms/xfb) vs nestDecode (~5.8 ms/xfb).
+Shipped `SCR_A135_PRESENT_WAIT_DEFER` — defer present-fence wait to next Present
+entry (CB reset / A7y / GPU_TS still gated); `GetFenceStatus` fast path. Matched
+RTX: **presentWaitMs → 0**; entry wait already signaled; host present ~12→~11 ms;
+**unique_xfb ~15.5** (not 60). Draw-fence flush + nestDecode remain dominant.
+Tests `scr_a135_*` + 250 regression; MinGW + Wine OK. Softlock intermittent;
+Win/iGPU UNVERIFIED. Docs `A135_TROPICAL_RESORT_XFB_THROUGHPUT_OPTIMISATION.md`.
+Evidence `out/a135_repro/`. **Next (A136):** nestDecode and/or safe-chain drawFlush.
+
 ## 2026-12-06 — A134: identical TEV color/konst BP nop (default ON)
 
 **Direct `main`.** A103 outdoor profile: `0xE0–0xE7` had ~6M+ `same=` writes still on the

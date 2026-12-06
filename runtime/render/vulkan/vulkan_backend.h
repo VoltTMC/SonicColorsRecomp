@@ -91,6 +91,10 @@ struct VkGxStats
     uint64_t xfBytesUploaded = 0;
     uint64_t presentDrawFlushNs = 0;
     uint64_t presentWaitNs = 0;
+    uint64_t presentEntryWaitNs = 0;   // A135: WaitLastSubmit at next Present entry (deferred)
+    uint64_t presentEndWaitNs = 0;     // A135: WaitLastSubmit still taken at Present end
+    uint64_t presentDeferHits = 0;     // A135: presents that skipped end WaitLastSubmit
+    uint64_t presentFenceReady = 0;    // A135: GetFenceStatus already-signaled hits
     uint64_t presentCount = 0;
     uint64_t drawRecordNs = 0;
     uint64_t descUpdates = 0;

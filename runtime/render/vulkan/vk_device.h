@@ -110,3 +110,4 @@ void Vk_DeviceWaitIdle();
 // Wait for the most recently submitted present/graphics fence (not a full device idle).
 void Vk_WaitLastSubmit();
 uint64_t Vk_LastPresentWaitNs(); // CPU ns spent in most recent WaitLastSubmit (0 if none)
+bool Vk_LastPresentAlreadySignaled(); // A135: GetFenceStatus hit before WaitForFences

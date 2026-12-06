@@ -122,6 +122,7 @@ VK_LOAD_D(vkDestroySemaphore);
 VK_LOAD_D(vkCreateFence);
 VK_LOAD_D(vkDestroyFence);
 VK_LOAD_D(vkWaitForFences);
+VK_LOAD_D(vkGetFenceStatus);
 VK_LOAD_D(vkResetFences);
 VK_LOAD_D(vkAcquireNextImageKHR);
 VK_LOAD_D(vkQueueSubmit);
@@ -224,6 +225,7 @@ static void LoadDeviceFns()
     pfn_vkCreateFence = LoadDev<PFN_vkCreateFence>(s_device, "vkCreateFence");
     pfn_vkDestroyFence = LoadDev<PFN_vkDestroyFence>(s_device, "vkDestroyFence");
     pfn_vkWaitForFences = LoadDev<PFN_vkWaitForFences>(s_device, "vkWaitForFences");
+    pfn_vkGetFenceStatus = LoadDev<PFN_vkGetFenceStatus>(s_device, "vkGetFenceStatus");
     pfn_vkResetFences = LoadDev<PFN_vkResetFences>(s_device, "vkResetFences");
     pfn_vkAcquireNextImageKHR = LoadDev<PFN_vkAcquireNextImageKHR>(s_device, "vkAcquireNextImageKHR");
     pfn_vkQueueSubmit = LoadDev<PFN_vkQueueSubmit>(s_device, "vkQueueSubmit");
@@ -1270,23 +1272,32 @@ void Vk_DeviceWaitIdle()
     if (s_device && pfn_vkDeviceWaitIdle) pfn_vkDeviceWaitIdle(s_device);
 }
 
+static bool s_lastPresentAlreadySignaled = false;
+
 void Vk_WaitLastSubmit()
 {
     s_lastPresentWaitNs = 0;
+    s_lastPresentAlreadySignaled = false;
     if (!s_device || !pfn_vkWaitForFences) return;
     // SubmitPresent advances s_syncFrame after queue submit; wait the fence that was just signaled.
     const uint32_t fi = (s_syncFrame + kSyncFrames - 1) % kSyncFrames;
-    if (s_inFlight[fi])
+    if (!s_inFlight[fi]) return;
+    // A135: already-signaled fast path — skip WaitForFences syscall when GPU finished
+    // during guest decode / draw between presents.
+    if (pfn_vkGetFenceStatus && pfn_vkGetFenceStatus(s_device, s_inFlight[fi]) == VK_SUCCESS)
     {
-        using clock = std::chrono::steady_clock;
-        const auto t0 = clock::now();
-        pfn_vkWaitForFences(s_device, 1, &s_inFlight[fi], VK_TRUE, UINT64_MAX);
-        s_lastPresentWaitNs =
-            (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - t0).count();
+        s_lastPresentAlreadySignaled = true;
+        return;
     }
+    using clock = std::chrono::steady_clock;
+    const auto t0 = clock::now();
+    pfn_vkWaitForFences(s_device, 1, &s_inFlight[fi], VK_TRUE, UINT64_MAX);
+    s_lastPresentWaitNs =
+        (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - t0).count();
 }
 
 uint64_t Vk_LastPresentWaitNs() { return s_lastPresentWaitNs; }
+bool Vk_LastPresentAlreadySignaled() { return s_lastPresentAlreadySignaled; }
 
 int Vk_SmokePresentFrames(int frames, const VkInitOptions& opt, std::string& error)
 {
