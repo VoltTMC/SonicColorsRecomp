@@ -1,5 +1,16 @@
 # Progress log
 
+## 2026-12-06 — A138: PresentXfb OPAQUE opaque-alpha skip + Acquire/WSI (default ON)
+
+**Direct `main`.** Exclusive Present timers: `xfbMs` ~5.3–6.0 ms/XFB but Acquire+record+
+submit only ~0.1 ms; outdoor `compositeAlpha=OPAQUE`. Shipped `SCR_A138_EFB_PRESENT_OPT`
+— skip opaque-alpha under OPAQUE (TRANSFER_DST→PRESENT), Acquire GetFenceStatus, stable
+WSI caps skip (poll/64). Matched RTX: **opaqueSkip 100%**; **recMs −25%**; unique_xfb
+**~16.5→~16.8** (noise, not a throughput win). Softlock intermittent; Win/iGPU UNVERIFIED.
+Tests `scr_a138_*` + 256 regression; MinGW + Wine OK. Docs
+`A138_TROPICAL_RESORT_EFB_PRESENT_OPTIMISATION.md`. Evidence `out/a138_repro/`.
+**Next (A139):** drawFlush / nestDecode BP+draw handlers (Present exclusive CPU exhausted).
+
 ## 2026-12-06 — A137: TEV 0xE0–0xE7 OnBP fast path (default ON)
 
 **Direct `main`.** Exclusive top/nest/BP profile: after A136, `bpOnBpMs` ≈ 9.4 ms/XFB

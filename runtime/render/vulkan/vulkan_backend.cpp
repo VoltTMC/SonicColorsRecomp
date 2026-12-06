@@ -5059,15 +5059,19 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
     uint32_t imageIndex = 0;
     std::string acqErr;
     setStage("acquire");
+    const uint64_t tacq0 = MonoNs();
     if (!Vk_AcquireImage(imageIndex, acqErr))
     {
+        s_stats.presentAcquireNs += MonoNs() - tacq0;
         pfn_vkEndCommandBuffer(s_presentCmd);
         consumeEfbReadySem();
         error = acqErr;
         if (acqErr.find("(-4)") != std::string::npos) s_deviceLost = true;
         return false;
     }
+    s_stats.presentAcquireNs += MonoNs() - tacq0;
 
+    const uint64_t trec0 = MonoNs();
     VkImage swapImg = Vk_GetSwapchainImage(imageIndex);
     VkExtent2D ext = Vk_GetSwapchainExtent();
     Barrier(s_presentCmd, swapImg, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -5166,46 +5170,81 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
             VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
             VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
 
-    // Always reach COLOR_ATTACHMENT before opaque-alpha / overlay.
-    Barrier(s_presentCmd, swapImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_TRANSFER_WRITE_BIT,
-            VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-    // A7x: blit copies EFB alpha (often 0). Force A=1 before compositing/overlay.
+    // A7x: blit copies EFB alpha (often 0). Force A=1 before compositing when the
+    // swapchain uses a non-OPAQUE composite mode. A138: OPAQUE composite ignores alpha —
+    // skip the full-screen opaque-alpha pass (common on desktop NVIDIA/AMD/Intel).
+    static int s_noOverlay = -1;
+    if (s_noOverlay < 0) s_noOverlay = EnvFlag("SCR_A7Z_NO_OVERLAY");
+    const bool needOverlay = !s_noOverlay && Overlay_Ready();
+    const bool opaqueComposite =
+        Vk_SwapchainCompositeAlpha() == VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    const bool skipOpaqueAlpha =
+        Vk_A138PresentOptEnabled() && opaqueComposite && diag != 2;
+    const bool needColorAttachment = needOverlay || !skipOpaqueAlpha || diag == 2;
+
+    if (needColorAttachment)
     {
-        std::string opaqueErr;
-        if (!EnsureOpaqueAlphaPass(opaqueErr))
-            LOG_WARN("vulkan: opaque-alpha pass unavailable ({})", opaqueErr);
+        Barrier(s_presentCmd, swapImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+        if (skipOpaqueAlpha)
+            s_stats.presentOpaqueSkip++;
         else
-            RecordOpaqueAlpha(s_presentCmd, imageIndex, ext.width, ext.height);
+        {
+            std::string opaqueErr;
+            if (!EnsureOpaqueAlphaPass(opaqueErr))
+                LOG_WARN("vulkan: opaque-alpha pass unavailable ({})", opaqueErr);
+            else
+            {
+                RecordOpaqueAlpha(s_presentCmd, imageIndex, ext.width, ext.height);
+                s_stats.presentOpaqueRecord++;
+            }
+        }
+        if (diag == 2)
+            RecordA7zCornerMarkers(s_presentCmd, imageIndex, ext.width, ext.height);
     }
-    if (diag == 2)
-        RecordA7zCornerMarkers(s_presentCmd, imageIndex, ext.width, ext.height);
+    else
+        s_stats.presentOpaqueSkip++;
 
     // A6f: settings / FPS / toast overlay (ImGui → Vulkan). Leaves swapchain in PRESENT_SRC.
     // A7z: SCR_A7Z_NO_OVERLAY=1 skips ImGui entirely (proves overlay vs game surface).
     bool overlayDrawn = false;
-    static int s_noOverlay = -1;
-    if (s_noOverlay < 0) s_noOverlay = EnvFlag("SCR_A7Z_NO_OVERLAY");
-    if (!s_noOverlay && Overlay_Ready())
+    if (needOverlay)
         overlayDrawn = OverlayVk_Record(s_presentCmd, imageIndex, (float)ext.width, (float)ext.height);
     if (!overlayDrawn)
     {
-        Barrier(s_presentCmd, swapImg, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_ASPECT_COLOR_BIT,
-                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0);
+        if (needColorAttachment)
+        {
+            Barrier(s_presentCmd, swapImg, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_ASPECT_COLOR_BIT,
+                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0);
+        }
+        else
+        {
+            // A138: TRANSFER_DST → PRESENT_SRC directly (no opaque-alpha / overlay).
+            Barrier(s_presentCmd, swapImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_ASPECT_COLOR_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, 0);
+        }
     }
 
-    const VkPipelineStageFlags presentWait = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    const VkPipelineStageFlags presentWait = needColorAttachment
+                                                 ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                                                 : VK_PIPELINE_STAGE_TRANSFER_BIT;
 
     pfn_vkEndCommandBuffer(s_presentCmd);
+    s_stats.presentRecordNs += MonoNs() - trec0;
 
     std::string subErr;
     VkSemaphore extraWait = (drawSignaledSem && s_efbReadySemPending) ? s_efbReadySem : VK_NULL_HANDLE;
     setStage("submit_present");
+    const uint64_t tsub0 = MonoNs();
     const bool presentOk = Vk_SubmitPresent(s_presentCmd, imageIndex, subErr, presentWait, extraWait);
+    s_stats.presentSubmitNs += MonoNs() - tsub0;
     if (extraWait != VK_NULL_HANDLE)
     {
         if (Vk_LastSubmitWaitedExtraSem())
@@ -5268,6 +5307,13 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
                  EarlyDrawSubmitEnabled() ? 1 : 0, s_stats.earlyDrawSubmit,
                  s_stats.earlyDrawRotateWaitNs / 1e6, s_stats.midFrameFlushes,
                  s_stats.presentDrawFlushNs / 1e6, s_a136EarlyChunk);
+        LOG_INFO("A138-present: opt={} opaqueSkip={} opaqueRec={} acqMs={:.1f} recMs={:.1f} subMs={:.1f} "
+                 "drawFlushMs={:.1f} acqReady={}/{} syncSkip={} syncCaps={} composite=0x{:x}",
+                 Vk_A138PresentOptEnabled() ? 1 : 0, s_stats.presentOpaqueSkip, s_stats.presentOpaqueRecord,
+                 s_stats.presentAcquireNs / 1e6, s_stats.presentRecordNs / 1e6, s_stats.presentSubmitNs / 1e6,
+                 s_stats.presentDrawFlushNs / 1e6, Vk_AcquireInFlightReadyHits(), Vk_AcquireInFlightWaits(),
+                 Vk_SyncSwapchainSkipHits(), Vk_SyncSwapchainCapsQueries(),
+                 (unsigned)Vk_SwapchainCompositeAlpha());
         LOG_INFO("A5l-present: draws={} drawMs={:.1f} shMs={:.1f} xfMs={:.1f} texMs={:.1f} descMs={:.1f} "
                  "copyMs={:.1f} pipeMs={:.1f} recMs={:.1f} flushWaitMs={:.1f} midFlush={} "
                  "stickyFull={} stickyPart={} stickyMiss={} descUp={} "

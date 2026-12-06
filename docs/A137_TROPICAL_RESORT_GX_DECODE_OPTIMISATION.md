@@ -81,6 +81,5 @@ Evidence: `out/a137_repro/`, `out/perf_60fps_tropical/a137/`.
 
 ## Next (A138)
 
-unique_xfb still ≪ 60. A137 removed TEV OnBP call volume; remaining serial cost is
-**PresentXfb / EFB copy path** (~4–5 ms/XFB of bpOnBpMs) plus nestDecode BP flush and
-draw-handler work. Follow the post-A137 profile — do not chase further TEV OnBP.
+Done — see `A138_TROPICAL_RESORT_EFB_PRESENT_OPTIMISATION.md`. Present exclusive CPU
+(~0.1 ms/XFB) optimised; unique_xfb still ~17. Continue A139 on drawFlush/nestDecode.

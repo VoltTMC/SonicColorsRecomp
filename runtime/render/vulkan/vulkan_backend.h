@@ -97,6 +97,12 @@ struct VkGxStats
     uint64_t presentFenceReady = 0;    // A135: GetFenceStatus already-signaled hits
     uint64_t earlyDrawSubmit = 0;      // A136: non-blocking mid-frame draw submits
     uint64_t earlyDrawRotateWaitNs = 0; // A136: waits only when recycling a busy frame slot
+    // A138: PresentXfb exclusive stage timers + opaque-alpha skip.
+    uint64_t presentAcquireNs = 0;       // Vk_AcquireImage wall (incl. inFlight wait + WSI sync)
+    uint64_t presentRecordNs = 0;        // present CB record (barriers/clear/blit/opaque/overlay)
+    uint64_t presentSubmitNs = 0;        // Vk_SubmitPresent wall
+    uint64_t presentOpaqueSkip = 0;      // A138: opaque-alpha pass skipped (OPAQUE composite)
+    uint64_t presentOpaqueRecord = 0;    // opaque-alpha pass recorded
     uint64_t presentCount = 0;
     uint64_t drawRecordNs = 0;
     uint64_t descUpdates = 0;

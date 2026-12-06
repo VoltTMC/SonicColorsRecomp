@@ -2684,6 +2684,23 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A138: PresentXfb / EFB-present critical-path opt.
+    foreach(a138_t scr_a138_efb_present_opt_test
+                   scr_a138_defaults_on_test)
+        string(REPLACE "scr_" "" a138_dir "${a138_t}")
+        add_executable(${a138_t} EXCLUDE_FROM_ALL tools/${a138_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a138_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a138_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a138_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A115: geom/draw-command/assemble sealed-input fast path.
     set(SCR_A115_SEAL_SRCS
         runtime/gx/native_render.cpp

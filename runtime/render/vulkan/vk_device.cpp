@@ -997,6 +997,35 @@ bool Vk_RecreateSwapchain(std::string& error)
     return true;
 }
 
+static int s_a138PresentOpt = -1;
+static uint64_t s_acquireInFlightWaitNs = 0;
+static uint64_t s_acquireInFlightReady = 0;
+static uint64_t s_acquireInFlightWaits = 0;
+static uint64_t s_syncSkipHits = 0;
+static uint64_t s_syncCapsQueries = 0;
+
+bool Vk_A138PresentOptEnabled()
+{
+    if (s_a138PresentOpt < 0)
+    {
+        const char* e = std::getenv("SCR_A138_EFB_PRESENT_OPT");
+        s_a138PresentOpt = (e && e[0] == '0') ? 0 : 1;
+        if (s_a138PresentOpt)
+            LOG_INFO("A138: EFB_PRESENT_OPT=1 (default) — Acquire inFlight GetFenceStatus fast path + "
+                     "stable-window WSI caps skip + OPAQUE-composite opaque-alpha skip "
+                     "(set SCR_A138_EFB_PRESENT_OPT=0 to disable)");
+        else
+            LOG_INFO("A138: EFB_PRESENT_OPT=0 — legacy Acquire wait + every-present WSI caps query");
+    }
+    return s_a138PresentOpt != 0;
+}
+
+uint64_t Vk_AcquireInFlightWaitNs() { return s_acquireInFlightWaitNs; }
+uint64_t Vk_AcquireInFlightReadyHits() { return s_acquireInFlightReady; }
+uint64_t Vk_AcquireInFlightWaits() { return s_acquireInFlightWaits; }
+uint64_t Vk_SyncSwapchainSkipHits() { return s_syncSkipHits; }
+uint64_t Vk_SyncSwapchainCapsQueries() { return s_syncCapsQueries; }
+
 bool Vk_SyncSwapchainToWindow(std::string& error)
 {
     if (!s_device || !s_swapchain) return true;
@@ -1006,6 +1035,19 @@ bool Vk_SyncSwapchainToWindow(std::string& error)
     int cw = 0, ch = 0;
     Window_ClientSize(cw, ch);
     if (cw < 1 || ch < 1) return true; // minimized
+    // A138: skip WSI caps query when client size matches current extent and no resize
+    // flag. Poll caps every 64 presents as a safety net for the NVIDIA+KWin stale-extent
+    // case (client size unchanged but WSI currentExtent moved).
+    static uint32_t s_capsPoll = 0;
+    const bool sizeMatches =
+        (uint32_t)cw == s_extent.width && (uint32_t)ch == s_extent.height;
+    if (Vk_A138PresentOptEnabled() && !resizedFlag && sizeMatches &&
+        (++s_capsPoll % 64u) != 0u)
+    {
+        s_syncSkipHits++;
+        return true;
+    }
+    s_syncCapsQueries++;
     VkSurfaceCapabilitiesKHR caps{};
     if (!pfn_vkGetPhysicalDeviceSurfaceCapabilitiesKHR ||
         pfn_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(s_phys, s_surface, &caps) != VK_SUCCESS)
@@ -1170,7 +1212,23 @@ bool Vk_AcquireImage(uint32_t& imageIndex, std::string& error)
     if (!Vk_SyncSwapchainToWindow(error)) return false;
 
     const uint32_t fi = s_syncFrame % kSyncFrames;
-    pfn_vkWaitForFences(s_device, 1, &s_inFlight[fi], VK_TRUE, UINT64_MAX);
+    // A138: same GetFenceStatus fast path as A135 WaitLastSubmit — slot was last used
+    // kSyncFrames presents ago and is almost always already signaled outdoors.
+    s_acquireInFlightWaits++;
+    using clock = std::chrono::steady_clock;
+    const auto tw0 = clock::now();
+    bool ready = false;
+    if (Vk_A138PresentOptEnabled() && pfn_vkGetFenceStatus &&
+        pfn_vkGetFenceStatus(s_device, s_inFlight[fi]) == VK_SUCCESS)
+    {
+        ready = true;
+        s_acquireInFlightReady++;
+    }
+    else
+        pfn_vkWaitForFences(s_device, 1, &s_inFlight[fi], VK_TRUE, UINT64_MAX);
+    s_acquireInFlightWaitNs +=
+        (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - tw0).count();
+    (void)ready;
     VkResult ar =
         pfn_vkAcquireNextImageKHR(s_device, s_swapchain, UINT64_MAX, s_imageAvailable[fi], VK_NULL_HANDLE, &imageIndex);
     if (ar == VK_ERROR_OUT_OF_DATE_KHR)

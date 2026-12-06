@@ -111,3 +111,10 @@ void Vk_DeviceWaitIdle();
 void Vk_WaitLastSubmit();
 uint64_t Vk_LastPresentWaitNs(); // CPU ns spent in most recent WaitLastSubmit (0 if none)
 bool Vk_LastPresentAlreadySignaled(); // A135: GetFenceStatus hit before WaitForFences
+// A138: Acquire inFlight fence wait accounting (GetFenceStatus fast path when enabled).
+uint64_t Vk_AcquireInFlightWaitNs();
+uint64_t Vk_AcquireInFlightReadyHits();
+uint64_t Vk_AcquireInFlightWaits();
+uint64_t Vk_SyncSwapchainSkipHits();
+uint64_t Vk_SyncSwapchainCapsQueries();
+bool Vk_A138PresentOptEnabled();
