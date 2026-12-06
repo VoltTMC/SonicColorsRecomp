@@ -364,7 +364,20 @@ int s_a5lStickyDesc = -1; // SCR_A81_A5L_STICKY_DESC
 int s_a5lBindSkip = -1;   // SCR_A81_A5L_BIND_SKIP
 int s_vkExecOpt = -1;     // SCR_A119_VK_EXEC_OPT
 int s_vkDescOpt = -1;     // SCR_A120_VK_DESCRIPTOR_OPT
+int s_vkTexOpt = -1;      // SCR_A121_VK_TEXTURE_OPT
 NativeShader::IrHashCache s_irHashCache{};
+// A121: CB-local sticky image-view + sampler per texmap (skips texCache/sampler map find).
+struct StickyTexSlot
+{
+    bool valid = false;
+    uint64_t key = 0;
+    uint64_t contentHash = 0;
+    uint32_t sampKey = 0;
+    float minLod = 0, maxLod = 0;
+    VkImageView view = VK_NULL_HANDLE;
+    VkSampler samp = VK_NULL_HANDLE;
+};
+StickyTexSlot s_stickyTex[8]{};
 int s_geomStreamOpt = -1; // SCR_A5M_VULKAN_GEOMETRY_STREAM_OPT
 int s_xfUploadOpt = -1; // SCR_A5N_VULKAN_XF_UPLOAD_OPT
 int s_shaderPipeOpt = -1; // SCR_A5O_VULKAN_SHADER_PIPE_OPT
@@ -689,9 +702,15 @@ static void DestroyEfbCopyEntry(EfbCopyCacheEntry& e)
     e = {};
 }
 
+static void InvalidateStickyTex()
+{
+    for (auto& s : s_stickyTex) s = {};
+}
+
 static void InvalidateStickyDesc()
 {
     s_stickyDesc = {};
+    InvalidateStickyTex();
     s_boundPipe = VK_NULL_HANDLE;
     s_haveBoundVp = false;
     s_haveBoundSc = false;
@@ -738,6 +757,19 @@ static bool VkDescriptorOptEnabled()
                      "sticky params/bindings refresh (partial set reuse retained)");
     }
     return s_vkDescOpt != 0;
+}
+
+static bool VkTextureOptEnabled()
+{
+    if (s_vkTexOpt < 0)
+    {
+        const char* e = std::getenv("SCR_A121_VK_TEXTURE_OPT");
+        s_vkTexOpt = (e && e[0] == '0') ? 0 : 1;
+        if (s_vkTexOpt)
+            LOG_INFO("A121: VK_TEXTURE_OPT=1 (default) — CB-local sticky image-view+sampler "
+                     "reuse (key+contentHash+samp; EFB always resolved)");
+    }
+    return s_vkTexOpt != 0;
 }
 
 // A81: when A5l is on, sticky descriptor reuse can be disabled independently.
@@ -1379,17 +1411,30 @@ static uint32_t UserAnisotropyLevel()
     return (uint32_t)a;
 }
 
-static VkSampler GetOrCreateSampler(const GfxTexBind& t)
+static uint32_t SamplerCacheKey(const GfxTexBind& t)
 {
     const uint32_t userAniso = UserAnisotropyLevel();
     const bool wantAniso = userAniso > 1 && t.levels > 1 && t.minLinear && t.magLinear &&
                            Vk_SamplerAnisotropyEnabled();
     const uint32_t anisoKey = wantAniso ? userAniso : 1u;
-    const uint32_t key = (uint32_t)t.wrapU | ((uint32_t)t.wrapV << 2) | ((uint32_t)t.magLinear << 4) |
-                         ((uint32_t)t.minLinear << 5) | ((uint32_t)t.mipFilter << 6) |
-                         ((uint32_t)(t.levels > 1 ? 1 : 0) << 7) | (anisoKey << 8);
+    return (uint32_t)t.wrapU | ((uint32_t)t.wrapV << 2) | ((uint32_t)t.magLinear << 4) |
+           ((uint32_t)t.minLinear << 5) | ((uint32_t)t.mipFilter << 6) |
+           ((uint32_t)(t.levels > 1 ? 1 : 0) << 7) | (anisoKey << 8);
+}
+
+static bool StickySamplerMatches(const StickyTexSlot& s, const GfxTexBind& t, uint32_t sampKey)
+{
+    return s.sampKey == sampKey && s.minLod == t.minLod && s.maxLod == t.maxLod;
+}
+
+static VkSampler GetOrCreateSampler(const GfxTexBind& t)
+{
+    const uint32_t key = SamplerCacheKey(t);
     auto it = s_samplerCache.find(key);
     if (it != s_samplerCache.end()) return it->second;
+    const uint32_t userAniso = UserAnisotropyLevel();
+    const bool wantAniso = userAniso > 1 && t.levels > 1 && t.minLinear && t.magLinear &&
+                           Vk_SamplerAnisotropyEnabled();
     VkSamplerCreateInfo si{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
     si.magFilter = t.magLinear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
     si.minFilter = t.minLinear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
@@ -2019,32 +2064,44 @@ static bool UploadTex(const GfxTexBind& t, VkImageView& outView, std::string& er
     }
     if (t.efbCopyAddr)
     {
+        const uint64_t tE0 = MonoNs();
         uint32_t ew = 0, eh = 0;
         // Frame already validated in renderer Flush; ~0u skips re-hash under draw lock.
         {
             NativeEfbCopyLookup look{};
             look.destKey = t.efbCopyAddr;
             look.gxFrame = ~0u; // Flush already validated freshness
-            if (LookupEfbCopyLocked(look, outView, ew, eh)) return true;
+            if (LookupEfbCopyLocked(look, outView, ew, eh))
+            {
+                s_stats.texEfbNs += MonoNs() - tE0;
+                s_stats.texEfbLookups++;
+                return true;
+            }
         }
         outView = s_whiteTex.view;
+        s_stats.texEfbNs += MonoNs() - tE0;
+        s_stats.texEfbLookups++;
         return true;
     }
     // A5q: content-hash validated cache (D3D GetTexture parity). Key alone is insufficient —
     // guest RAM at the same EA/fmt/size is routinely overwritten (texture flicker).
     {
+        const uint64_t tL0 = MonoNs();
         auto it = s_texCache.find(t.key);
         if (it != s_texCache.end() && it->second.img.view && t.contentHash != 0 &&
             it->second.hash == t.contentHash)
         {
             outView = it->second.img.view;
             s_stats.texCacheHits++;
+            s_stats.texLookupNs += MonoNs() - tL0;
             return true;
         }
         if (it != s_texCache.end() && it->second.img.view && t.contentHash != 0 &&
             it->second.hash != t.contentHash)
             s_stats.texCacheHashMiss++;
+        s_stats.texLookupNs += MonoNs() - tL0;
     }
+    const uint64_t tU0 = MonoNs();
     // A7n: prefer sealed NativeTexture::Upload (host RGBA8). Fall back to sealed rgba
     // pointers for older test paths. Never decode GX formats or touch guest RAM here.
     const NativeTexture::Upload* up = t.nativeUpload;
@@ -2167,6 +2224,7 @@ static bool UploadTex(const GfxTexBind& t, VkImageView& outView, std::string& er
     s_stats.texUploads++;
     if (levels > 1) s_stats.texMipUploads++;
     s_stats.uploadBytes += uploaded;
+    s_stats.texUploadNs += MonoNs() - tU0;
     return true;
 }
 
@@ -3954,18 +4012,46 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
             packet.resourceLayout->slots[3].count == 8)
             s_a7pLayoutOk++;
     }
+    const bool texOpt = VkTextureOptEnabled();
     for (int i = 0; i < 8; i++)
     {
-        if (mapMask & (1u << i))
-        {
-            if (!UploadTex(packet.tex[i], texViews[i], error)) return false;
-            texSamps[i] = GetOrCreateSampler(packet.tex[i]);
-        }
-        else
+        if (!(mapMask & (1u << i)))
         {
             texViews[i] = s_whiteTex.view;
             texSamps[i] = s_sampNearest;
+            s_stickyTex[i] = {};
+            continue;
         }
+        const GfxTexBind& tb = packet.tex[i];
+        // A121: EFB copies always re-resolve (snapshot view can change under same dest).
+        // Regular textures sticky on key+contentHash+sampler within the recording CB.
+        if (texOpt && !tb.efbCopyAddr && tb.contentHash != 0 && s_stickyTex[i].valid &&
+            s_stickyTex[i].key == tb.key && s_stickyTex[i].contentHash == tb.contentHash &&
+            StickySamplerMatches(s_stickyTex[i], tb, SamplerCacheKey(tb)))
+        {
+            texViews[i] = s_stickyTex[i].view;
+            texSamps[i] = s_stickyTex[i].samp;
+            s_stats.texStickyHit++;
+            continue;
+        }
+        if (!UploadTex(tb, texViews[i], error)) return false;
+        const uint64_t tS0 = MonoNs();
+        texSamps[i] = GetOrCreateSampler(tb);
+        s_stats.texSampNs += MonoNs() - tS0;
+        s_stats.texStickyMiss++;
+        if (texOpt && !tb.efbCopyAddr && tb.contentHash != 0 && texViews[i] != VK_NULL_HANDLE)
+        {
+            s_stickyTex[i].valid = true;
+            s_stickyTex[i].key = tb.key;
+            s_stickyTex[i].contentHash = tb.contentHash;
+            s_stickyTex[i].sampKey = SamplerCacheKey(tb);
+            s_stickyTex[i].minLod = tb.minLod;
+            s_stickyTex[i].maxLod = tb.maxLod;
+            s_stickyTex[i].view = texViews[i];
+            s_stickyTex[i].samp = texSamps[i];
+        }
+        else
+            s_stickyTex[i] = {};
     }
     s_stats.drawTexNs += MonoNs() - tTex0;
     // UploadTex may have ended the EFB pass / switched recording state on same frame.
@@ -4830,6 +4916,7 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
         GfxNative_LogStats("present");
         VkGx_LogA119Stats("present");
         VkGx_LogA120Stats("present");
+        VkGx_LogA121Stats("present");
     }
     ResetFrameDescriptors();
     s_dynUboPos = 0;
@@ -5024,6 +5111,23 @@ void VkGx_LogA120Stats(const char* tag)
              stickyOps ? (100.0 * (double)s_stats.descStickyFull / (double)stickyOps) : 0.0,
              s_stats.descUpdates, s_stats.descUboBulkCopy, s_stats.drawEntryNs / 1e6,
              s_stats.drawEntryNs / 1e6, s_stats.draws);
+}
+
+bool VkGx_VkTextureOptEnabled() { return VkTextureOptEnabled(); }
+
+void VkGx_LogA121Stats(const char* tag)
+{
+    const uint64_t stickyOps = s_stats.texStickyHit + s_stats.texStickyMiss;
+    LOG_INFO("A121-{}: texMs={:.1f} lookMs={:.1f} upMs={:.1f} efbMs={:.1f} sampMs={:.1f} "
+             "stickyHit={} stickyMiss={} stickyPct={:.1f}% cacheHit={} cacheHashMiss={} "
+             "texUp={} efbLook={} descMs={:.1f} drawMs={:.1f} draws={}",
+             tag ? tag : "stats", s_stats.drawTexNs / 1e6, s_stats.texLookupNs / 1e6,
+             s_stats.texUploadNs / 1e6, s_stats.texEfbNs / 1e6, s_stats.texSampNs / 1e6,
+             s_stats.texStickyHit, s_stats.texStickyMiss,
+             stickyOps ? (100.0 * (double)s_stats.texStickyHit / (double)stickyOps) : 0.0,
+             s_stats.texCacheHits, s_stats.texCacheHashMiss, s_stats.texUploads,
+             s_stats.texEfbLookups, s_stats.drawDescNs / 1e6, s_stats.drawEntryNs / 1e6,
+             s_stats.draws);
 }
 
 VkGxLastDrawInfo VkGx_LastDrawInfo() { return s_lastDraw; }

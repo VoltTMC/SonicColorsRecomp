@@ -2444,6 +2444,24 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A121: CB-local sticky texture view/sampler reuse.
+    foreach(a121_t scr_a121_sticky_tex_test
+                   scr_a121_draw_state_isolation_test
+                   scr_a121_defaults_on_test)
+        string(REPLACE "scr_" "" a121_dir "${a121_t}")
+        add_executable(${a121_t} EXCLUDE_FROM_ALL tools/${a121_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a121_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a121_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a121_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A115: geom/draw-command/assemble sealed-input fast path.
     set(SCR_A115_SEAL_SRCS
         runtime/gx/native_render.cpp

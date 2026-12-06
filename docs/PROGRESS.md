@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-06 — A121: CB-local sticky texture view/sampler reuse
+
+**Direct `main`.** Post-A120: exclusive `texMs` ~111 ms; ~99.9% texCache hits but every used map still did texCache+sampler map finds; ~229 uploads (~60 ms) required. Shipped default-on `SCR_A121_VK_TEXTURE_OPT` — recording-CB sticky image-view+sampler on key+contentHash+sampler/lod (EFB always resolved; hash0 miss). Matched ~80 Mi RTX: **texMs −19.8%** (111.5→89.4); lookMs −79%; sampMs −48%; stickyPct ≈55.8%; uploads unchanged; A120 descMs flat; A119 irPtrSkip ≈91.8%. Tests `scr_a121_*` + **227** regression; MinGW + Wine OK. A105 cyan absent; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A121_VULKAN_TEXTURE_EXECUTION_OPTIMISATION.md`. Evidence `out/a121_repro/`.
+
 ## 2026-12-06 — A120: Descriptor sticky bookkeeping skip + bulk dynUbo
 
 **Direct `main`.** Post-A119: exclusive `descMs` ~91 ms; sticky full ~2% while partial/miss refreshed ~1 KiB params/bindings every draw. Bulk-only UBO memcpy was neutral. Shipped default-on `SCR_A120_VK_DESCRIPTOR_OPT` — layout-identical dynUbo bulk memcpy + skip sticky params/bindings refresh (partial DescCacheKey set reuse retained; full sticky traded). Matched ~80 Mi RTX: **descMs −26.7%** (90.8→66.5); **drawMs −9.3%**; **execMs −6.5%**; stickyFull=0 under opt; A119 irPtrSkip ≈91.8%; A109–A118 reuse preserved. Tests `scr_a120_*` + **224** regression; MinGW + Wine OK. A105 cyan absent; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A120_VULKAN_DESCRIPTOR_PREPARATION_OPTIMISATION.md`. Evidence `out/a120_repro/`.

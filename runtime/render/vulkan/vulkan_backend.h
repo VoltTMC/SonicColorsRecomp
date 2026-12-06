@@ -178,6 +178,14 @@ struct VkGxStats
     uint64_t descSerializeNs = 0;   // SerializeVertex/Fragment + dynUbo memcpy (excl. sticky-full)
     uint64_t descUboBulkCopy = 0;   // bulk layout memcpy into dynUbo
     uint64_t descBindSkip = 0;      // reserved / diagnostic (bind skip not shipped)
+    // A121: texture resolve substages (nested in drawTexNs) + CB-local sticky
+    uint64_t texLookupNs = 0;       // texCache map find (excl. sticky hit)
+    uint64_t texUploadNs = 0;       // staging + CreateImg + barriers + copy
+    uint64_t texEfbNs = 0;          // EFB-copy lookup
+    uint64_t texSampNs = 0;         // GetOrCreateSampler
+    uint64_t texEfbLookups = 0;
+    uint64_t texStickyHit = 0;
+    uint64_t texStickyMiss = 0;
     // A87: sealed NativeShader IR path vs diagnostic GX-key fallback
     uint64_t a87NativeIr = 0;
     uint64_t a87GxFallback = 0;
@@ -214,6 +222,10 @@ void VkGx_LogA119Stats(const char* tag);
 // bookkeeping (partial DescCacheKey set reuse retained; full sticky traded). Default ON.
 bool VkGx_VkDescriptorOptEnabled();
 void VkGx_LogA120Stats(const char* tag);
+
+// A121: SCR_A121_VK_TEXTURE_OPT — CB-local sticky image-view+sampler reuse. Default ON.
+bool VkGx_VkTextureOptEnabled();
+void VkGx_LogA121Stats(const char* tag);
 
 struct VkGxLastDrawInfo
 {

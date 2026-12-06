@@ -125,6 +125,9 @@ bool GfxNative_VkExecOptEnabled();
 // sticky params/bindings refresh (partial set reuse retained). Default ON.
 bool GfxNative_VkDescriptorOptEnabled();
 
+// A121: SCR_A121_VK_TEXTURE_OPT — CB-local sticky image-view+sampler reuse. Default ON.
+bool GfxNative_VkTextureOptEnabled();
+
 // A83/A85/A93: canonical indexed-XF command both paths produce before native apply.
 // Direct: EnqueueIndexedXfCmd / EnqueueXfIdx. FIFO/DL: LoadIndexedXF → MakeFromFifo.
 // A93: CP base/stride/guestEa are filled by ResolveIndexedXfCp at ordered apply time

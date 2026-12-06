@@ -78,6 +78,7 @@ int s_packetCopyOpt = -1; // A117 SCR_A117_PACKET_COPY_OPT
 int s_matSealOpt = -1;    // A118 SCR_A118_MATERIAL_SEAL_OPT
 int s_vkExecOpt = -1;     // A119 SCR_A119_VK_EXEC_OPT (mirrors VkGx; logged here for parity)
 int s_vkDescOpt = -1;     // A120 SCR_A120_VK_DESCRIPTOR_OPT
+int s_vkTexOpt = -1;      // A121 SCR_A121_VK_TEXTURE_OPT
 int s_prof = -1;
 int s_decodeProf = -1;
 
@@ -321,6 +322,14 @@ void EnsureFlags()
         if (s_vkDescOpt)
             LOG_INFO("A120: VK_DESCRIPTOR_OPT=1 (default) — bulk dynUbo serialize + skip "
                      "sticky params/bindings refresh (partial set reuse retained)");
+    }
+    if (s_vkTexOpt < 0)
+    {
+        const char* e = std::getenv("SCR_A121_VK_TEXTURE_OPT");
+        s_vkTexOpt = (e && e[0] == '0') ? 0 : 1;
+        if (s_vkTexOpt)
+            LOG_INFO("A121: VK_TEXTURE_OPT=1 (default) — CB-local sticky image-view+sampler "
+                     "reuse (key+contentHash+samp; EFB always resolved)");
     }
     if (s_prof < 0)
     {
@@ -840,6 +849,12 @@ bool GfxNative_VkDescriptorOptEnabled()
 {
     EnsureFlags();
     return s_vkDescOpt != 0;
+}
+
+bool GfxNative_VkTextureOptEnabled()
+{
+    EnsureFlags();
+    return s_vkTexOpt != 0;
 }
 
 bool GfxNative_ProfEnabled()
