@@ -2480,6 +2480,23 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A123: larger XF SSBO ring (reduce outdoor flushXf fence waits).
+    foreach(a123_t scr_a123_xf_ring_test
+                   scr_a123_defaults_on_test)
+        string(REPLACE "scr_" "" a123_dir "${a123_t}")
+        add_executable(${a123_t} EXCLUDE_FROM_ALL tools/${a123_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a123_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a123_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a123_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A115: geom/draw-command/assemble sealed-input fast path.
     set(SCR_A115_SEAL_SRCS
         runtime/gx/native_render.cpp

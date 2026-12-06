@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-06 — A123: XF SSBO ring 64 MiB (kill outdoor flushXf waits)
+
+**Direct `main`.** Post-A122 outdoor TR: geom flushes gone (A5m) but `flushXf≈450` with `flushWaitMs≈1156` at `peakSlots=1024` (16 MiB XF ring full); `xfMs≈3324` of `drawMs≈6368`; unique_xfb ≈13–14. Shipped default-on `SCR_A123_XF_RING` — XF SSBO **64 MiB** (4096 slots). Matched RTX end-of-run: **flushXf 0**; **flushWaitMs 0**; **xfMs −76%** (3346→785); **drawMs −40%**; peakSlots ≈1701; unique_xfb ≈13.8→14.7 (no 60 FPS claim). Tests `scr_a123_*` + **232** regression; MinGW + Wine OK. Softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A123_XF_RING_CAPACITY.md`. Evidence `out/a123_repro/`.
+
 ## 2026-12-06 — A122: BP empty Flush skip (ApplyBpWord)
 
 **Direct `main`.** Post-A121 exclusive BP profile: `bpDispatchMs` ~95 ms, `bpFlushMs` ~1.25 s, `bpOnBpMs` ~8.4 s (XFB-wait dominated); A5k empty Flushes ~1.23 M. Shipped default-on `SCR_A122_BP_EMPTY_FLUSH_SKIP` — same `!HasPendingDraw` gate as A104 XF; Commit/OnBP stay immediate (A5f remains opt-in). Matched ~80 Mi RTX: **skipPct 86.5%**; A5k empty **−95%**; `bpFlushMs`/`topDecodeMs` ~−3% within noise (no FPS claim). Tests `scr_a122_*` + **230** regression; MinGW + Wine OK. A105 cyan path untouched; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A122_BP_EMPTY_FLUSH_SKIP.md`. Evidence `out/a122_repro/`.

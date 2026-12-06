@@ -286,7 +286,9 @@ VkDeviceSize s_dynUboPos = 0;
 constexpr uint32_t kXfFloatCount = 0x680u;
 constexpr VkDeviceSize kXfPayloadBytes = (VkDeviceSize)kXfFloatCount * sizeof(float);
 constexpr VkDeviceSize kXfSlotBytes = 0x1000u * sizeof(float); // 16 KiB stride
-constexpr VkDeviceSize kXfRingBytes = 16u * 1024u * 1024u;
+constexpr VkDeviceSize kXfRingBytesDefault = 16u * 1024u * 1024u; // pre-A123
+constexpr VkDeviceSize kXfRingBytesA123 = 64u * 1024u * 1024u;    // A123: absorb TR outdoor XF churn
+VkDeviceSize s_xfRingBytes = kXfRingBytesDefault;
 VkDeviceSize s_xfRingPos = 0;
 VkDeviceSize s_xfBindOffset = 0;
 Buf s_staging{}; // texture uploads
@@ -380,6 +382,7 @@ struct StickyTexSlot
 StickyTexSlot s_stickyTex[8]{};
 int s_geomStreamOpt = -1; // SCR_A5M_VULKAN_GEOMETRY_STREAM_OPT
 int s_xfUploadOpt = -1; // SCR_A5N_VULKAN_XF_UPLOAD_OPT
+int s_xfRingOpt = -1;   // SCR_A123_XF_RING
 int s_shaderPipeOpt = -1; // SCR_A5O_VULKAN_SHADER_PIPE_OPT
 int s_geomCopyOpt = -1; // SCR_A5O_VULKAN_GEOMETRY_COPY_OPT
 int s_shaderLookupOpt = -1; // SCR_A5P_VULKAN_SHADER_LOOKUP_OPT
@@ -823,6 +826,27 @@ static bool XfUploadOptEnabled()
             LOG_INFO("A5n: XF_UPLOAD_OPT=1 — dirty-range fast-reject + full exact memcmp; no hot-path hash");
     }
     return s_xfUploadOpt != 0;
+}
+
+static bool XfRingOptEnabled()
+{
+    if (s_xfRingOpt < 0)
+    {
+        const char* e = std::getenv("SCR_A123_XF_RING");
+        s_xfRingOpt = (e && e[0] == '0') ? 0 : 1;
+        s_xfRingBytes = s_xfRingOpt ? kXfRingBytesA123 : kXfRingBytesDefault;
+        if (s_xfRingOpt)
+            LOG_INFO("A123: XF_RING=1 (default) — {} MiB XF SSBO ring (was {} MiB); reduces outdoor flushXf waits",
+                     (unsigned)(kXfRingBytesA123 / (1024u * 1024u)),
+                     (unsigned)(kXfRingBytesDefault / (1024u * 1024u)));
+    }
+    return s_xfRingOpt != 0;
+}
+
+static VkDeviceSize XfRingBytes()
+{
+    (void)XfRingOptEnabled();
+    return s_xfRingBytes;
 }
 
 static bool ShaderPipeOptEnabled()
@@ -2956,7 +2980,8 @@ bool VkGx_Init(const VkGxInitOptions& opt, std::string& error)
         pfn_vkWaitForFences(dev, 1, &s_frames[0].fence, VK_TRUE, UINT64_MAX);
     }
 
-    if (!CreateBuf(s_xfBuf, kXfRingBytes,
+    const VkDeviceSize xfRingBytes = XfRingBytes();
+    if (!CreateBuf(s_xfBuf, xfRingBytes,
                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                                             VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) ||
         !CreateBuf(s_vsUbo, sizeof(VSConstants), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
@@ -2975,7 +3000,7 @@ bool VkGx_Init(const VkGxInitOptions& opt, std::string& error)
     s_xfRingPos = 0;
     s_xfBindOffset = 0;
     s_xfUploaded = false;
-    s_stats.xfRingBytes = kXfRingBytes;
+    s_stats.xfRingBytes = xfRingBytes;
 
     // White 1x1
     {
@@ -3486,6 +3511,7 @@ bool VkGx_IsActive() { return s_active; }
 bool VkGx_DrawOptEnabled() { return DrawOptEnabled(); }
 
 bool VkGx_GeomStreamOptEnabled() { return GeomStreamOptEnabled(); }
+bool VkGx_XfRingOptEnabled() { return XfRingOptEnabled(); }
 bool VkGx_XfUploadOptEnabled() { return XfUploadOptEnabled(); }
 bool VkGx_ShaderPipeOptEnabled() { return ShaderPipeOptEnabled(); }
 bool VkGx_GeomCopyOptEnabled() { return GeomCopyOptEnabled(); }
@@ -4870,6 +4896,11 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
                  s_stats.flushGeom, s_stats.flushXf, s_stats.flushDesc, s_stats.flushGeomSoft,
                  s_stats.flushGeomFull, s_stats.drawFlushWaitNs / 1e6, s_stats.midFrameFlushes,
                  GeomStreamOptEnabled() ? 1 : 0);
+        LOG_INFO("A123-present: xfRingMiB={} peakSlots={} flushXf={} flushWaitMs={:.1f} xfMs={:.1f} "
+                 "up={} upMiB={:.1f} xfRingOpt={}",
+                 (unsigned)(s_stats.xfRingBytes / (1024u * 1024u)), s_stats.xfPeakSlots, s_stats.flushXf,
+                 s_stats.drawFlushWaitNs / 1e6, s_stats.drawXfNs / 1e6, s_stats.xfUploads,
+                 s_stats.xfBytesUploaded / (1024.0 * 1024.0), XfRingOptEnabled() ? 1 : 0);
         LOG_INFO("A5n-present: lookups={} cleanSkip={} slotLook={} hashN={} hashMiB={:.1f} hashMs={:.1f} "
                  "memcmpN={} memcmpMiB={:.1f} memcmpMs={:.1f} prepMs={:.1f} memcpyMs={:.1f} "
                  "up={} upMiB={:.1f} dedup={} drHit={} drMiss={} fullFb={} "

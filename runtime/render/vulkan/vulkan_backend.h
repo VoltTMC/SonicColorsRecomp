@@ -247,6 +247,7 @@ VkGxLastDrawInfo VkGx_LastDrawInfo();
 bool VkGx_DrawOptEnabled();
 bool VkGx_GeomStreamOptEnabled();
 bool VkGx_XfUploadOptEnabled();
+bool VkGx_XfRingOptEnabled(); // A123: SCR_A123_XF_RING default ON (64 MiB XF SSBO)
 bool VkGx_ShaderPipeOptEnabled();
 bool VkGx_GeomCopyOptEnabled();
 bool VkGx_ShaderLookupOptEnabled();
