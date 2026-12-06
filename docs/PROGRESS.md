@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-06 — A124: Safe present chain default-on
+
+**Direct `main`.** Post-A123 outdoor TR: `drawFlushMs` still ~5 s wall on present fence; A4m safe chain was opt-in. Shipped default-on `SCR_A124_PRESENT_CHAIN` — record-overlap + draw-fence join before present submit (`=0` restores wait-before-record; full async remains opt-in). Matched RTX: after 3/3 completed (chain=1); baseline softlocked 2/3; unique_xfb ≈15.7 vs baseline r1 15.9 — **no reliable FPS win**. Softlock sample improved on after path (not a softlock-fix claim). Tests `scr_a124_*` + **234** regression; MinGW + Wine OK. A105/A122/A123 intact; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A124_PRESENT_CHAIN_DEFAULT.md`. Evidence `out/a124_repro/`.
+
 ## 2026-12-06 — A123: XF SSBO ring 64 MiB (kill outdoor flushXf waits)
 
 **Direct `main`.** Post-A122 outdoor TR: geom flushes gone (A5m) but `flushXf≈450` with `flushWaitMs≈1156` at `peakSlots=1024` (16 MiB XF ring full); `xfMs≈3324` of `drawMs≈6368`; unique_xfb ≈13–14. Shipped default-on `SCR_A123_XF_RING` — XF SSBO **64 MiB** (4096 slots). Matched RTX end-of-run: **flushXf 0**; **flushWaitMs 0**; **xfMs −76%** (3346→785); **drawMs −40%**; peakSlots ≈1701; unique_xfb ≈13.8→14.7 (no 60 FPS claim). Tests `scr_a123_*` + **232** regression; MinGW + Wine OK. Softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A123_XF_RING_CAPACITY.md`. Evidence `out/a123_repro/`.

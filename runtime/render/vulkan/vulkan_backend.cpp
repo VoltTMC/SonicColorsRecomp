@@ -4543,17 +4543,21 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
     static const char* s_chainStage = "idle";
     if (s_presentChain < 0)
     {
-        // A4n: SCR_A4M_PRESENT_CHAIN=1 enables *safe* overlap — signal sem + record present
-        // while GPU runs draw, then CPU-wait the draw fence before Acquire/SubmitPresent
-        // (consumes the binary sem via present wait). The A4m "no CPU wait before submit"
-        // mode hung outdoors; that full async path is SCR_A4N_PRESENT_ASYNC=1 only.
-        s_presentChain = EnvFlag("SCR_A4M_PRESENT_CHAIN") || EnvFlag("SCR_A4N_PRESENT_ASYNC");
+        // A124: safe present chain default ON — signal sem + record present while GPU runs
+        // draw, then CPU-wait the draw fence before Acquire/SubmitPresent (A4n fence-join).
+        // SCR_A124_PRESENT_CHAIN=0 restores wait-before-record. Full async remains
+        // SCR_A4N_PRESENT_ASYNC=1 only (still hang-prone outdoors).
+        const char* e124 = std::getenv("SCR_A124_PRESENT_CHAIN");
+        const bool a124 = !(e124 && e124[0] == '0');
+        s_presentChain =
+            (a124 || EnvFlag("SCR_A4M_PRESENT_CHAIN") || EnvFlag("SCR_A4N_PRESENT_ASYNC")) ? 1 : 0;
         if (EnvFlag("SCR_A4N_PRESENT_ASYNC"))
             LOG_INFO("A4n: PRESENT_ASYNC=1 — full draw→present sem chain (experimental)");
         else if (s_presentChain)
-            LOG_INFO("A4n: PRESENT_CHAIN=1 — record-overlap + draw-fence before present submit");
+            LOG_INFO("A124: PRESENT_CHAIN=1 (default) — record-overlap + draw-fence before present "
+                     "submit (set SCR_A124_PRESENT_CHAIN=0 to disable)");
         else
-            LOG_INFO("A4n: present chain off (SCR_A4M_PRESENT_CHAIN=1 for safe overlap)");
+            LOG_INFO("A124: present chain off (SCR_A124_PRESENT_CHAIN=0)");
     }
     if (s_a4mProf < 0) s_a4mProf = EnvFlag("SCR_A4M_PROF") || EnvFlag("SCR_A4N_PROF");
     if (s_chainDiag < 0) s_chainDiag = EnvFlag("SCR_A4N_CHAIN_DIAG");
