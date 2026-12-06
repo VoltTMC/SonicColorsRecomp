@@ -91,7 +91,6 @@ Evidence: `out/a138_repro/`, `out/perf_60fps_tropical/a138/`.
 
 ## Next (A139)
 
-unique_xfb still ≪ 60. Present exclusive CPU is small; next serial targets are
-**drawFlush / A124 fence overlap** and **nestDecode BP flush + draw handlers**.
-Do not return to TEV OnBP or further Present opaque-alpha micro-opts without new
-evidence.
+Done — see `A139_TROPICAL_RESORT_NESTED_GX_AND_DRAW_OVERLAP_OPTIMISATION.md`.
+drawFlush −71% via chunk 256; unique_xfb still ~17. Continue A140 on nestDecode
+BP flush + draw-handler exclusive CPU.

@@ -1,5 +1,17 @@
 # Progress log
 
+## 2026-12-06 — A139: A136 early-submit chunk 256 (default ON)
+
+**Direct `main`.** Nested exclusive profile: `topDecode` ~19 ms/XFB dominates;
+`drawFlush` ~2.6 ms is almost pure A124 fence wait (rotateWait ≈ 0). Shipped
+`SCR_A139_NESTED_DRAW_OPT` — default early-submit chunk **256** (was 512; 128
+regressed unique_xfb). Matched RTX: **drawFlush −71%**; host present ~6.3→~4.3 ms;
+unique_xfb **~17.1→~16.5** (no throughput win — decode still ~19 ms). Softlock
+intermittent; Win/iGPU UNVERIFIED. Tests `scr_a139_*` + 258 regression; MinGW +
+Wine OK. Docs `A139_TROPICAL_RESORT_NESTED_GX_AND_DRAW_OVERLAP_OPTIMISATION.md`.
+Evidence `out/a139_repro/`. **Next (A140):** exclusive nestDecode BP flush + draw
+handlers (not Present/TEV/chunk).
+
 ## 2026-12-06 — A138: PresentXfb OPAQUE opaque-alpha skip + Acquire/WSI (default ON)
 
 **Direct `main`.** Exclusive Present timers: `xfbMs` ~5.3–6.0 ms/XFB but Acquire+record+

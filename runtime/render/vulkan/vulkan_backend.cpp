@@ -378,6 +378,7 @@ int s_vkTexOpt = -1;      // SCR_A121_VK_TEXTURE_OPT
 int s_xfDynSsbo = -1;     // SCR_A125_XF_DYNAMIC_SSBO
 int s_descParamGenSticky = -1; // SCR_A128_DESC_PARAM_GEN_STICKY
 int s_a136EarlySubmit = -1;    // SCR_A136_EARLY_DRAW_SUBMIT
+int s_a139NestedDrawOpt = -1;  // SCR_A139_NESTED_DRAW_OPT — default early chunk 128
 uint32_t s_a136EarlyChunk = 512;
 uint32_t s_drawsInCb = 0;
 NativeShader::IrHashCache s_irHashCache{};
@@ -883,18 +884,39 @@ static bool XfUploadOptEnabled()
     return s_xfUploadOpt != 0;
 }
 
+static bool NestedDrawOptEnabled()
+{
+    if (s_a139NestedDrawOpt < 0)
+    {
+        const char* e = std::getenv("SCR_A139_NESTED_DRAW_OPT");
+        s_a139NestedDrawOpt = (e && e[0] == '0') ? 0 : 1;
+        if (s_a139NestedDrawOpt)
+            LOG_INFO("A139: NESTED_DRAW_OPT=1 (default) — A136 early-submit chunk 256 (was 512) so "
+                     "final A124 fence finishes earlier during nestDecode "
+                     "(set SCR_A139_NESTED_DRAW_OPT=0 for chunk 512; SCR_A136_EARLY_DRAW_CHUNK overrides)");
+        else
+            LOG_INFO("A139: NESTED_DRAW_OPT=0 — A136 early-submit chunk stays 512 (unless CHUNK env set)");
+    }
+    return s_a139NestedDrawOpt != 0;
+}
+
 static bool EarlyDrawSubmitEnabled()
 {
     if (s_a136EarlySubmit < 0)
     {
         const char* e = std::getenv("SCR_A136_EARLY_DRAW_SUBMIT");
         s_a136EarlySubmit = !(e && e[0] == '0') ? 1 : 0;
+        // A139: default chunk 256 when nested-draw opt is on — more GPU/CPU overlap so the
+        // Present A124 join waits less. Explicit SCR_A136_EARLY_DRAW_CHUNK always wins.
+        // (128 cut drawFlush further but unique_xfb regressed from QueueSubmit tax.)
         const char* c = std::getenv("SCR_A136_EARLY_DRAW_CHUNK");
         if (c && c[0])
         {
             const int v = atoi(c);
             if (v >= 64) s_a136EarlyChunk = (uint32_t)v;
         }
+        else if (NestedDrawOptEnabled())
+            s_a136EarlyChunk = 256;
         if (s_a136EarlySubmit)
             LOG_INFO("A136: EARLY_DRAW_SUBMIT=1 (default) — non-blocking mid-frame draw submit "
                      "every {} draws (set SCR_A136_EARLY_DRAW_SUBMIT=0 to disable)",
@@ -5307,6 +5329,11 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
                  EarlyDrawSubmitEnabled() ? 1 : 0, s_stats.earlyDrawSubmit,
                  s_stats.earlyDrawRotateWaitNs / 1e6, s_stats.midFrameFlushes,
                  s_stats.presentDrawFlushNs / 1e6, s_a136EarlyChunk);
+        LOG_INFO("A139-present: opt={} chunk={} earlySub={} rotateWaitMs={:.1f} drawFlushMs={:.1f} "
+                 "fenceReady={}",
+                 NestedDrawOptEnabled() ? 1 : 0, s_a136EarlyChunk, s_stats.earlyDrawSubmit,
+                 s_stats.earlyDrawRotateWaitNs / 1e6, s_stats.presentDrawFlushNs / 1e6,
+                 s_stats.presentFenceReady);
         LOG_INFO("A138-present: opt={} opaqueSkip={} opaqueRec={} acqMs={:.1f} recMs={:.1f} subMs={:.1f} "
                  "drawFlushMs={:.1f} acqReady={}/{} syncSkip={} syncCaps={} composite=0x{:x}",
                  Vk_A138PresentOptEnabled() ? 1 : 0, s_stats.presentOpaqueSkip, s_stats.presentOpaqueRecord,
