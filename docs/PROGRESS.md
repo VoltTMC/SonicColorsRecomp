@@ -1,5 +1,13 @@
 # Progress log
 
+## 2026-12-06 — A132: VB/IB base bind + DrawIndexed offsets (default ON)
+
+**Direct `main`.** Post-A131 `recMs`≈430 from per-draw VB/IB binds. Shipped
+`SCR_A132_GEOM_BASE_BIND` — bind buffers at base once; `firstIndex`/`vertexOffset` carry
+ring placement. Matched RTX: **vbSkip ~98%**; **fallback 0**; **recMs −20%**; **drawMs −3%**;
+unique_xfb ~15.9. Tests `scr_a132_*` + regression; MinGW + Wine OK. Docs
+`A132_GEOM_BASE_BIND.md`. Evidence `out/a132_repro/`.
+
 ## 2026-12-06 — A131: libc memcpy for VB/IB geom uploads (default ON)
 
 **Direct `main`.** Post-A130 outdoor `copyMs`≈600 (`vbCopyMs`≈360) dominated by A5o staged

@@ -31,6 +31,7 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <cstdlib>
 #include <filesystem>
@@ -393,6 +394,7 @@ int s_xfRingOpt = -1;   // SCR_A123_XF_RING
 int s_shaderPipeOpt = -1; // SCR_A5O_VULKAN_SHADER_PIPE_OPT
 int s_geomCopyOpt = -1; // SCR_A5O_VULKAN_GEOMETRY_COPY_OPT
 int s_geomMemcpyOpt = -1; // SCR_A131_GEOM_MEMCPY
+int s_geomBaseBindOpt = -1; // SCR_A132_GEOM_BASE_BIND
 int s_shaderLookupOpt = -1; // SCR_A5P_VULKAN_SHADER_LOOKUP_OPT
 int s_pipelineCacheOpt = -1; // SCR_A5P_VULKAN_PIPELINE_CACHE_OPT
 // A5o: sticky last shader modules / pipeline within the current recording CB.
@@ -432,6 +434,11 @@ VkPipeline s_boundPipe = VK_NULL_HANDLE;
 bool s_haveBoundVp = false;
 VkViewport s_boundVp{};
 bool s_haveBoundSc = false;
+// A132: VB/IB bound at buffer base; per-draw offsets via DrawIndexed.
+VkBuffer s_boundVbBuf = VK_NULL_HANDLE;
+VkBuffer s_boundIbBuf = VK_NULL_HANDLE;
+VkIndexType s_boundIbType = VK_INDEX_TYPE_UINT32;
+bool s_geomBaseBound = false;
 VkRect2D s_boundSc{};
 // A4m GPU timestamp queries (opt-in SCR_A4M_GPU_TS=1).
 constexpr uint32_t kTsQueries = 256; // pairs of begin/end
@@ -725,6 +732,9 @@ static void InvalidateStickyDesc()
     s_boundPipe = VK_NULL_HANDLE;
     s_haveBoundVp = false;
     s_haveBoundSc = false;
+    s_boundVbBuf = VK_NULL_HANDLE;
+    s_boundIbBuf = VK_NULL_HANDLE;
+    s_geomBaseBound = false;
     s_xfPrevBindOff = ~0ull; // A5n: bind-reuse counter is per recording CB
     s_stickyShValid = false;
     s_stickyVsMod = VK_NULL_HANDLE;
@@ -934,6 +944,18 @@ static bool GeomMemcpyEnabled()
             LOG_INFO("A131: GEOM_MEMCPY=1 (default) — libc memcpy for VB/IB uploads (A5o staged loop via =0)");
     }
     return s_geomMemcpyOpt != 0;
+}
+
+static bool GeomBaseBindEnabled()
+{
+    if (s_geomBaseBindOpt < 0)
+    {
+        const char* e = std::getenv("SCR_A132_GEOM_BASE_BIND");
+        s_geomBaseBindOpt = (e && e[0] == '0') ? 0 : 1;
+        if (s_geomBaseBindOpt)
+            LOG_INFO("A132: GEOM_BASE_BIND=1 (default) — bind VB/IB at buffer base; DrawIndexed carries offsets");
+    }
+    return s_geomBaseBindOpt != 0;
 }
 
 static bool ShaderLookupOptEnabled()
@@ -3642,6 +3664,15 @@ void VkGx_LogA131Stats(const char* tag)
              s_stats.geomIbCopyNs / 1e6, s_stats.drawCopyNs / 1e6, s_stats.drawEntryNs / 1e6,
              s_stats.geomCopySmall, s_stats.geomCopyLarge, s_stats.geomMaxCopy);
 }
+bool VkGx_GeomBaseBindEnabled() { return GeomBaseBindEnabled(); }
+void VkGx_LogA132Stats(const char* tag)
+{
+    LOG_INFO("A132-{}: geomBaseBind={} vbSkip={} ibSkip={} vbBase={} ibBase={} fallback={} "
+             "recMs={:.1f} drawMs={:.1f}",
+             tag ? tag : "stats", GeomBaseBindEnabled() ? 1 : 0, s_stats.bindVbSkip, s_stats.bindIbSkip,
+             s_stats.bindVbBase, s_stats.bindIbBase, s_stats.geomBaseBindFallback,
+             s_stats.drawRecordNsEx / 1e6, s_stats.drawEntryNs / 1e6);
+}
 bool VkGx_ShaderPipeOptEnabled() { return ShaderPipeOptEnabled(); }
 bool VkGx_GeomCopyOptEnabled() { return GeomCopyOptEnabled(); }
 bool VkGx_ShaderLookupOptEnabled() { return ShaderLookupOptEnabled(); }
@@ -4367,12 +4398,54 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
     }
     else
         s_stats.bindPipeSkip++;
-    VkDeviceSize off = vbOff;
-    pfn_vkCmdBindVertexBuffers(f->cmd, 0, 1, &f->vb.buf, &off);
     const VkIndexType vkIndexType = (draw.indexType == NativeDraw::IndexType::U16)
                                         ? VK_INDEX_TYPE_UINT16
                                         : VK_INDEX_TYPE_UINT32;
-    pfn_vkCmdBindIndexBuffer(f->cmd, f->ib.buf, ibOff, vkIndexType);
+    const uint32_t idxStride = (vkIndexType == VK_INDEX_TYPE_UINT16) ? 2u : 4u;
+    uint32_t drawFirstIndex = draw.firstIndex;
+    int32_t drawBaseVertex = draw.baseVertex;
+    const bool a132 = GeomBaseBindEnabled();
+    bool usedBaseBind = false;
+    if (a132 && vstride > 0 && (vbOff % vstride) == 0 && (ibOff % idxStride) == 0)
+    {
+        const uint64_t vertOffU = vbOff / vstride;
+        if (vertOffU <= (uint64_t)INT32_MAX)
+        {
+            const VkDeviceSize zero = 0;
+            if (!s_geomBaseBound || s_boundVbBuf != f->vb.buf)
+            {
+                pfn_vkCmdBindVertexBuffers(f->cmd, 0, 1, &f->vb.buf, &zero);
+                s_boundVbBuf = f->vb.buf;
+                s_stats.bindVbBase++;
+            }
+            else
+                s_stats.bindVbSkip++;
+            if (!s_geomBaseBound || s_boundIbBuf != f->ib.buf || s_boundIbType != vkIndexType)
+            {
+                pfn_vkCmdBindIndexBuffer(f->cmd, f->ib.buf, 0, vkIndexType);
+                s_boundIbBuf = f->ib.buf;
+                s_boundIbType = vkIndexType;
+                s_stats.bindIbBase++;
+            }
+            else
+                s_stats.bindIbSkip++;
+            s_geomBaseBound = true;
+            drawFirstIndex = (uint32_t)(ibOff / idxStride) + draw.firstIndex;
+            drawBaseVertex = (int32_t)vertOffU + draw.baseVertex;
+            usedBaseBind = true;
+        }
+    }
+    if (!usedBaseBind)
+    {
+        if (a132) s_stats.geomBaseBindFallback++;
+        VkDeviceSize off = vbOff;
+        pfn_vkCmdBindVertexBuffers(f->cmd, 0, 1, &f->vb.buf, &off);
+        pfn_vkCmdBindIndexBuffer(f->cmd, f->ib.buf, ibOff, vkIndexType);
+        // Offset binds desync base sticky for the rest of the CB.
+        s_boundVbBuf = VK_NULL_HANDLE;
+        s_boundIbBuf = VK_NULL_HANDLE;
+        s_geomBaseBound = false;
+    }
     {
         const uint32_t dynN = XfDynamicSsboEnabled() ? 3u : 2u;
         pfn_vkCmdBindDescriptorSets(f->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeLayout, 0, 1, &drawSet,
@@ -4406,7 +4479,7 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
     else
         s_stats.bindScissorSkip++;
 
-    pfn_vkCmdDrawIndexed(f->cmd, draw.indexCount, draw.instanceCount, draw.firstIndex, draw.baseVertex,
+    pfn_vkCmdDrawIndexed(f->cmd, draw.indexCount, draw.instanceCount, drawFirstIndex, drawBaseVertex,
                          draw.firstInstance);
     s_stats.drawRecordNsEx += MonoNs() - tRec0;
     s_stats.draws++;
@@ -5079,6 +5152,11 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
                  GeomMemcpyEnabled() ? 1 : 0, s_stats.geomVbCopyNs / 1e6, s_stats.geomIbCopyNs / 1e6,
                  s_stats.drawCopyNs / 1e6, s_stats.drawEntryNs / 1e6, s_stats.geomCopySmall,
                  s_stats.geomCopyLarge, s_stats.geomMaxCopy);
+        LOG_INFO("A132-present: geomBaseBind={} vbSkip={} ibSkip={} vbBase={} ibBase={} fallback={} "
+                 "recMs={:.1f} drawMs={:.1f}",
+                 GeomBaseBindEnabled() ? 1 : 0, s_stats.bindVbSkip, s_stats.bindIbSkip, s_stats.bindVbBase,
+                 s_stats.bindIbBase, s_stats.geomBaseBindFallback, s_stats.drawRecordNsEx / 1e6,
+                 s_stats.drawEntryNs / 1e6);
         LOG_INFO("A5o-present: shHashMs={:.1f} shLookMs={:.1f} shCompMs={:.1f} shStickHit={} shStickMiss={} "
                  "pipeKeyMs={:.1f} pipeLookMs={:.1f} pipeCreateMs={:.1f} pipeStickHit={} pipeStickMiss={} "
                  "pipeHit={} pipeMiss={} vbCopyMs={:.1f} ibCopyMs={:.1f} copySmall={} copyLarge={} "

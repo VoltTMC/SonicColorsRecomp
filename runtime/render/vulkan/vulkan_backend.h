@@ -125,6 +125,11 @@ struct VkGxStats
     uint64_t bindPipeSkip = 0;
     uint64_t bindVpSkip = 0;
     uint64_t bindScissorSkip = 0;
+    uint64_t bindVbSkip = 0;   // A132: skipped BindVertexBuffers (base sticky)
+    uint64_t bindIbSkip = 0;   // A132: skipped BindIndexBuffer (base sticky)
+    uint64_t bindVbBase = 0;   // A132: base VB binds issued
+    uint64_t bindIbBase = 0;   // A132: base IB binds issued
+    uint64_t geomBaseBindFallback = 0; // A132: per-draw offset bind (alignment/overflow)
     uint64_t midFrameFlushes = 0;
     uint64_t geomVbBytes = 0;
     uint64_t geomIbBytes = 0;
@@ -248,6 +253,11 @@ void VkGx_LogA130Stats(const char* tag);
 // A131: SCR_A131_GEOM_MEMCPY — libc memcpy for VB/IB ring uploads (replaces A5o staged loop). Default ON.
 bool VkGx_GeomMemcpyEnabled();
 void VkGx_LogA131Stats(const char* tag);
+
+// A132: SCR_A132_GEOM_BASE_BIND — bind VB/IB at buffer base once; DrawIndexed firstIndex/vertexOffset.
+// Default ON.
+bool VkGx_GeomBaseBindEnabled();
+void VkGx_LogA132Stats(const char* tag);
 
 struct VkGxLastDrawInfo
 {
