@@ -174,6 +174,10 @@ struct VkGxStats
     // A119: skipped FNV of interned Program vs/ps when Program* matches last draw
     uint64_t shIrPtrHashSkip = 0;
     uint64_t shIrPtrHashMiss = 0;
+    // A120: descriptor UBO serialize / sticky path diagnostics
+    uint64_t descSerializeNs = 0;   // SerializeVertex/Fragment + dynUbo memcpy (excl. sticky-full)
+    uint64_t descUboBulkCopy = 0;   // bulk layout memcpy into dynUbo
+    uint64_t descBindSkip = 0;      // reserved / diagnostic (bind skip not shipped)
     // A87: sealed NativeShader IR path vs diagnostic GX-key fallback
     uint64_t a87NativeIr = 0;
     uint64_t a87GxFallback = 0;
@@ -205,6 +209,11 @@ void VkGx_ResetStats();
 // A119: SCR_A119_VK_EXEC_OPT — skip FNV IR hashing when interned Program* unchanged. Default ON.
 bool VkGx_VkExecOptEnabled();
 void VkGx_LogA119Stats(const char* tag);
+
+// A120: SCR_A120_VK_DESCRIPTOR_OPT — bulk dynUbo serialize + skip sticky params/bindings
+// bookkeeping (partial DescCacheKey set reuse retained; full sticky traded). Default ON.
+bool VkGx_VkDescriptorOptEnabled();
+void VkGx_LogA120Stats(const char* tag);
 
 struct VkGxLastDrawInfo
 {

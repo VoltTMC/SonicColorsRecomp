@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-06 — A120: Descriptor sticky bookkeeping skip + bulk dynUbo
+
+**Direct `main`.** Post-A119: exclusive `descMs` ~91 ms; sticky full ~2% while partial/miss refreshed ~1 KiB params/bindings every draw. Bulk-only UBO memcpy was neutral. Shipped default-on `SCR_A120_VK_DESCRIPTOR_OPT` — layout-identical dynUbo bulk memcpy + skip sticky params/bindings refresh (partial DescCacheKey set reuse retained; full sticky traded). Matched ~80 Mi RTX: **descMs −26.7%** (90.8→66.5); **drawMs −9.3%**; **execMs −6.5%**; stickyFull=0 under opt; A119 irPtrSkip ≈91.8%; A109–A118 reuse preserved. Tests `scr_a120_*` + **224** regression; MinGW + Wine OK. A105 cyan absent; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A120_VULKAN_DESCRIPTOR_PREPARATION_OPTIMISATION.md`. Evidence `out/a120_repro/`.
+
 ## 2026-12-06 — A119: Skip FNV IR hash on unchanged interned Program*
 
 **Direct `main`.** Post-A118: `execMs` ~821 ms CPU (not GPU); exclusive `drawMs` ~630 ms dominated by `shHashMs` ~174 ms re-FNV of immutable IR every draw despite ~92% sticky module hits. Shipped default-on `SCR_A119_VK_EXEC_OPT` — `ResolveVsPsHashes` reuses vs/ps FNV when sealed `Program*` unchanged. Matched ~80 Mi RTX: **execMs −17.7%** (821→676); **drawMs −22.7%**; **shHashMs −88.3%** (174→20); irPtrSkipPct ≈91.6%; A118–A109 reuse preserved. Tests `scr_a119_*` + **220** regression; MinGW + Wine OK. A105 cyan absent; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A119_VULKAN_DRAW_EXECUTION_OPTIMISATION.md`. Evidence `out/a119_repro/`.

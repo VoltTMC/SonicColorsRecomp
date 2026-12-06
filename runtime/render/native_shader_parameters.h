@@ -109,6 +109,10 @@ void ToLegacyConstants(const Parameters& p, VSConstants& vs, PSConstants& ps);
 
 void SerializeVertex(const VertexParams& in, GpuVertexUbo& out);
 void SerializeFragment(const FragmentParams& in, GpuFragmentUbo& out);
+// A120: write GPU UBOs; bulkLayout=true uses one memcpy when Vertex/FragmentParams
+// match GpuVertexUbo/GpuFragmentUbo (same contract as ValidateGpuLayouts + A118).
+void SerializeVertexInto(const VertexParams& in, GpuVertexUbo& out, bool bulkLayout = false);
+void SerializeFragmentInto(const FragmentParams& in, GpuFragmentUbo& out, bool bulkLayout = false);
 
 // Verify Gpu* member offsets match the documented GLSL/std140 contract.
 bool ValidateGpuLayouts();

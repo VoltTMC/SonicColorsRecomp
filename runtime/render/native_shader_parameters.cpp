@@ -113,32 +113,68 @@ void ToLegacyConstants(const Parameters& p, VSConstants& vs, PSConstants& ps)
     CopyArray(ps.depthParams, p.fragment.depthParams);
 }
 
+void SerializeVertexInto(const VertexParams& in, GpuVertexUbo& out, bool bulkLayout)
+{
+    if (bulkLayout)
+    {
+        static_assert(sizeof(out) == sizeof(in), "GpuVertexUbo↔VertexParams");
+        static_assert(offsetof(GpuVertexUbo, proj) == offsetof(VertexParams, projection), "proj");
+        static_assert(offsetof(GpuVertexUbo, depthp) == offsetof(VertexParams, depthScale), "depth");
+        static_assert(offsetof(GpuVertexUbo, materials) == offsetof(VertexParams, channelMaterials),
+                      "materials");
+        static_assert(offsetof(GpuVertexUbo, pixelOffset) == offsetof(VertexParams, pixelOffset),
+                      "pixelOffset");
+        std::memcpy(&out, &in, sizeof(out));
+    }
+    else
+    {
+        std::memset(&out, 0, sizeof(out));
+        CopyArray2(out.proj, in.projection);
+        CopyArray(out.depthp, in.depthScale);
+        CopyArray2(out.materials, in.channelMaterials);
+        CopyArray(out.pixelOffset, in.pixelOffset);
+    }
+    s_stats.serializeVs++;
+}
+
+void SerializeFragmentInto(const FragmentParams& in, GpuFragmentUbo& out, bool bulkLayout)
+{
+    if (bulkLayout)
+    {
+        static_assert(sizeof(out) == sizeof(in), "GpuFragmentUbo↔FragmentParams");
+        static_assert(offsetof(GpuFragmentUbo, colors) == offsetof(FragmentParams, tevColors), "colors");
+        static_assert(offsetof(GpuFragmentUbo, fogF) == offsetof(FragmentParams, fogParamF), "fogF");
+        static_assert(offsetof(GpuFragmentUbo, depthParams) == offsetof(FragmentParams, depthParams),
+                      "depthParams");
+        std::memcpy(&out, &in, sizeof(out));
+    }
+    else
+    {
+        std::memset(&out, 0, sizeof(out));
+        CopyArray2(out.colors, in.tevColors);
+        CopyArray2(out.konst, in.tevKonst);
+        CopyArray(out.alphaRef, in.alphaRef);
+        CopyArray2(out.texDim, in.textureSize);
+        CopyArray2(out.indScale, in.indTexScale);
+        CopyArray2(out.indMtx, in.indTexMatrix);
+        CopyArray2(out.zBias, in.zTextureBias);
+        CopyArray(out.fogF, in.fogParamF);
+        CopyArray(out.fogI, in.fogParamI);
+        CopyArray(out.fogColor, in.fogColor);
+        CopyArray2(out.fogRange, in.fogRange);
+        CopyArray(out.depthParams, in.depthParams);
+    }
+    s_stats.serializePs++;
+}
+
 void SerializeVertex(const VertexParams& in, GpuVertexUbo& out)
 {
-    std::memset(&out, 0, sizeof(out));
-    CopyArray2(out.proj, in.projection);
-    CopyArray(out.depthp, in.depthScale);
-    CopyArray2(out.materials, in.channelMaterials);
-    CopyArray(out.pixelOffset, in.pixelOffset);
-    s_stats.serializeVs++;
+    SerializeVertexInto(in, out, false);
 }
 
 void SerializeFragment(const FragmentParams& in, GpuFragmentUbo& out)
 {
-    std::memset(&out, 0, sizeof(out));
-    CopyArray2(out.colors, in.tevColors);
-    CopyArray2(out.konst, in.tevKonst);
-    CopyArray(out.alphaRef, in.alphaRef);
-    CopyArray2(out.texDim, in.textureSize);
-    CopyArray2(out.indScale, in.indTexScale);
-    CopyArray2(out.indMtx, in.indTexMatrix);
-    CopyArray2(out.zBias, in.zTextureBias);
-    CopyArray(out.fogF, in.fogParamF);
-    CopyArray(out.fogI, in.fogParamI);
-    CopyArray(out.fogColor, in.fogColor);
-    CopyArray2(out.fogRange, in.fogRange);
-    CopyArray(out.depthParams, in.depthParams);
-    s_stats.serializePs++;
+    SerializeFragmentInto(in, out, false);
 }
 
 bool ValidateGpuLayouts()

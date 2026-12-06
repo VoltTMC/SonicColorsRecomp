@@ -363,6 +363,7 @@ int s_drawOpt = -1; // SCR_A5L_VULKAN_DRAW_OPT
 int s_a5lStickyDesc = -1; // SCR_A81_A5L_STICKY_DESC
 int s_a5lBindSkip = -1;   // SCR_A81_A5L_BIND_SKIP
 int s_vkExecOpt = -1;     // SCR_A119_VK_EXEC_OPT
+int s_vkDescOpt = -1;     // SCR_A120_VK_DESCRIPTOR_OPT
 NativeShader::IrHashCache s_irHashCache{};
 int s_geomStreamOpt = -1; // SCR_A5M_VULKAN_GEOMETRY_STREAM_OPT
 int s_xfUploadOpt = -1; // SCR_A5N_VULKAN_XF_UPLOAD_OPT
@@ -724,6 +725,19 @@ static bool VkExecOptEnabled()
             LOG_INFO("A119: VK_EXEC_OPT=1 (default) — skip FNV IR hash when interned Program* unchanged");
     }
     return s_vkExecOpt != 0;
+}
+
+static bool VkDescriptorOptEnabled()
+{
+    if (s_vkDescOpt < 0)
+    {
+        const char* e = std::getenv("SCR_A120_VK_DESCRIPTOR_OPT");
+        s_vkDescOpt = (e && e[0] == '0') ? 0 : 1;
+        if (s_vkDescOpt)
+            LOG_INFO("A120: VK_DESCRIPTOR_OPT=1 (default) — bulk dynUbo serialize + skip "
+                     "sticky params/bindings refresh (partial set reuse retained)");
+    }
+    return s_vkDescOpt != 0;
 }
 
 // A81: when A5l is on, sticky descriptor reuse can be disabled independently.
@@ -2192,9 +2206,12 @@ static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView view
     }
 
     const bool a5lSticky = A5lStickyDescEnabled();
-    // A5l full sticky: XF + views/samps + native params + A7p host bindings → reuse.
-    if (a5lSticky && s_stickyDesc.valid && s_stickyDesc.key == key && batch.hasShaderParams &&
-        s_stickyDesc.params == batch.shaderParams &&
+    const bool descOpt = VkDescriptorOptEnabled();
+    // A5l full sticky: XF + views/samps + native params + A7p host bindings → reuse set and
+    // dynOffs (skip UBO write). A120 opt skips params/bindings bookkeeping (~1 KiB/draw) and
+    // therefore never takes full sticky — partial sticky (key-only set reuse) remains.
+    if (!descOpt && a5lSticky && s_stickyDesc.valid && s_stickyDesc.key == key &&
+        batch.hasShaderParams && s_stickyDesc.params == batch.shaderParams &&
         (!batch.resourceBindings.sealed || s_stickyDesc.bindings == batch.resourceBindings))
     {
         outSet = s_stickyDesc.set;
@@ -2221,12 +2238,30 @@ static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView view
         return false;
     }
     // A7o: serialize native parameters into explicit GPU UBO layouts (no VSConstants memcpy).
-    NativeShader::GpuVertexUbo vsGpu{};
-    NativeShader::GpuFragmentUbo psGpu{};
-    NativeShader::SerializeVertex(batch.shaderParams.vertex, vsGpu);
-    NativeShader::SerializeFragment(batch.shaderParams.fragment, psGpu);
-    memcpy((uint8_t*)s_dynUbo.mapped + vsOff, &vsGpu, sizeof(vsGpu));
-    memcpy((uint8_t*)s_dynUbo.mapped + psOff, &psGpu, sizeof(psGpu));
+    // A120: VertexParams/FragmentParams are layout-identical to Gpu*Ubo — bulk memcpy into
+    // the mapped dynUbo slot (skips stack temps + field-wise Serialize + second copy).
+    const uint64_t tSer0 = MonoNs();
+    uint8_t* dynBase = (uint8_t*)s_dynUbo.mapped;
+    if (descOpt)
+    {
+        static_assert(sizeof(NativeShader::GpuVertexUbo) == sizeof(NativeShader::VertexParams),
+                      "GpuVertexUbo↔VertexParams");
+        static_assert(sizeof(NativeShader::GpuFragmentUbo) == sizeof(NativeShader::FragmentParams),
+                      "GpuFragmentUbo↔FragmentParams");
+        std::memcpy(dynBase + vsOff, &batch.shaderParams.vertex, sizeof(NativeShader::GpuVertexUbo));
+        std::memcpy(dynBase + psOff, &batch.shaderParams.fragment, sizeof(NativeShader::GpuFragmentUbo));
+        s_stats.descUboBulkCopy++;
+    }
+    else
+    {
+        NativeShader::GpuVertexUbo vsGpu{};
+        NativeShader::GpuFragmentUbo psGpu{};
+        NativeShader::SerializeVertex(batch.shaderParams.vertex, vsGpu);
+        NativeShader::SerializeFragment(batch.shaderParams.fragment, psGpu);
+        std::memcpy(dynBase + vsOff, &vsGpu, sizeof(vsGpu));
+        std::memcpy(dynBase + psOff, &psGpu, sizeof(psGpu));
+    }
+    s_stats.descSerializeNs += MonoNs() - tSer0;
     s_dynUboPos = slotEnd;
     s_lastDynOffs[0] = (uint32_t)vsOff;
     s_lastDynOffs[1] = (uint32_t)psOff;
@@ -2238,8 +2273,12 @@ static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView view
         outSet = s_stickyDesc.set;
         s_stickyDesc.dynOffs[0] = s_lastDynOffs[0];
         s_stickyDesc.dynOffs[1] = s_lastDynOffs[1];
-        s_stickyDesc.params = batch.shaderParams;
-        if (batch.resourceBindings.sealed) s_stickyDesc.bindings = batch.resourceBindings;
+        // A120: skip ~1 KiB params/bindings sticky refresh (only needed for full sticky).
+        if (!descOpt)
+        {
+            s_stickyDesc.params = batch.shaderParams;
+            if (batch.resourceBindings.sealed) s_stickyDesc.bindings = batch.resourceBindings;
+        }
         s_stats.descStickyPartial++;
         return true;
     }
@@ -2258,8 +2297,11 @@ static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView view
                 s_stickyDesc.set = it->second;
                 s_stickyDesc.dynOffs[0] = s_lastDynOffs[0];
                 s_stickyDesc.dynOffs[1] = s_lastDynOffs[1];
-                s_stickyDesc.params = batch.shaderParams;
-                if (batch.resourceBindings.sealed) s_stickyDesc.bindings = batch.resourceBindings;
+                if (!descOpt)
+                {
+                    s_stickyDesc.params = batch.shaderParams;
+                    if (batch.resourceBindings.sealed) s_stickyDesc.bindings = batch.resourceBindings;
+                }
             }
             return true;
         }
@@ -2330,8 +2372,11 @@ static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView view
         s_stickyDesc.set = set;
         s_stickyDesc.dynOffs[0] = s_lastDynOffs[0];
         s_stickyDesc.dynOffs[1] = s_lastDynOffs[1];
-        s_stickyDesc.params = batch.shaderParams;
-        if (batch.resourceBindings.sealed) s_stickyDesc.bindings = batch.resourceBindings;
+        if (!descOpt)
+        {
+            s_stickyDesc.params = batch.shaderParams;
+            if (batch.resourceBindings.sealed) s_stickyDesc.bindings = batch.resourceBindings;
+        }
     }
     outSet = set;
     return true;
@@ -4784,6 +4829,7 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
     {
         GfxNative_LogStats("present");
         VkGx_LogA119Stats("present");
+        VkGx_LogA120Stats("present");
     }
     ResetFrameDescriptors();
     s_dynUboPos = 0;
@@ -4961,6 +5007,23 @@ void VkGx_LogA119Stats(const char* tag)
              s_stats.drawRecordNsEx / 1e6, s_stats.drawXfNs / 1e6, s_stats.drawPipeNs / 1e6,
              s_stats.drawFlushWaitNs / 1e6, s_stats.bindPipeSkip, s_stats.bindVpSkip,
              s_stats.bindScissorSkip, s_stats.descStickyFull, s_stats.descStickyPartial, s_stats.draws);
+}
+
+bool VkGx_VkDescriptorOptEnabled() { return VkDescriptorOptEnabled(); }
+
+void VkGx_LogA120Stats(const char* tag)
+{
+    const uint64_t stickyOps =
+        s_stats.descStickyFull + s_stats.descStickyPartial + s_stats.descStickyMiss;
+    LOG_INFO("A120-{}: descMs={:.1f} serMs={:.1f} allocMs={:.1f} updateMs={:.1f} "
+             "stickyFull={} stickyPart={} stickyMiss={} stickyFullPct={:.1f}% "
+             "descUp={} uboBulk={} drawMs={:.1f} execDrawMs={:.1f} draws={}",
+             tag ? tag : "stats", s_stats.drawDescNs / 1e6, s_stats.descSerializeNs / 1e6,
+             s_stats.descAllocNs / 1e6, s_stats.descUpdateNs / 1e6, s_stats.descStickyFull,
+             s_stats.descStickyPartial, s_stats.descStickyMiss,
+             stickyOps ? (100.0 * (double)s_stats.descStickyFull / (double)stickyOps) : 0.0,
+             s_stats.descUpdates, s_stats.descUboBulkCopy, s_stats.drawEntryNs / 1e6,
+             s_stats.drawEntryNs / 1e6, s_stats.draws);
 }
 
 VkGxLastDrawInfo VkGx_LastDrawInfo() { return s_lastDraw; }

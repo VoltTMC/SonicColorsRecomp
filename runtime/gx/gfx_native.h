@@ -121,6 +121,10 @@ bool GfxNative_MatSealOptEnabled();
 // interned Program* is unchanged from the previous draw. Default ON.
 bool GfxNative_VkExecOptEnabled();
 
+// A120: SCR_A120_VK_DESCRIPTOR_OPT — bulk layout-identical dynUbo serialize + skip
+// sticky params/bindings refresh (partial set reuse retained). Default ON.
+bool GfxNative_VkDescriptorOptEnabled();
+
 // A83/A85/A93: canonical indexed-XF command both paths produce before native apply.
 // Direct: EnqueueIndexedXfCmd / EnqueueXfIdx. FIFO/DL: LoadIndexedXF → MakeFromFifo.
 // A93: CP base/stride/guestEa are filled by ResolveIndexedXfCp at ordered apply time

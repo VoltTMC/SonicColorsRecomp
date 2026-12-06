@@ -77,6 +77,7 @@ int s_retainReuse = -1;  // A116 SCR_A116_RETAIN_REUSE
 int s_packetCopyOpt = -1; // A117 SCR_A117_PACKET_COPY_OPT
 int s_matSealOpt = -1;    // A118 SCR_A118_MATERIAL_SEAL_OPT
 int s_vkExecOpt = -1;     // A119 SCR_A119_VK_EXEC_OPT (mirrors VkGx; logged here for parity)
+int s_vkDescOpt = -1;     // A120 SCR_A120_VK_DESCRIPTOR_OPT
 int s_prof = -1;
 int s_decodeProf = -1;
 
@@ -312,6 +313,14 @@ void EnsureFlags()
         s_vkExecOpt = (e && e[0] == '0') ? 0 : 1;
         if (s_vkExecOpt)
             LOG_INFO("A119: VK_EXEC_OPT=1 (default) — skip FNV IR hash when interned Program* unchanged");
+    }
+    if (s_vkDescOpt < 0)
+    {
+        const char* e = std::getenv("SCR_A120_VK_DESCRIPTOR_OPT");
+        s_vkDescOpt = (e && e[0] == '0') ? 0 : 1;
+        if (s_vkDescOpt)
+            LOG_INFO("A120: VK_DESCRIPTOR_OPT=1 (default) — bulk dynUbo serialize + skip "
+                     "sticky params/bindings refresh (partial set reuse retained)");
     }
     if (s_prof < 0)
     {
@@ -825,6 +834,12 @@ bool GfxNative_VkExecOptEnabled()
 {
     EnsureFlags();
     return s_vkExecOpt != 0;
+}
+
+bool GfxNative_VkDescriptorOptEnabled()
+{
+    EnsureFlags();
+    return s_vkDescOpt != 0;
 }
 
 bool GfxNative_ProfEnabled()
