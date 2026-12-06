@@ -392,6 +392,7 @@ int s_xfDirtyPatchOpt = -1; // SCR_A130_XF_DIRTY_PATCH
 int s_xfRingOpt = -1;   // SCR_A123_XF_RING
 int s_shaderPipeOpt = -1; // SCR_A5O_VULKAN_SHADER_PIPE_OPT
 int s_geomCopyOpt = -1; // SCR_A5O_VULKAN_GEOMETRY_COPY_OPT
+int s_geomMemcpyOpt = -1; // SCR_A131_GEOM_MEMCPY
 int s_shaderLookupOpt = -1; // SCR_A5P_VULKAN_SHADER_LOOKUP_OPT
 int s_pipelineCacheOpt = -1; // SCR_A5P_VULKAN_PIPELINE_CACHE_OPT
 // A5o: sticky last shader modules / pipeline within the current recording CB.
@@ -923,6 +924,18 @@ static bool GeomCopyOptEnabled()
     return s_geomCopyOpt != 0;
 }
 
+static bool GeomMemcpyEnabled()
+{
+    if (s_geomMemcpyOpt < 0)
+    {
+        const char* e = std::getenv("SCR_A131_GEOM_MEMCPY");
+        s_geomMemcpyOpt = (e && e[0] == '0') ? 0 : 1;
+        if (s_geomMemcpyOpt)
+            LOG_INFO("A131: GEOM_MEMCPY=1 (default) — libc memcpy for VB/IB uploads (A5o staged loop via =0)");
+    }
+    return s_geomMemcpyOpt != 0;
+}
+
 static bool ShaderLookupOptEnabled()
 {
     if (s_shaderLookupOpt < 0)
@@ -1441,10 +1454,11 @@ static uint64_t HashKeyBytes(const void* p, size_t n)
     return h;
 }
 
-// A5o geom: copy n bytes; for large n use 8-byte chunks then tail (dst/src may be unaligned).
+// A131: default libc memcpy for VB/IB. A5o staged 32-byte loop retained behind
+// SCR_A131_GEOM_MEMCPY=0 (with SCR_A5O_VULKAN_GEOMETRY_COPY_OPT=1) for A/B compare only.
 static void CopyGeomBytes(void* dst, const void* src, size_t n)
 {
-    if (!GeomCopyOptEnabled() || n < 256)
+    if (GeomMemcpyEnabled() || !GeomCopyOptEnabled() || n < 256)
     {
         memcpy(dst, src, n);
         return;
@@ -3619,6 +3633,15 @@ void VkGx_LogA130Stats(const char* tag)
              s_stats.drawXfNs / 1e6, s_stats.xfUploads, s_stats.xfBytesUploaded / (1024.0 * 1024.0),
              XfDirtyPatchEnabled() ? 1 : 0);
 }
+bool VkGx_GeomMemcpyEnabled() { return GeomMemcpyEnabled(); }
+void VkGx_LogA131Stats(const char* tag)
+{
+    LOG_INFO("A131-{}: geomMemcpy={} vbCopyMs={:.1f} ibCopyMs={:.1f} copyMs={:.1f} drawMs={:.1f} "
+             "copySmall={} copyLarge={} maxCopy={}",
+             tag ? tag : "stats", GeomMemcpyEnabled() ? 1 : 0, s_stats.geomVbCopyNs / 1e6,
+             s_stats.geomIbCopyNs / 1e6, s_stats.drawCopyNs / 1e6, s_stats.drawEntryNs / 1e6,
+             s_stats.geomCopySmall, s_stats.geomCopyLarge, s_stats.geomMaxCopy);
+}
 bool VkGx_ShaderPipeOptEnabled() { return ShaderPipeOptEnabled(); }
 bool VkGx_GeomCopyOptEnabled() { return GeomCopyOptEnabled(); }
 bool VkGx_ShaderLookupOptEnabled() { return ShaderLookupOptEnabled(); }
@@ -5051,6 +5074,11 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
                  s_stats.xfShadowFullCopies, s_stats.xfHostCopyBytes / (1024.0 * 1024.0),
                  s_stats.xfMemcpyNs / 1e6, s_stats.drawXfNs / 1e6, s_stats.xfUploads,
                  s_stats.xfBytesUploaded / (1024.0 * 1024.0), XfDirtyPatchEnabled() ? 1 : 0);
+        LOG_INFO("A131-present: geomMemcpy={} vbCopyMs={:.1f} ibCopyMs={:.1f} copyMs={:.1f} "
+                 "drawMs={:.1f} copySmall={} copyLarge={} maxCopy={}",
+                 GeomMemcpyEnabled() ? 1 : 0, s_stats.geomVbCopyNs / 1e6, s_stats.geomIbCopyNs / 1e6,
+                 s_stats.drawCopyNs / 1e6, s_stats.drawEntryNs / 1e6, s_stats.geomCopySmall,
+                 s_stats.geomCopyLarge, s_stats.geomMaxCopy);
         LOG_INFO("A5o-present: shHashMs={:.1f} shLookMs={:.1f} shCompMs={:.1f} shStickHit={} shStickMiss={} "
                  "pipeKeyMs={:.1f} pipeLookMs={:.1f} pipeCreateMs={:.1f} pipeStickHit={} pipeStickMiss={} "
                  "pipeHit={} pipeMiss={} vbCopyMs={:.1f} ibCopyMs={:.1f} copySmall={} copyLarge={} "

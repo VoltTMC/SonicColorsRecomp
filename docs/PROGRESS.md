@@ -1,5 +1,13 @@
 # Progress log
 
+## 2026-12-06 — A131: libc memcpy for VB/IB geom uploads (default ON)
+
+**Direct `main`.** Post-A130 outdoor `copyMs`≈600 (`vbCopyMs`≈360) dominated by A5o staged
+32-byte `CopyGeomBytes`. Shipped `SCR_A131_GEOM_MEMCPY` — libc memcpy default; staged loop
+opt-out only. Matched RTX: **vbCopyMs −39%**; **copyMs −23%**; **drawMs −5%**; unique_xfb ~15.9.
+Tests `scr_a131_*` + regression; MinGW + Wine OK. Docs `A131_GEOM_MEMCPY.md`. Evidence
+`out/a131_repro/`.
+
 ## 2026-12-06 — A130: XF shadow dirty-range patch (default ON)
 
 **Direct `main`.** Outdoor TR `xfMs` dominated by dual full XF memcpy (~6.6 KiB ×2) while dirty

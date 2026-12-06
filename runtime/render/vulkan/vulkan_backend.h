@@ -245,6 +245,10 @@ void VkGx_LogA128Stats(const char* tag);
 bool VkGx_XfDirtyPatchEnabled();
 void VkGx_LogA130Stats(const char* tag);
 
+// A131: SCR_A131_GEOM_MEMCPY — libc memcpy for VB/IB ring uploads (replaces A5o staged loop). Default ON.
+bool VkGx_GeomMemcpyEnabled();
+void VkGx_LogA131Stats(const char* tag);
+
 struct VkGxLastDrawInfo
 {
     uint64_t drawId = 0;
