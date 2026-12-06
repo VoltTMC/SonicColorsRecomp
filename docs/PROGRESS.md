@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-06 — A129: desc bind skip (REJECTED — ~0.6% hit rate)
+
+**Direct `main` (doc only).** Skip redundant `vkCmdBindDescriptorSets` when set+dynOffs match. Hit rate ~15k/2.4M; recMs/drawMs flat. **Reverted**. Evidence `out/a129_repro/`. Docs `A129_DESC_BIND_SKIP_REJECTED.md`.
+
 ## 2026-12-06 — A128: desc full sticky via sealed paramGeneration
 
 **Direct `main`.** A127 hash tax cancelled UBO savings. Shipped default-on `SCR_A128_DESC_PARAM_GEN_STICKY` — mint/copy `paramGeneration` at material seal; Vulkan full sticky is a uint64 compare under A120+A125. Matched warm RTX: **stickyFullPct ~45.5%**; **uboBulk −46%**; **serMs −44%**; **descMs −23%**; **drawMs ~−5%**; unique_xfb noise. Tests `scr_a128_*` + **238** regression; MinGW + Wine OK. Softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A128_DESC_PARAM_GEN_STICKY.md`. Evidence `out/a128_repro/`.
