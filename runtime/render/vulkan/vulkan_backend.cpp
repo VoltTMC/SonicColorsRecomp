@@ -318,6 +318,7 @@ VkGxLastDrawInfo s_lastDraw{}; // A5q DRAW_DUMP snapshot
 // host-visible XF ring while the GPU may be sampling it (avoids read/read contention).
 alignas(16) uint8_t s_xfLastCpu[kXfSlotBytes]{};
 // A4n: descriptor reuse for (XF offset + 8× image/sampler); VS/PS via dynamic UBO offsets.
+// A125: when XF is STORAGE_BUFFER_DYNAMIC, xfOff is bind-time only — key ignores it.
 struct DescCacheKey
 {
     VkDeviceSize xfOff = 0;
@@ -353,7 +354,8 @@ struct StickyDesc
     bool valid = false;
     DescCacheKey key{};
     VkDescriptorSet set = VK_NULL_HANDLE;
-    uint32_t dynOffs[2]{};
+    // A125: [xf, vs, ps] when dynamic XF SSBO; else [vs, ps] in [0],[1].
+    uint32_t dynOffs[3]{};
     NativeShader::Parameters params{};
     NativeResource::Bindings bindings{};
 };
@@ -367,6 +369,7 @@ int s_a5lBindSkip = -1;   // SCR_A81_A5L_BIND_SKIP
 int s_vkExecOpt = -1;     // SCR_A119_VK_EXEC_OPT
 int s_vkDescOpt = -1;     // SCR_A120_VK_DESCRIPTOR_OPT
 int s_vkTexOpt = -1;      // SCR_A121_VK_TEXTURE_OPT
+int s_xfDynSsbo = -1;     // SCR_A125_XF_DYNAMIC_SSBO
 NativeShader::IrHashCache s_irHashCache{};
 // A121: CB-local sticky image-view + sampler per texmap (skips texCache/sampler map find).
 struct StickyTexSlot
@@ -775,6 +778,23 @@ static bool VkTextureOptEnabled()
     return s_vkTexOpt != 0;
 }
 
+// A125: XF SSBO as STORAGE_BUFFER_DYNAMIC — bind-time slot offset; DescCacheKey ignores xfOff
+// so sticky/partial set reuse survives consecutive XF uploads (views/samps stable).
+static bool XfDynamicSsboEnabled()
+{
+    if (s_xfDynSsbo < 0)
+    {
+        const char* e = std::getenv("SCR_A125_XF_DYNAMIC_SSBO");
+        s_xfDynSsbo = (e && e[0] == '0') ? 0 : 1;
+        if (s_xfDynSsbo)
+            LOG_INFO("A125: XF_DYNAMIC_SSBO=1 (default) — STORAGE_BUFFER_DYNAMIC XF + "
+                     "DescCacheKey without xfOff (set SCR_A125_XF_DYNAMIC_SSBO=0 to disable)");
+        else
+            LOG_INFO("A125: XF_DYNAMIC_SSBO=0 — static XF SSBO offset in descriptor");
+    }
+    return s_xfDynSsbo != 0;
+}
+
 // A81: when A5l is on, sticky descriptor reuse can be disabled independently.
 static bool A5lStickyDescEnabled()
 {
@@ -994,7 +1014,8 @@ struct ScrPipeCacheFileHdr
 #pragma pack(pop)
 static_assert(sizeof(ScrPipeCacheFileHdr) == 8 + 4 * 4 + VK_UUID_SIZE * 2 + 8, "pipe cache hdr layout");
 
-constexpr uint32_t kScrPipeCacheVersion = 1;
+// A125 bumps version: DSL XF binding STORAGE_BUFFER → STORAGE_BUFFER_DYNAMIC.
+constexpr uint32_t kScrPipeCacheVersion = 2;
 
 static std::filesystem::path PipelineCachePath()
 {
@@ -2257,7 +2278,7 @@ static bool UploadTex(const GfxTexBind& t, VkImageView& outView, std::string& er
 static bool s_allocNeedFlush = false;
 
 // Out-params for BindDescriptorSets dynamic offsets (VS then PS).
-static uint32_t s_lastDynOffs[2]{};
+static uint32_t s_lastDynOffs[3]{}; // A125: [xf,vs,ps] when dyn XF; else [vs,ps]
 
 static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView views[8], VkSampler samps[8],
                                  VkDescriptorSet& outSet, std::string& error)
@@ -2279,8 +2300,10 @@ static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView view
     constexpr VkDeviceSize kUboAlign = 256;
     auto alignUbo = [](VkDeviceSize v) { return (v + kUboAlign - 1) / kUboAlign * kUboAlign; };
 
+    const bool xfDyn = XfDynamicSsboEnabled();
     DescCacheKey key{};
-    key.xfOff = s_xfBindOffset;
+    // A125: XF offset is bind-time dynamic — omit from set identity.
+    key.xfOff = xfDyn ? 0 : s_xfBindOffset;
     for (int i = 0; i < 8; i++)
     {
         key.views[i] = views[i];
@@ -2297,8 +2320,17 @@ static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView view
         (!batch.resourceBindings.sealed || s_stickyDesc.bindings == batch.resourceBindings))
     {
         outSet = s_stickyDesc.set;
-        s_lastDynOffs[0] = s_stickyDesc.dynOffs[0];
-        s_lastDynOffs[1] = s_stickyDesc.dynOffs[1];
+        if (xfDyn)
+        {
+            s_lastDynOffs[0] = (uint32_t)s_xfBindOffset;
+            s_lastDynOffs[1] = s_stickyDesc.dynOffs[1];
+            s_lastDynOffs[2] = s_stickyDesc.dynOffs[2];
+        }
+        else
+        {
+            s_lastDynOffs[0] = s_stickyDesc.dynOffs[0];
+            s_lastDynOffs[1] = s_stickyDesc.dynOffs[1];
+        }
         s_stats.descStickyFull++;
         return true;
     }
@@ -2345,16 +2377,27 @@ static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView view
     }
     s_stats.descSerializeNs += MonoNs() - tSer0;
     s_dynUboPos = slotEnd;
-    s_lastDynOffs[0] = (uint32_t)vsOff;
-    s_lastDynOffs[1] = (uint32_t)psOff;
+    if (xfDyn)
+    {
+        s_lastDynOffs[0] = (uint32_t)s_xfBindOffset;
+        s_lastDynOffs[1] = (uint32_t)vsOff;
+        s_lastDynOffs[2] = (uint32_t)psOff;
+    }
+    else
+    {
+        s_lastDynOffs[0] = (uint32_t)vsOff;
+        s_lastDynOffs[1] = (uint32_t)psOff;
+    }
     s_stats.descAllocNs += MonoNs() - tAlloc0;
 
     // A5l partial sticky: same XF+textures → reuse set; new dynamic UBO offsets only.
+    // A125: key ignores xfOff, so this hits across XF slot uploads when views/samps match.
     if (a5lSticky && s_stickyDesc.valid && s_stickyDesc.key == key)
     {
         outSet = s_stickyDesc.set;
         s_stickyDesc.dynOffs[0] = s_lastDynOffs[0];
         s_stickyDesc.dynOffs[1] = s_lastDynOffs[1];
+        s_stickyDesc.dynOffs[2] = s_lastDynOffs[2];
         // A120: skip ~1 KiB params/bindings sticky refresh (only needed for full sticky).
         if (!descOpt)
         {
@@ -2379,6 +2422,7 @@ static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView view
                 s_stickyDesc.set = it->second;
                 s_stickyDesc.dynOffs[0] = s_lastDynOffs[0];
                 s_stickyDesc.dynOffs[1] = s_lastDynOffs[1];
+                s_stickyDesc.dynOffs[2] = s_lastDynOffs[2];
                 if (!descOpt)
                 {
                     s_stickyDesc.params = batch.shaderParams;
@@ -2400,7 +2444,8 @@ static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView view
 
     VkDescriptorBufferInfo xf{};
     xf.buffer = s_xfBuf.buf;
-    xf.offset = s_xfBindOffset;
+    // A125: offset=0 + dynamic bind; legacy: bake s_xfBindOffset into the set.
+    xf.offset = xfDyn ? 0 : s_xfBindOffset;
     // Bind the full 16 KiB slot. A4n may only memcpy 0x680 floats into the slot, but
     // unsized SSBO reads past that must stay in-range — a tight 0x680 descriptor hung
     // the GPU during TR1 load (watchdog, no Validation Error).
@@ -2429,7 +2474,8 @@ static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView view
         writes[i].dstSet = set;
         writes[i].dstBinding = (uint32_t)i;
     }
-    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[0].descriptorType =
+        xfDyn ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     writes[0].descriptorCount = 1;
     writes[0].pBufferInfo = &xf;
     writes[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
@@ -2454,6 +2500,7 @@ static bool AllocDrawDescriptors(const NativeDrawPacket& batch, VkImageView view
         s_stickyDesc.set = set;
         s_stickyDesc.dynOffs[0] = s_lastDynOffs[0];
         s_stickyDesc.dynOffs[1] = s_lastDynOffs[1];
+        s_stickyDesc.dynOffs[2] = s_lastDynOffs[2];
         if (!descOpt)
         {
             s_stickyDesc.params = batch.shaderParams;
@@ -3067,6 +3114,7 @@ bool VkGx_Init(const VkGxInitOptions& opt, std::string& error)
         NativeShader::Program emptyProg{};
         NativeResource::Layout colorsLayout = NativeResource::FromProgram(emptyProg);
         s_a7pDslLayout = NativeResource::Intern(colorsLayout);
+        const bool xfDyn = XfDynamicSsboEnabled();
         VkDescriptorSetLayoutBinding binds[8]{};
         uint32_t bindCount = 0;
         for (uint8_t i = 0; i < colorsLayout.slotCount && i < 8; i++)
@@ -3078,7 +3126,9 @@ bool VkGx_Init(const VkGxInitOptions& opt, std::string& error)
             switch (sl.kind)
             {
             case NativeResource::Kind::StorageBuffer:
-                b.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                // A125: map host StorageBuffer XF slot to STORAGE_BUFFER_DYNAMIC.
+                b.descriptorType = xfDyn ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC
+                                         : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
                 break;
             case NativeResource::Kind::UniformBufferDynamic:
                 b.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
@@ -3111,7 +3161,8 @@ bool VkGx_Init(const VkGxInitOptions& opt, std::string& error)
         }
         constexpr uint32_t kDescSets = 32768; // A4d: heavy title frames can exceed 4k draws
         VkDescriptorPoolSize sizes[3] = {
-            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kDescSets },
+            { xfDyn ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+              kDescSets },
             { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, kDescSets * 2 },
             { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kDescSets * 8 },
         };
@@ -4225,8 +4276,11 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
                                         ? VK_INDEX_TYPE_UINT16
                                         : VK_INDEX_TYPE_UINT32;
     pfn_vkCmdBindIndexBuffer(f->cmd, f->ib.buf, ibOff, vkIndexType);
-    pfn_vkCmdBindDescriptorSets(f->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeLayout, 0, 1, &drawSet, 2,
-                                s_lastDynOffs);
+    {
+        const uint32_t dynN = XfDynamicSsboEnabled() ? 3u : 2u;
+        pfn_vkCmdBindDescriptorSets(f->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeLayout, 0, 1, &drawSet,
+                                    dynN, s_lastDynOffs);
+    }
 
     VkViewport vp{};
     vp.x = packet.viewport.x;
@@ -4952,6 +5006,7 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
         VkGx_LogA119Stats("present");
         VkGx_LogA120Stats("present");
         VkGx_LogA121Stats("present");
+        VkGx_LogA125Stats("present");
     }
     ResetFrameDescriptors();
     s_dynUboPos = 0;
@@ -5163,6 +5218,20 @@ void VkGx_LogA121Stats(const char* tag)
              s_stats.texCacheHits, s_stats.texCacheHashMiss, s_stats.texUploads,
              s_stats.texEfbLookups, s_stats.drawDescNs / 1e6, s_stats.drawEntryNs / 1e6,
              s_stats.draws);
+}
+
+bool VkGx_XfDynamicSsboEnabled() { return XfDynamicSsboEnabled(); }
+
+void VkGx_LogA125Stats(const char* tag)
+{
+    const uint64_t stickyOps =
+        s_stats.descStickyFull + s_stats.descStickyPartial + s_stats.descStickyMiss;
+    LOG_INFO("A125-{}: xfDyn={} descMs={:.1f} updateMs={:.1f} stickyPart={} stickyMiss={} "
+             "stickyPartPct={:.1f}% descUp={} descHit={} drawMs={:.1f} draws={}",
+             tag ? tag : "stats", XfDynamicSsboEnabled() ? 1 : 0, s_stats.drawDescNs / 1e6,
+             s_stats.descUpdateNs / 1e6, s_stats.descStickyPartial, s_stats.descStickyMiss,
+             stickyOps ? (100.0 * (double)s_stats.descStickyPartial / (double)stickyOps) : 0.0,
+             s_stats.descUpdates, s_stats.descCacheHits, s_stats.drawEntryNs / 1e6, s_stats.draws);
 }
 
 VkGxLastDrawInfo VkGx_LastDrawInfo() { return s_lastDraw; }

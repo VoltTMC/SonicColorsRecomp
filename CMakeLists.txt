@@ -2514,6 +2514,23 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A125: XF STORAGE_BUFFER_DYNAMIC + DescCacheKey without xfOff.
+    foreach(a125_t scr_a125_xf_dynamic_ssbo_test
+                   scr_a125_defaults_on_test)
+        string(REPLACE "scr_" "" a125_dir "${a125_t}")
+        add_executable(${a125_t} EXCLUDE_FROM_ALL tools/${a125_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a125_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a125_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a125_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A115: geom/draw-command/assemble sealed-input fast path.
     set(SCR_A115_SEAL_SRCS
         runtime/gx/native_render.cpp

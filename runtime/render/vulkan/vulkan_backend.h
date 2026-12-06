@@ -227,6 +227,11 @@ void VkGx_LogA120Stats(const char* tag);
 bool VkGx_VkTextureOptEnabled();
 void VkGx_LogA121Stats(const char* tag);
 
+// A125: SCR_A125_XF_DYNAMIC_SSBO — XF as STORAGE_BUFFER_DYNAMIC; DescCacheKey omits xfOff
+// so sticky/partial descriptor reuse survives XF ring slot changes. Default ON.
+bool VkGx_XfDynamicSsboEnabled();
+void VkGx_LogA125Stats(const char* tag);
+
 struct VkGxLastDrawInfo
 {
     uint64_t drawId = 0;

@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-06 — A125: XF STORAGE_BUFFER_DYNAMIC (DescCacheKey ignores xfOff)
+
+**Direct `main`.** Post-A124 outdoor: stickyPartPct ~24% because DescCacheKey included XF ring offset — every XF upload forced desc miss. Shipped default-on `SCR_A125_XF_DYNAMIC_SSBO` — Vulkan XF as dynamic SSBO + bind-time `[xf,vs,ps]`; key omits xfOff. Matched warm RTX: **stickyPartPct 24→80%**; **descUp −74%**; **updateMs −67%**; **descMs −42%**; **drawMs ~−7%**; unique_xfb noise. Pipe-cache version 2 (cold after_r1 discarded). Tests `scr_a125_*` + **236** regression; MinGW + Wine OK. Softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A125_XF_DYNAMIC_SSBO.md`. Evidence `out/a125_repro/`.
+
 ## 2026-12-06 — A124: Safe present chain default-on
 
 **Direct `main`.** Post-A123 outdoor TR: `drawFlushMs` still ~5 s wall on present fence; A4m safe chain was opt-in. Shipped default-on `SCR_A124_PRESENT_CHAIN` — record-overlap + draw-fence join before present submit (`=0` restores wait-before-record; full async remains opt-in). Matched RTX: after 3/3 completed (chain=1); baseline softlocked 2/3; unique_xfb ≈15.7 vs baseline r1 15.9 — **no reliable FPS win**. Softlock sample improved on after path (not a softlock-fix claim). Tests `scr_a124_*` + **234** regression; MinGW + Wine OK. A105/A122/A123 intact; VI/XFB softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A124_PRESENT_CHAIN_DEFAULT.md`. Evidence `out/a124_repro/`.
