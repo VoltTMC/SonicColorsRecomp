@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-06 — A126: XF slot-copy publish (REJECTED — no win)
+
+**Direct `main` (doc only).** Tried CPU-mirror + single 16 KiB XF slot publish vs dual memcpy/memset. Matched TR1: memcpyMs/xfMs/drawMs within noise; unique_xfb flat. **Reverted** to A125 tip. Evidence `out/a126_repro/`. Docs `A126_XF_SLOT_COPY_REJECTED.md`. Next: geom `copyMs` / `recMs`.
+
 ## 2026-12-06 — A125: XF STORAGE_BUFFER_DYNAMIC (DescCacheKey ignores xfOff)
 
 **Direct `main`.** Post-A124 outdoor: stickyPartPct ~24% because DescCacheKey included XF ring offset — every XF upload forced desc miss. Shipped default-on `SCR_A125_XF_DYNAMIC_SSBO` — Vulkan XF as dynamic SSBO + bind-time `[xf,vs,ps]`; key omits xfOff. Matched warm RTX: **stickyPartPct 24→80%**; **descUp −74%**; **updateMs −67%**; **descMs −42%**; **drawMs ~−7%**; unique_xfb noise. Pipe-cache version 2 (cold after_r1 discarded). Tests `scr_a125_*` + **236** regression; MinGW + Wine OK. Softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A125_XF_DYNAMIC_SSBO.md`. Evidence `out/a125_repro/`.
