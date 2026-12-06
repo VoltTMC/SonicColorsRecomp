@@ -2531,6 +2531,23 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A128: descriptor full sticky via sealed paramGeneration.
+    foreach(a128_t scr_a128_param_gen_sticky_test
+                   scr_a128_defaults_on_test)
+        string(REPLACE "scr_" "" a128_dir "${a128_t}")
+        add_executable(${a128_t} EXCLUDE_FROM_ALL tools/${a128_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a128_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a128_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a128_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A115: geom/draw-command/assemble sealed-input fast path.
     set(SCR_A115_SEAL_SRCS
         runtime/gx/native_render.cpp

@@ -336,6 +336,8 @@ struct NativeDrawPacket
     // Legacy VSConstants/PSConstants are not retained on the packet.
     NativeShader::Parameters shaderParams{};
     uint8_t hasShaderParams = 0;
+    uint8_t _padParams[7]{};
+    uint64_t paramGeneration = 0; // A128: cheap full-sticky identity for Vulkan desc
     VSKey vsKey{};
     PSKey psKey{};
 

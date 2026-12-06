@@ -232,6 +232,10 @@ void VkGx_LogA121Stats(const char* tag);
 bool VkGx_XfDynamicSsboEnabled();
 void VkGx_LogA125Stats(const char* tag);
 
+// A128: SCR_A128_DESC_PARAM_GEN_STICKY — full sticky via sealed paramGeneration. Default ON.
+bool VkGx_DescParamGenStickyEnabled();
+void VkGx_LogA128Stats(const char* tag);
+
 struct VkGxLastDrawInfo
 {
     uint64_t drawId = 0;

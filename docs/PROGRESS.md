@@ -1,5 +1,9 @@
 # Progress log
 
+## 2026-12-06 — A128: desc full sticky via sealed paramGeneration
+
+**Direct `main`.** A127 hash tax cancelled UBO savings. Shipped default-on `SCR_A128_DESC_PARAM_GEN_STICKY` — mint/copy `paramGeneration` at material seal; Vulkan full sticky is a uint64 compare under A120+A125. Matched warm RTX: **stickyFullPct ~45.5%**; **uboBulk −46%**; **serMs −44%**; **descMs −23%**; **drawMs ~−5%**; unique_xfb noise. Tests `scr_a128_*` + **238** regression; MinGW + Wine OK. Softlock intermittent; Win Vulkan/iGPU **UNVERIFIED**. Docs `A128_DESC_PARAM_GEN_STICKY.md`. Evidence `out/a128_repro/`.
+
 ## 2026-12-06 — A127: desc param-hash full sticky (REJECTED — hash tax)
 
 **Direct `main` (doc only).** Restored full sticky under A120 via vertex/fragment param hash (with A125 key). stickyFullPct ~44%; uboBulk/serMs ~−45%; **descMs +7%** (hash cost); drawMs/unique_xfb flat. **Reverted**. Evidence `out/a127_repro/`. Docs `A127_DESC_PARAM_HASH_STICKY_REJECTED.md`.

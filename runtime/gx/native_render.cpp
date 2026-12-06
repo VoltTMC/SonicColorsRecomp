@@ -1036,6 +1036,7 @@ struct StickyMatParams
     VSConstants vs{};
     PSConstants ps{};
     NativeShader::Parameters params{};
+    uint64_t paramGeneration = 0; // A128
 };
 StickyMatParams s_stickyMatParams{};
 
@@ -1048,6 +1049,7 @@ struct MaterialSlot
     PSConstants ps{};
     NativeShader::Parameters shaderParams{};
     bool hasShaderParams = false;
+    uint64_t paramGeneration = 0; // A128
     GfxTopo topo = GfxTopo::TriList;
     GfxCull cull = GfxCull::None;
     GfxViewport viewport{};
@@ -1066,6 +1068,7 @@ struct MaterialSlot
 };
 MaterialSlot s_matSlots[2]{};
 unsigned s_matWrite = 0;
+uint64_t s_paramContentGen = 0; // A128: bumps on newly derived shaderParams
 
 uint64_t Fnv1a64(const void* data, size_t n)
 {
@@ -1157,6 +1160,7 @@ void ApplyMaterialSlot(GfxDrawBatch& batch, const MaterialSlot& s)
     batch.hasShaderKeys = s.hasShaderKeys;
     batch.shaderParams = s.shaderParams;
     batch.hasShaderParams = s.hasShaderParams;
+    batch.paramGeneration = s.paramGeneration;
     batch.nativeShader = s.nativeShader;
     batch.topo = s.topo;
     batch.cull = s.cull;
@@ -1179,6 +1183,7 @@ void ApplyMaterialSlotParamsOnly(GfxDrawBatch& batch, const MaterialSlot& s)
 {
     batch.shaderParams = s.shaderParams;
     batch.hasShaderParams = s.hasShaderParams;
+    batch.paramGeneration = s.paramGeneration;
     batch.nativeShader = s.nativeShader;
     batch.hasShaderKeys = s.hasShaderKeys;
     s_stats.matSlotPartialApply++;
@@ -1399,6 +1404,7 @@ bool SealMaterial(GfxDrawBatch& batch)
                     std::memcmp(&batch.ps, &prev.ps, sizeof(PSConstants)) == 0)
                 {
                     dst.shaderParams = prev.shaderParams;
+                    dst.paramGeneration = prev.paramGeneration;
                     s_stats.matParamReuse++;
                     reused = true;
                 }
@@ -1408,6 +1414,7 @@ bool SealMaterial(GfxDrawBatch& batch)
                      std::memcmp(&batch.ps, &s_stickyMatParams.ps, sizeof(PSConstants)) == 0)
             {
                 dst.shaderParams = s_stickyMatParams.params;
+                dst.paramGeneration = s_stickyMatParams.paramGeneration;
                 s_stats.matParamReuse++;
                 reused = true;
             }
@@ -1417,12 +1424,14 @@ bool SealMaterial(GfxDrawBatch& batch)
         {
             // A118: bulk layout memcpy into the slot (no temporary Parameters return).
             NativeShader::FromLegacyConstantsInto(batch.vs, batch.ps, dst.shaderParams, matOpt);
+            dst.paramGeneration = ++s_paramContentGen;
             if (matOpt) s_stats.matParamBulkCopy++;
             if (!matOpt)
             {
                 s_stickyMatParams.vs = batch.vs;
                 s_stickyMatParams.ps = batch.ps;
                 s_stickyMatParams.params = dst.shaderParams;
+                s_stickyMatParams.paramGeneration = dst.paramGeneration;
                 s_stickyMatParams.valid = true;
             }
             s_stats.paramSeals++;
@@ -1930,6 +1939,7 @@ bool NativeRender_AssembleDrawPacket(const GfxDrawBatch& sealedBatch, NativeDraw
 
     out.hasShaderKeys = sealedBatch.hasShaderKeys ? 1 : 0;
     out.hasShaderParams = sealedBatch.hasShaderParams ? 1 : 0;
+    out.paramGeneration = sealedBatch.paramGeneration;
 
     // A117 measured: params/keys memcmp cost ≥ assignment on TR1 (low skip rate for params).
     // Always assign; keep exclusive timers for the matched copy breakdown.

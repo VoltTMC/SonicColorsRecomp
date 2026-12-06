@@ -140,6 +140,8 @@ struct GfxDrawBatch
     bool hasShaderKeys = false;
     bool hasShaderParams = false;
     NativeShader::Parameters shaderParams{};
+    // A128: bumped when shaderParams content is newly derived; copied on slot reuse.
+    uint64_t paramGeneration = 0;
     // A7f/A90: host-native shader IR (interned). Null until SealMaterial / FromMaterialSnapshot.
     const NativeShader::Program* nativeShader = nullptr;
 
