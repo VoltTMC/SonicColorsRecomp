@@ -84,6 +84,17 @@ bool GfxNative_TevOnBpFastEnabled();
 void GfxNative_NoteA137TevColorSkip();
 void GfxNative_NoteA137TevKonstInline();
 
+// A140: SCR_A140_NESTED_CPU_OPT — sticky InputSnapshot across consecutive draws with
+// identical VAT/layout/CP arrays/XF mat indices; Flush prep reuse (material/pipe/tex/
+// viewport/VS) when NativeBP mat/pipe gens + A140 tex gen + XF gen + scissor/offset BP
+// match; ExpandGx reserve + null-skip. Required Flushes still run; A124/A135/A136/A139
+// unchanged. Default ON; =0 restores per-draw capture + full Flush prep.
+bool GfxNative_NestedCpuOptEnabled();
+void GfxNative_NoteA140InputSnapHit();
+void GfxNative_NoteA140InputSnapMiss();
+void GfxNative_NoteA140FlushPrepHit();
+void GfxNative_NoteA140FlushPrepMiss();
+
 // A107: SCR_A107_XF_IMM_IDENTICAL_SKIP — Imm XF (FIFO 0x10 + typed ApplyXf) early-outs when
 // NativeTransform already holds the payload (memcmp): no Flush, no WriteWords, no OnXF
 // (A5i parity). Also aligns typed ApplyXf empty Flush with A104. Default ON; =0 restores
@@ -289,6 +300,10 @@ struct GfxNativeStats
     uint64_t tevIdentNop = 0;         // A134: identical 0xE0–0xE7 skipped
     uint64_t a137TevColorSkip = 0;    // A137: changing TEV color OnBP skipped (Commit owns color)
     uint64_t a137TevKonstInline = 0;  // A137: konst latch+ForceReg inlined (no Render_OnBP)
+    uint64_t a140InputSnapHit = 0;    // A140: sticky InputSnapshot reuse
+    uint64_t a140InputSnapMiss = 0;   // A140: InputSnapshot recapture
+    uint64_t a140FlushPrepHit = 0;    // A140: Flush prep sticky reuse
+    uint64_t a140FlushPrepMiss = 0;   // A140: full Flush prep
     uint64_t bpEmptyFlushCall = 0;    // A122: Render_Flush entered from GX_ApplyBpWord
     uint64_t xfImmApply = 0;          // A107: Imm XF apply invocations (FIFO + typed)
     uint64_t xfImmIdentical = 0;      // A107: payload matched NativeTransform

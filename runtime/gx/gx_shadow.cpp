@@ -277,6 +277,9 @@ void GX_ApplyBpWord(uint32_t word)
         if (!wasValid) s_reestablish++;
         s_valid[reg] = 1;
     }
+    // A140: TX image/mode/tlut BP writes change Flush texture identity.
+    if (nv != old && ((reg >= 0x80 && reg <= 0xBB) || (reg >= 0x30 && reg <= 0x3F)))
+        Render_A140NoteTexStateChange();
 
     switch (reg)
     {

@@ -172,8 +172,44 @@ static bool s_xfDirty = true;
 static uint32_t s_xfDirtyBegin = 0;  // inclusive float index into xfmem
 static uint32_t s_xfDirtyEnd = 0;    // exclusive; 0/0 ⇒ full 0x680 upload
 static uint64_t s_xfGeneration = 1;  // A5n: bumped on every MarkXfDirtyRange / full invalidate
+// A140: bumped on TX_INVALTAGS / TLUT / TX BP / EFB tex-copy — Flush tex sticky identity.
+static uint64_t s_a140TexGen = 1;
 // A5k: set by GX_ApplyIndexedXf around Render_Flush for origin counters / opt.
 static bool s_flushFromIndexedXf = false;
+// A140: sticky InputSnapshot for consecutive draws with identical CP/VAT/XF mat inputs.
+static NativeVertex::InputSnapshot s_a140InputSnap{};
+static int s_a140InputVat = -1;
+static VertexLayout s_a140InputLayout{};
+static uint32_t s_a140InputBases[12]{};
+static uint32_t s_a140InputStrides[12]{};
+static uint32_t s_a140InputMatA = 0, s_a140InputMatB = 0;
+static bool s_a140InputValid = false;
+// A140: last Flush prep reusable when mat/pipe/tex/xf gens + scissor/offset match.
+struct A140FlushSticky
+{
+    bool valid = false;
+    uint64_t matGen = 0;
+    uint64_t pipeGen = 0;
+    uint64_t texGen = 0;
+    uint64_t xfGen = 0;
+    uint32_t bp20 = 0, bp21 = 0, bp59 = 0;
+    uint32_t components = 0;
+    uint32_t cullKey = 0;
+    uint32_t usedMaps = 0;
+    GfxViewport viewport{};
+    GfxScissor scissor{};
+    VSConstants vs{};
+    float flipX = 1.0f, flipY = 1.0f;
+    NativeShader::MaterialSnapshot materialSnap{};
+    NativePipeline::StateSnapshot pipelineSnap{};
+    GfxTexBind tex[8]{};
+    uint32_t texW[8]{};
+    uint32_t texH[8]{};
+    bool hasShaderKeys = false;
+    VSKey vsKey{};
+    PSKey psKey{};
+};
+static A140FlushSticky s_a140FlushSticky{};
 // A3s mid-stage CPU timers (ns); reset via Render_MidProfReset.
 static uint64_t s_midFlushNs = 0, s_midXfUploadNs = 0, s_midDrawDecodeNs = 0, s_midFlushPrepNs = 0;
 static uint64_t s_midFlushCount = 0, s_midDrawCount = 0, s_midDrawIndexed = 0;
@@ -280,6 +316,13 @@ void Render_InvalidateTextureCache()
     // re-resolves textures. Host RAM-keyed entries remain content-valid.
     s_texFpValid = false;
     InvalidateHostBindCache();
+    Render_A140NoteTexStateChange();
+}
+
+void Render_A140NoteTexStateChange()
+{
+    s_a140TexGen++;
+    s_a140FlushSticky.valid = false;
 }
 
 static void MarkXfDirtyRange(uint32_t addr, uint32_t count)
@@ -899,15 +942,75 @@ static bool FlushVulkan()
     batch.xfDirtyBegin = s_xfDirtyBegin;
     batch.xfDirtyEnd = s_xfDirtyEnd;
     batch.xfGeneration = s_xfGeneration;
-    FillVSConstants(batch.vs, &flipX, &flipY);
-    s_xfDirty = false;
-    s_xfDirtyBegin = 0;
-    s_xfDirtyEnd = 0;
+
+    uint32_t usedMaps = 0;
+    uint32_t texW[8] = { 1, 1, 1, 1, 1, 1, 1, 1 }, texH[8] = { 1, 1, 1, 1, 1, 1, 1, 1 };
+    const uint32_t bm = NativeBP::Cmode0();
+    batch.pixelFormat = (uint8_t)NativeBP::PixelFormat();
+    bool a140PrepHit = false;
+
+    // A140: reuse last Flush prep when material/pipe/tex/xf gens + scissor/offset BP match.
+    // TEV 0xE0–0xE7 do not bump NativeBP material gen — FillPSConstants still runs below.
+    // Tex sticky requires VkGx_TexCacheValid for each RAM map (EFB maps force full prep).
+    if (GfxNative_NestedCpuOptEnabled() && s_a140FlushSticky.valid && !g_dbgNoDepth &&
+        s_a140FlushSticky.matGen == NativeBP::MaterialGeneration() &&
+        s_a140FlushSticky.pipeGen == NativeBP::PipelineGeneration() &&
+        s_a140FlushSticky.texGen == s_a140TexGen && s_a140FlushSticky.xfGen == s_xfGeneration &&
+        s_a140FlushSticky.bp20 == tl && s_a140FlushSticky.bp21 == br && s_a140FlushSticky.bp59 == so &&
+        s_a140FlushSticky.components == s_batchComponents && s_a140FlushSticky.cullKey == cullKey)
+    {
+        bool texOk = true;
+        for (int m = 0; m < 8; m++)
+        {
+            if (!(s_a140FlushSticky.usedMaps & (1u << m))) continue;
+            const GfxTexBind& t = s_a140FlushSticky.tex[m];
+            if (!t.use) continue;
+            if (t.efbCopyAddr)
+            {
+                texOk = false;
+                break;
+            }
+            if (!VkGx_TexCacheValid(t.key, t.contentHash))
+            {
+                texOk = false;
+                break;
+            }
+        }
+        if (texOk)
+        {
+            batch.viewport = s_a140FlushSticky.viewport;
+            batch.scissor = s_a140FlushSticky.scissor;
+            batch.vs = s_a140FlushSticky.vs;
+            flipX = s_a140FlushSticky.flipX;
+            flipY = s_a140FlushSticky.flipY;
+            batch.pipelineSnap = s_a140FlushSticky.pipelineSnap;
+            batch.materialSnap = s_a140FlushSticky.materialSnap;
+            batch.vsKey = s_a140FlushSticky.vsKey;
+            batch.psKey = s_a140FlushSticky.psKey;
+            batch.hasShaderKeys = s_a140FlushSticky.hasShaderKeys;
+            usedMaps = s_a140FlushSticky.usedMaps;
+            batch.usedMaps = usedMaps;
+            std::memcpy(batch.tex, s_a140FlushSticky.tex, sizeof(batch.tex));
+            std::memcpy(texW, s_a140FlushSticky.texW, sizeof(texW));
+            std::memcpy(texH, s_a140FlushSticky.texH, sizeof(texH));
+            batch.depthTest = batch.pipelineSnap.depthTest != 0;
+            batch.depthWrite = batch.pipelineSnap.depthWrite != 0;
+            batch.depthCompare = static_cast<uint8_t>(batch.pipelineSnap.depthCompare);
+            batch.blendEnable = batch.pipelineSnap.blendEnable != 0;
+            batch.blendMode = (uint16_t)(bm & 0xFFFF);
+            batch.colorWriteMask = batch.pipelineSnap.colorWriteMask;
+            a140PrepHit = true;
+            GfxNative_NoteA140FlushPrepHit();
+        }
+    }
+
+    if (!a140PrepHit)
+    {
+        if (GfxNative_NestedCpuOptEnabled()) GfxNative_NoteA140FlushPrepMiss();
+        FillVSConstants(batch.vs, &flipX, &flipY);
 
     uint32_t zm = NativeBP::ZMode() & 0x1F;
     if (g_dbgNoDepth) zm &= ~1u;
-    const uint32_t bm = NativeBP::Cmode0();
-    batch.pixelFormat = (uint8_t)NativeBP::PixelFormat();
     // A91/A97: typed pipeline from NativeBP semantic state (no live g_gx.bp decode).
     // A111: reuse last Flush StateSnapshot when PipelineGeneration is unchanged
     // (NativeBP already rebuilds s_live.pipe only on pipeline-semantic BP deltas).
@@ -978,7 +1081,6 @@ static bool FlushVulkan()
     NativeShader::GxKeysFromSnapshot(batch.materialSnap, batch.vsKey, batch.psKey);
     batch.hasShaderKeys = true;
 
-    uint32_t usedMaps = 0;
     for (uint32_t st = 0; st < batch.materialSnap.numTevStages; st++)
     {
         uint32_t ord = (batch.materialSnap.tevOrder[st / 2] >> ((st & 1) * 12)) & 0xFFF;
@@ -989,7 +1091,6 @@ static bool FlushVulkan()
     if (batch.materialSnap.psNumTexGens == 0) usedMaps = 0;
     batch.usedMaps = usedMaps;
 
-    uint32_t texW[8] = { 1, 1, 1, 1, 1, 1, 1, 1 }, texH[8] = { 1, 1, 1, 1, 1, 1, 1, 1 };
     for (int m = 0; m < 8; m++)
     {
         if (!(usedMaps & (1u << m))) continue;
@@ -1190,7 +1291,44 @@ static bool FlushVulkan()
         }
         texDecodeNs += nsSince(tDec);
     }
+
+        // A140: seal Flush prep sticky for the next non-empty Flush (TEV-only BP flushes hit).
+        if (GfxNative_NestedCpuOptEnabled())
+        {
+            s_a140FlushSticky.valid = true;
+            s_a140FlushSticky.matGen = NativeBP::MaterialGeneration();
+            s_a140FlushSticky.pipeGen = NativeBP::PipelineGeneration();
+            s_a140FlushSticky.texGen = s_a140TexGen;
+            s_a140FlushSticky.xfGen = s_xfGeneration;
+            s_a140FlushSticky.bp20 = tl;
+            s_a140FlushSticky.bp21 = br;
+            s_a140FlushSticky.bp59 = so;
+            s_a140FlushSticky.components = s_batchComponents;
+            s_a140FlushSticky.cullKey = cullKey;
+            s_a140FlushSticky.usedMaps = usedMaps;
+            s_a140FlushSticky.viewport = batch.viewport;
+            s_a140FlushSticky.scissor = batch.scissor;
+            s_a140FlushSticky.vs = batch.vs;
+            s_a140FlushSticky.flipX = flipX;
+            s_a140FlushSticky.flipY = flipY;
+            s_a140FlushSticky.materialSnap = batch.materialSnap;
+            s_a140FlushSticky.pipelineSnap = batch.pipelineSnap;
+            s_a140FlushSticky.hasShaderKeys = batch.hasShaderKeys;
+            s_a140FlushSticky.vsKey = batch.vsKey;
+            s_a140FlushSticky.psKey = batch.psKey;
+            std::memcpy(s_a140FlushSticky.tex, batch.tex, sizeof(s_a140FlushSticky.tex));
+            std::memcpy(s_a140FlushSticky.texW, texW, sizeof(texW));
+            std::memcpy(s_a140FlushSticky.texH, texH, sizeof(texH));
+        }
+    } // !a140PrepHit
+
+    s_xfDirty = false;
+    s_xfDirtyBegin = 0;
+    s_xfDirtyEnd = 0;
+
     const uint64_t tPrepEnd = freq ? Platform_PerfCounter() : 0;
+    // Always refresh PS constants — TEV 0xE0–0xE7 / konst / alpha / ind can change without
+    // bumping materialGeneration (A140 sticky still reuses tex/material/pipe/vp/VS).
     FillPSConstants(batch.ps, texW, texH);
 
     // Preserve A3x topology invalidation principle on the Vulkan path too.
@@ -1446,8 +1584,49 @@ void Render_Draw(int prim, int vat, uint32_t count, const uint8_t* data, const V
 
     // A92: seal CP/VAT/array/default-mtx for this draw before decode. Later g_gx
     // CP/XF writes must not alter fetch for vertices already being decoded.
+    // A140: sticky-reuse when VAT/layout/CP arrays/XF mat indices are unchanged.
     NativeVertex::InputSnapshot inputSnap{};
-    VertexLoader_CaptureInputSnapshot(vat, layout, inputSnap);
+    const uint32_t matA = NativeTransform::Reg(XF_MATINDEX_A);
+    const uint32_t matB = NativeTransform::Reg(XF_MATINDEX_B);
+    bool a140SnapHit = false;
+    if (GfxNative_NestedCpuOptEnabled() && s_a140InputValid && vat == s_a140InputVat && matA == s_a140InputMatA &&
+        matB == s_a140InputMatB && std::memcmp(&layout, &s_a140InputLayout, sizeof(layout)) == 0)
+    {
+        a140SnapHit = true;
+        for (int i = 0; i < 12; i++)
+        {
+            if (g_gx.cp[CP_ARRAY_BASE + i] != s_a140InputBases[i] ||
+                g_gx.cp[CP_ARRAY_STRIDE + i] != s_a140InputStrides[i])
+            {
+                a140SnapHit = false;
+                break;
+            }
+        }
+    }
+    if (a140SnapHit)
+    {
+        inputSnap = s_a140InputSnap;
+        GfxNative_NoteA140InputSnapHit();
+    }
+    else
+    {
+        VertexLoader_CaptureInputSnapshot(vat, layout, inputSnap);
+        if (GfxNative_NestedCpuOptEnabled())
+        {
+            s_a140InputSnap = inputSnap;
+            s_a140InputVat = vat;
+            s_a140InputLayout = layout;
+            s_a140InputMatA = matA;
+            s_a140InputMatB = matB;
+            for (int i = 0; i < 12; i++)
+            {
+                s_a140InputBases[i] = g_gx.cp[CP_ARRAY_BASE + i];
+                s_a140InputStrides[i] = g_gx.cp[CP_ARRAY_STRIDE + i];
+            }
+            s_a140InputValid = true;
+            GfxNative_NoteA140InputSnapMiss();
+        }
+    }
 
     uint32_t comps = VertexLoader_Components(inputSnap.layout);
     Topo topo = prim == 5 || prim == 6 ? Topo::Line : prim == 7 ? Topo::Point : Topo::Tri;
@@ -1633,6 +1812,7 @@ void Render_OnBP(uint32_t reg, uint32_t oldValue, uint32_t newValue)
         uint32_t count = ((newValue >> 10) & 0x7FF) * 32;
         if (tmemAddr + count <= sizeof(s_tmem))
             memcpy(s_tmem + tmemAddr, PhysPtr(ramAddr), count);
+        Render_A140NoteTexStateChange();
         return;
     }
     if (reg >= 0xE0 && reg <= 0xE7)
@@ -2063,6 +2243,7 @@ static void DoEFBCopy()
                 s_a104CopyStats.texCalls++;
                 s_a104CopyStats.texNs +=
                     (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - te).count();
+                Render_A140NoteTexStateChange();
             }
         }
         if (clear)

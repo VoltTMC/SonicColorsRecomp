@@ -115,6 +115,9 @@ void Render_EFBCopy();
 void Render_LoadTLUT();
 void Render_PreloadTMEM();
 void Render_InvalidateTextureCache();
+// A140: TX BP / TLUT / EFB-copy / TX_INVALTAGS changed texture identity — bump Flush
+// tex sticky generation (SCR_A140_NESTED_CPU_OPT).
+void Render_A140NoteTexStateChange();
 
 // A2c/A2d scratch replay isolation (default off / inactive).
 void GX_SetPeSuppress(bool on);

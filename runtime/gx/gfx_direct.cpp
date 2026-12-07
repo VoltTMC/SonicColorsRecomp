@@ -68,6 +68,7 @@ int s_bpEmptyFlushSkip = -1; // A122 SCR_A122_BP_EMPTY_FLUSH_SKIP
 int s_bpOnBpSkip = -1;       // A133 SCR_A133_BP_ONBP_SKIP
 int s_tevIdentSkip = -1;     // A134 SCR_A134_TEV_IDENT_SKIP
 int s_tevOnBpFast = -1;      // A137 SCR_A137_TEV_ONBP_FAST
+int s_nestedCpuOpt = -1;     // A140 SCR_A140_NESTED_CPU_OPT
 int s_xfImmIdenticalSkip = -1;
 int s_xfImmFifoBeFuse = -1;
 int s_xfSealReuse = -1; // A109 SCR_A109_XF_SEAL_REUSE
@@ -250,6 +251,17 @@ void EnsureFlags()
                      "skip / konst inline (no Render_OnBP; CommitReg + A134 identical-nop unchanged)");
         else
             LOG_INFO("A137: TEV_ONBP_FAST=0 — TEV OnBP via Render_OnBP");
+    }
+    if (s_nestedCpuOpt < 0)
+    {
+        const char* e = std::getenv("SCR_A140_NESTED_CPU_OPT");
+        s_nestedCpuOpt = (e && e[0] == '0') ? 0 : 1;
+        if (s_nestedCpuOpt)
+            LOG_INFO("A140: NESTED_CPU_OPT=1 (default) — sticky InputSnapshot + Flush prep reuse "
+                     "(mat/pipe/tex/vp/VS) when gens match; ExpandGx reserve "
+                     "(set SCR_A140_NESTED_CPU_OPT=0 to disable)");
+        else
+            LOG_INFO("A140: NESTED_CPU_OPT=0 — per-draw InputSnapshot + full Flush prep");
     }
     if (s_xfImmIdenticalSkip < 0)
     {
@@ -830,6 +842,12 @@ bool GfxNative_TevOnBpFastEnabled()
     return s_tevOnBpFast != 0;
 }
 
+bool GfxNative_NestedCpuOptEnabled()
+{
+    EnsureFlags();
+    return s_nestedCpuOpt != 0;
+}
+
 bool GfxNative_XfImmIdenticalSkipEnabled()
 {
     EnsureFlags();
@@ -1026,6 +1044,18 @@ void GfxNative_LogStats(const char* tag)
     LOG_INFO("A137-{}: tevColorSkip={} tevKonstInline={} tevOnBpFast={} onBpCall={} onBpMs={:.1f}",
              tag ? tag : "stats", s.a137TevColorSkip, s.a137TevKonstInline,
              GfxNative_TevOnBpFastEnabled() ? 1 : 0, s.bpOnBpCall, s.bpOnBpNs / 1e6);
+    {
+        const uint64_t snapOps = s.a140InputSnapHit + s.a140InputSnapMiss;
+        const uint64_t prepOps = s.a140FlushPrepHit + s.a140FlushPrepMiss;
+        LOG_INFO("A140-{}: opt={} snapHit={} snapMiss={} snapPct={:.1f}% prepHit={} prepMiss={} "
+                 "prepPct={:.1f}% bpFlushMs={:.1f} drawCatMs={:.1f}",
+                 tag ? tag : "stats", GfxNative_NestedCpuOptEnabled() ? 1 : 0, s.a140InputSnapHit,
+                 s.a140InputSnapMiss,
+                 snapOps ? (100.0 * (double)s.a140InputSnapHit / (double)snapOps) : 0.0,
+                 s.a140FlushPrepHit, s.a140FlushPrepMiss,
+                 prepOps ? (100.0 * (double)s.a140FlushPrepHit / (double)prepOps) : 0.0,
+                 s.bpFlushNs / 1e6, s.catNs[(size_t)GfxDecodeCat::Draw] / 1e6);
+    }
     LOG_INFO("A104-{}: xfImmFlushCall={} xfImmFlushSkip={} xfImmInclusiveMs={:.1f}",
              tag ? tag : "stats", s.xfImmFlushCall, s.xfImmFlushSkip,
              s.catNs[(size_t)GfxDecodeCat::XfImm] / 1e6);
@@ -1344,6 +1374,34 @@ void GfxNative_NoteA137TevKonstInline()
     if (!GfxNative_ProfEnabled()) return;
     std::lock_guard lk(s_statsMu);
     s_stats.a137TevKonstInline++;
+}
+
+void GfxNative_NoteA140InputSnapHit()
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a140InputSnapHit++;
+}
+
+void GfxNative_NoteA140InputSnapMiss()
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a140InputSnapMiss++;
+}
+
+void GfxNative_NoteA140FlushPrepHit()
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a140FlushPrepHit++;
+}
+
+void GfxNative_NoteA140FlushPrepMiss()
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a140FlushPrepMiss++;
 }
 
 void GfxNative_NoteBpEmptyFlush(bool skipped)

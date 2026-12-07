@@ -1,0 +1,17 @@
+A140 Tropical Resort nested BP Flush + draw-handler sticky CPU
+Starting commit: d01610d
+SCR_A140_NESTED_CPU_OPT default ON
+
+Phase One (profile_r1 on d01610d): unique_xfb ~16.5; nestDecode ~6.85;
+cat draw ~3.92; bpFlushMs ~2.54; A5k prep/submit ~1.70/3.67
+
+After (3 valid outdoor, chunk 256, A135–A139 ON):
+  after_r1 late5 unique_xfb 16.66  snapHit 95.9% prepHit 16.8%
+  after_r2 late5 unique_xfb 16.52  snapHit 95.9% prepHit 16.6%
+  after_r3 late5 unique_xfb 16.66  snapHit 95.9% prepHit 16.8%
+
+Matched baseline_r3 (opt=0): late5 16.58 — no unique_xfb win from A140.
+Softlocked/incomplete baselines: baseline_r1, baseline_r5 (and early r1/r2 attempts).
+
+Next bottleneck: vertex decode + Flush SubmitDraw exclusive CPU (A141).
+DEVICE_LOST: none on valid runs. Win Vulkan/iGPU: UNVERIFIED.

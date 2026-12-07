@@ -1,5 +1,17 @@
 # Progress log
 
+## 2026-12-06 — A140: nested BP Flush + draw sticky CPU (default ON)
+
+**Direct `main`.** Exclusive nestDecode: cat Draw ~3.9 ms/XFB, `bpFlushMs` ~2.5,
+hottest Flush on TEV 0xE2. Shipped `SCR_A140_NESTED_CPU_OPT` — sticky
+InputSnapshot (~96% hit), Flush prep reuse when mat/pipe/tex/xf gens match
+(~17% hit; always FillPSConstants), ExpandGx reserve/null-skip. Matched RTX:
+unique_xfb **~16.6→~16.6** (no throughput win — decode/SubmitDraw still dominate).
+Softlock intermittent; Win/iGPU UNVERIFIED. Tests `scr_a140_*` + 260 regression;
+MinGW + Wine OK. Docs `A140_TROPICAL_RESORT_NESTED_BP_DRAW_OPTIMISATION.md`.
+Evidence `out/a140_repro/`. **Next (A141):** vertex decode + Flush SubmitDraw
+exclusive CPU (not Present/TEV/chunk).
+
 ## 2026-12-06 — A139: A136 early-submit chunk 256 (default ON)
 
 **Direct `main`.** Nested exclusive profile: `topDecode` ~19 ms/XFB dominates;

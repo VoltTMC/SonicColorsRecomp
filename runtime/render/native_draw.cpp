@@ -172,6 +172,84 @@ bool ExpandGxPrimitive(int gxPrim, uint32_t vertexBase, uint32_t vertexCount, co
     else
         outTopo = Topology::TriangleList;
 
+    // A140: reserve index capacity for the common prims (avoids repeated vector growth).
+    {
+        size_t need = 0;
+        switch (gxPrim)
+        {
+        case 0:
+        case 1: need = (size_t)(vertexCount / 4) * 6; break;
+        case 2: need = (size_t)(vertexCount / 3) * 3; break;
+        case 3:
+        case 4: need = vertexCount >= 2 ? (size_t)(vertexCount - 2) * 3 : 0; break;
+        case 5: need = (size_t)(vertexCount / 2) * 2; break;
+        case 6: need = vertexCount >= 1 ? (size_t)(vertexCount - 1) * 2 : 0; break;
+        case 7: need = vertexCount; break;
+        default: break;
+        }
+        const size_t want = outIndices.size() + need;
+        if (want > outIndices.capacity()) outIndices.reserve(want);
+    }
+
+    // A140: null-skip fast path — hot outdoor draws pass skip=nullptr.
+    if (!skip)
+    {
+        switch (gxPrim)
+        {
+        case 0:
+        case 1:
+            for (uint32_t i = 0; i + 3 < vertexCount; i += 4)
+            {
+                outIndices.push_back(vertexBase + i);
+                outIndices.push_back(vertexBase + i + 1);
+                outIndices.push_back(vertexBase + i + 2);
+                outIndices.push_back(vertexBase + i);
+                outIndices.push_back(vertexBase + i + 2);
+                outIndices.push_back(vertexBase + i + 3);
+            }
+            s_stats.expansions++;
+            return true;
+        case 2:
+            for (uint32_t i = 0; i + 2 < vertexCount; i += 3)
+            {
+                outIndices.push_back(vertexBase + i);
+                outIndices.push_back(vertexBase + i + 1);
+                outIndices.push_back(vertexBase + i + 2);
+            }
+            s_stats.expansions++;
+            return true;
+        case 3:
+            for (uint32_t i = 0; i + 2 < vertexCount; i++)
+            {
+                if (i & 1)
+                {
+                    outIndices.push_back(vertexBase + i + 1);
+                    outIndices.push_back(vertexBase + i);
+                    outIndices.push_back(vertexBase + i + 2);
+                }
+                else
+                {
+                    outIndices.push_back(vertexBase + i);
+                    outIndices.push_back(vertexBase + i + 1);
+                    outIndices.push_back(vertexBase + i + 2);
+                }
+            }
+            s_stats.expansions++;
+            return true;
+        case 4:
+            for (uint32_t i = 1; i + 1 < vertexCount; i++)
+            {
+                outIndices.push_back(vertexBase);
+                outIndices.push_back(vertexBase + i);
+                outIndices.push_back(vertexBase + i + 1);
+            }
+            s_stats.expansions++;
+            return true;
+        default:
+            break;
+        }
+    }
+
     auto skipped = [&](uint32_t local) -> bool {
         return skip && local < vertexCount && skip[local] != 0;
     };
@@ -182,7 +260,6 @@ bool ExpandGxPrimitive(int gxPrim, uint32_t vertexBase, uint32_t vertexCount, co
         outIndices.push_back(vertexBase + c);
     };
 
-    const size_t before = outIndices.size();
     switch (gxPrim)
     {
     case 0:
@@ -232,7 +309,6 @@ bool ExpandGxPrimitive(int gxPrim, uint32_t vertexBase, uint32_t vertexCount, co
         }
         break;
     }
-    (void)before;
     s_stats.expansions++;
     return true;
 }

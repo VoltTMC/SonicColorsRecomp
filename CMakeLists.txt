@@ -2718,6 +2718,23 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A140: nested BP Flush + draw-handler sticky CPU opt.
+    foreach(a140_t scr_a140_nested_cpu_opt_test
+                   scr_a140_defaults_on_test)
+        string(REPLACE "scr_" "" a140_dir "${a140_t}")
+        add_executable(${a140_t} EXCLUDE_FROM_ALL tools/${a140_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a140_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a140_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a140_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A115: geom/draw-command/assemble sealed-input fast path.
     set(SCR_A115_SEAL_SRCS
         runtime/gx/native_render.cpp
