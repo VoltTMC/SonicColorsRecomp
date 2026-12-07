@@ -1,5 +1,15 @@
 # Progress log
 
+## 2026-12-07 — A150: manual launcher build identity
+
+**Direct `main`.** `./out/SonicColorsRecomp` is the manual-play binary. Two
+Linux trees (`build/` and `build/linux-clang`) both linked that path, and the
+version object did not follow new commits, so the window title could still
+say `b9d62ce`. The version now depends on `.git/HEAD` and `.git/index`.
+Startup logs the baked commit, build dir, and A144/A145/A148/A147 defaults,
+and warns when `git describe` of the source tree differs. Authoritative
+rebuild: `cmake --build --preset linux-clang --target SonicColorsRecomp`.
+
 ## 2026-12-07 — A148: native OSSetThreadPriority
 
 **Direct `main`.** A145 `SelectThread` was already on the host (~0.14 ms/frame

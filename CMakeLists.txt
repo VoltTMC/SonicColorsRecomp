@@ -3523,14 +3523,59 @@ if(TARGET vulkan_headers OR DEFINED vulkan_headers_SOURCE_DIR)
     target_include_directories(SonicColorsRecomp PRIVATE ${vulkan_headers_SOURCE_DIR}/include)
 endif()
 target_sources(SonicColorsRecomp PRIVATE $<TARGET_OBJECTS:ppcrecomp>)
-# version shown in the launcher and the overlay, refreshed on every build
+# Identity of the manual-play binary (out/SonicColorsRecomp on Linux). The object
+# depends on .git/HEAD and .git/index, so a new commit relinks the version before
+# the next launch. tools/version.cmake rewrites the cpp only when the text changes.
 set(SCR_VERSION_CPP ${CMAKE_BINARY_DIR}/scr_version.cpp)
-add_custom_target(scr_version
-    COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_SOURCE_DIR} -DVERSION_OUT=${SCR_VERSION_CPP}
+set(SCR_VERSION_DEPS ${CMAKE_SOURCE_DIR}/tools/version.cmake)
+if(EXISTS "${CMAKE_SOURCE_DIR}/.git/HEAD")
+    list(APPEND SCR_VERSION_DEPS "${CMAKE_SOURCE_DIR}/.git/HEAD")
+endif()
+if(EXISTS "${CMAKE_SOURCE_DIR}/.git/index")
+    list(APPEND SCR_VERSION_DEPS "${CMAKE_SOURCE_DIR}/.git/index")
+endif()
+add_custom_command(
+    OUTPUT ${SCR_VERSION_CPP}
+    COMMAND ${CMAKE_COMMAND}
+            -DSOURCE_DIR=${CMAKE_SOURCE_DIR}
+            -DVERSION_OUT=${SCR_VERSION_CPP}
+            -DBUILD_TYPE=${CMAKE_BUILD_TYPE}
+            -DBUILD_DIR=${CMAKE_BINARY_DIR}
             -P ${CMAKE_SOURCE_DIR}/tools/version.cmake
-    BYPRODUCTS ${SCR_VERSION_CPP} VERBATIM)
+    DEPENDS ${SCR_VERSION_DEPS}
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    COMMENT "Refreshing SonicColorsRecomp build identity"
+    VERBATIM)
 target_sources(SonicColorsRecomp PRIVATE ${SCR_VERSION_CPP})
-add_dependencies(SonicColorsRecomp scr_version)
+message(STATUS "Manual-play binary: ${SCR_OUT_DIR}/SonicColorsRecomp (this build dir: ${CMAKE_BINARY_DIR})")
+# PPC_OVERRIDE names must be forwarded by generated/. A configure that still has
+# the pre-override recompiled bodies would link a binary that ignores the host path.
+if(EXISTS "${CMAKE_SOURCE_DIR}/generated/ppc_recomp.h")
+    execute_process(
+        COMMAND grep -RhoE "PPC_OVERRIDE\\([A-Za-z0-9_]+\\)" runtime
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        OUTPUT_VARIABLE SCR_OVR_RAW
+        ERROR_QUIET)
+    string(REGEX MATCHALL "PPC_OVERRIDE\\([A-Za-z0-9_]+\\)" SCR_OVERRIDES "${SCR_OVR_RAW}")
+    list(REMOVE_DUPLICATES SCR_OVERRIDES)
+    foreach(ovr ${SCR_OVERRIDES})
+        string(REGEX MATCH "PPC_OVERRIDE\\(([A-Za-z0-9_]+)\\)" _ovr_hit "${ovr}")
+        set(ovr_name "${CMAKE_MATCH_1}")
+        # The macro definition itself is PPC_OVERRIDE(name).
+        if(NOT ovr_name OR ovr_name STREQUAL "name")
+            continue()
+        endif()
+        execute_process(
+            COMMAND grep -Rql --include=*.h --include=*.cpp "ovr_${ovr_name}" generated
+            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+            RESULT_VARIABLE ovr_found)
+        if(NOT ovr_found EQUAL 0)
+            message(WARNING
+                "generated/ does not forward ovr_${ovr_name}. The manual binary will not "
+                "call that host override until you run: python tools/build_generated.py")
+        endif()
+    endforeach()
+endif()
 if(WIN32)
     # MinGW ships xaudio2_8/xaudio2_9 import libs, not a bare libxaudio2.a.
     if(MINGW)
