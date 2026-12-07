@@ -118,7 +118,6 @@ void mmio_write32(uint32_t ea, uint32_t v);
 uint32_t ppc_mfspr(PPCContext& ctx, uint32_t spr);
 void ppc_mtspr(PPCContext& ctx, uint8_t* base, uint32_t spr, uint32_t v);
 uint32_t ppc_mftb(PPCContext& ctx, uint32_t tbr);
-void ppc_mtmsr(PPCContext& ctx, uint8_t* base, uint32_t v);
 void ppc_sc(PPCContext& ctx, uint8_t* base, uint32_t addr);
 void ppc_rfi(PPCContext& ctx, uint8_t* base);
 void ppc_trap(PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t to, uint32_t a, uint32_t b);
@@ -133,6 +132,22 @@ double ppc_frsqrte(double v);
 
 #define PPC_CALL_INDIRECT(addr) ppc_call_indirect(ctx, base, (addr))
 #define PPC_CHECK_IRQ() do { if (g_ppcIrqPending) ppc_check_irq(ctx, base); } while (0)
+
+// A143: inline mtmsr. OSDisableInterrupts (fn_8033FE10) and OSRestoreInterrupts
+// (fn_8033FE50) call this on every critical section. Clearing EE never delivers
+// an interrupt; enabling EE only calls ppc_check_irq when one is already pending.
+// Same effects as the old out-of-line helper.
+extern bool g_irqDeferred;
+PPC_FORCEINLINE void ppc_mtmsr(PPCContext& ctx, uint8_t* base, uint32_t v)
+{
+    const uint32_t old = ctx.msr;
+    ctx.msr = v;
+    if ((v & 0x8000u) && !(old & 0x8000u) && (g_ppcIrqPending || g_irqDeferred))
+    {
+        g_irqDeferred = false;
+        ppc_check_irq(ctx, base);
+    }
+}
 
 // ------------------------------------------------------------------ memory
 // Guest addresses map 1:1 into a 4 GiB host reservation at `base`.

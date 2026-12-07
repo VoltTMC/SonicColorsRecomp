@@ -1,0 +1,11 @@
+A143 inline ppc_mtmsr (OSDisableInterrupts / OSRestoreInterrupts / real mtmsr).
+Same interrupt rule: deliver only when EE rises and an IRQ is pending or deferred.
+
+a2g scale 1, uninstrumented:
+  ~860 draws/XFB: unique_xfb ~60 (was ~17), gap ~9 ms (was ~55 ms)
+  ~1000 draws: unique_xfb ~50-56, gap ~14-20 ms
+  ~2400 draws: unique_xfb ~27-35, gap ~28-36 ms (A142 heavy was ~12-16, gap ~80 ms)
+Run 1 then softlocked. Run 2 softlocked on the title. Softlocked tails not counted.
+Scale 3 outdoor not completed. A4A DX11 ~60 remains documented only.
+DEVICE_LOST none. Win Vulkan/iGPU UNVERIFIED.
+Next: remaining ~30 ms guest PPC on heavy views (OSWakeupThread / SelectThread), not mtmsr calls.

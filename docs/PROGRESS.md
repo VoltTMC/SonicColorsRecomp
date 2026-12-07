@@ -1,5 +1,17 @@
 # Progress log
 
+## 2026-12-07 — A143: inline mtmsr for OS interrupt enter/exit
+
+**Direct `main`.** `fn_8033FE10` / `fn_8033FE50` are `OSDisableInterrupts` /
+`OSRestoreInterrupts`; both called out-of-line `ppc_mtmsr`. `fn_80343F80` is
+`OSWakeupThread` (queue walk + `SelectThread`). Inlined `ppc_mtmsr`: clearing
+EE never takes an IRQ; enabling EE calls `ppc_check_irq` only if one is
+pending or deferred. a2g scale 1, ~860 draws/XFB: unique XFB/s **~17 → ~60**,
+gap **~55 → ~9 ms**. ~2400-draw windows **~12–16 → ~27–35**. Softlock still
+intermittent (one title stall discarded). Test `scr_a143_mtmsr_inline_test` +
+263 regression; MinGW + Wine OK. Win/iGPU UNVERIFIED.
+**Next:** remaining ~30 ms on heavy views (`OSWakeupThread` / `SelectThread`).
+
 ## 2026-12-07 — A142: guest gap is recompiled code, not FIFO MMIO
 
 **Direct `main`.** On `a2g` scale 1 the guest-thread gap is ~41–46 ms wall and
