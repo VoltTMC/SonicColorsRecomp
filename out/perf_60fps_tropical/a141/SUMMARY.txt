@@ -1,0 +1,7 @@
+A141 DX11 vs Vulkan regression
+Historical DX11 (A4A, 0e33211, not rebuilt): RTX 3080 TR1 a2g ~60 unique_xfb, ~670 draws, flush CPU ~2.1 ms.
+Current Vulkan a2g (scale 1, --perf, prof off): ~17 unique_xfb, ~868 draws, gap ~55 ms, GX-sync ~0.
+Heavy a5q: ~11–16 unique_xfb, gap ~80–90 ms, in-wait ~0, topDecode ~18 ms overlaps the gap.
+Shipped: watermark-sized FIFO decode + coalesced GX wake. No unique_xfb gain.
+Next: split the guest gap (recompiled game vs FIFO MMIO) on a2g.
+DEVICE_LOST none. Softlock still intermittent. Win Vulkan/iGPU UNVERIFIED.

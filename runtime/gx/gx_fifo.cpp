@@ -880,10 +880,13 @@ static void ProcessFifoAndTyped()
             break;
         }
 
-        // Decode one GP case at a time when a typed cmd is pending so we can drain
-        // immediately after CP/XF/BP that precede it. When no typed cmds, decode freely.
-        const uint64_t maxCases = GfxNative_PeekTypedAfterFifoW(nextWm) ? 1ull : UINT64_MAX;
-        size_t used = RunCommands(s_fifo.data() + s_fifoPos, limit, false, maxCases);
+        // A141: `limit` already stops at the next typed-cmd watermark, so one
+        // RunCommands covers every complete opcode before that watermark.
+        // maxCases=1 (pre-A141) re-entered RunCommands per opcode whenever any
+        // typed BP/XF was queued — both guest and GX threads sat near 100% while
+        // topDecode only saw the inner handler time. A command that straddles the
+        // watermark still falls through to the single-case fallback below.
+        size_t used = RunCommands(s_fifo.data() + s_fifoPos, limit, false, UINT64_MAX);
         if (used == 0)
         {
             // Incomplete command in the limited window — finish that one command past wm.
@@ -996,11 +999,24 @@ void GX_ReplayCommands(const uint8_t* data, size_t n)
     RunCommands(data, n, false);
 }
 
+// A141: wake only if the GX thread has published that it is about to sleep.
+// PlatformEvent::Set locks a mutex; calling it on every 32-byte gather and every
+// typed BP/XF enqueue pegged both threads. The sleep flag is stored *before* the
+// GX thread re-checks ringW/typedReady (acquire), and this load is acquire, so:
+//   - producer observes sleeping → Set (cannot miss the wait)
+//   - producer observes running → the GX thread's later acquire load of ringW/typed
+//     sees this publish and does not enter Wait
+static inline void WakeGpuIfSleeping()
+{
+    if (!s_threadStarted) return;
+    if (s_gpuSleeping.load(std::memory_order_acquire))
+        s_gpuWake->Set();
+}
+
 static inline void Publish()
 {
     s_ringW.store(s_localW, std::memory_order_release);
-    // A99: unconditional wake — see GX_FifoWakeGpu.
-    if (s_threadStarted) s_gpuWake->Set();
+    WakeGpuIfSleeping();
 }
 
 // Blocks until the GPU thread has executed everything written so far. The returned
@@ -1197,9 +1213,9 @@ void GX_FifoSkipPipeBytes(uint32_t bytes)
 bool GX_FifoRecordingToRAM() { return RecordingToRAM(); }
 void GX_FifoWakeGpu()
 {
-    // A99: always signal when the GPU thread exists. Gating on s_gpuSleeping lost
-    // wakeups when typed work was published between the empty-ring check and the
-    // sleep-flag store (producer saw sleeping=0 and skipped Set).
-    if (s_threadStarted) s_gpuWake->Set();
+    // A141: coalesce. A99's unconditional Set raced less often but locked the
+    // event mutex on every typed enqueue. Acquire-load of s_gpuSleeping plus the
+    // GX thread's recheck-after-store keeps the wakeup (see WakeGpuIfSleeping).
+    if (s_threadStarted) WakeGpuIfSleeping();
     else ProcessFifo();
 }

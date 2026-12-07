@@ -2718,6 +2718,23 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A141: FIFO wake coalesce + watermark-sized decode.
+    foreach(a141_t scr_a141_fifo_wake_coalesce_test)
+        string(REPLACE "scr_" "" a141_dir "${a141_t}")
+        add_executable(${a141_t} EXCLUDE_FROM_ALL tools/${a141_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a141_t} PRIVATE -static-libstdc++ -static-libgcc)
+            target_link_libraries(${a141_t} PRIVATE pthread)
+        endif()
+        if(MINGW)
+            target_link_options(${a141_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a141_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A140: nested BP Flush + draw-handler sticky CPU opt.
     foreach(a140_t scr_a140_nested_cpu_opt_test
                    scr_a140_defaults_on_test)

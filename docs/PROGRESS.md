@@ -1,5 +1,18 @@
 # Progress log
 
+## 2026-12-07 — A141: DX11 regression is the guest-thread gap, not topDecode
+
+**Direct `main`.** `--perf` on the outdoor routes: unique-XFB interval is
+`FrameLoopWait` in-wait (~0–2.5 ms) + **gap (~55 ms at ~870 draws, ~80–90 ms at
+~2400 draws)**. `GX_SyncGPU` ≈ 0. `topDecode` ~18 ms overlaps that gap on the
+GX thread and does not explain ~60 ms/XFB. A4A DX11 (`0e33211`, not rebuilt)
+recorded ~60 unique_xfb on `a2g`; current Vulkan on that script is **~17**.
+Shipped watermark-sized FIFO decode and coalesced GX wake (mutex `Set` was on
+every 32-byte publish). **No unique_xfb gain.** Softlock intermittent; Win/iGPU
+UNVERIFIED. Test `scr_a141_fifo_wake_coalesce_test` + 261 regression; MinGW +
+Wine OK. Docs `A141_DX11_TO_VULKAN_PERFORMANCE_REGRESSION_INVESTIGATION.md`.
+**Next:** split the guest gap (recompiled game vs FIFO MMIO) on `a2g`.
+
 ## 2026-12-06 — A140: nested BP Flush + draw sticky CPU (default ON)
 
 **Direct `main`.** Exclusive nestDecode: cat Draw ~3.9 ms/XFB, `bpFlushMs` ~2.5,
