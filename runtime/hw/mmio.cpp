@@ -4,6 +4,22 @@
 #include "../cpu/ppc_context.h"
 #include "../kernel/threads.h"
 #include "../log.h"
+#include "../perf.h"
+#include "../platform/platform.h"
+
+static bool A142FifoProf()
+{
+    static int s = -1;
+    if (s < 0) s = Perf_FifoProfEnabled() ? 1 : 0;
+    return s != 0;
+}
+
+static void NoteFifo(int nbytes, uint64_t t0)
+{
+    const uint64_t freq = Platform_PerfFrequency();
+    const uint64_t ns = freq ? (Platform_PerfCounter() - t0) * 1000000000ull / freq : 0;
+    Perf_NoteFifoWrite(nbytes, ns);
+}
 
 enum class Block { CP, PE, VI, PI, MI, DSP, DI, SI, EXI, AI, GXFIFO, HLW, HLW_DI, EFB, UNKNOWN };
 
@@ -123,7 +139,16 @@ static void Write32Block(Block b, uint32_t off, uint32_t v, uint32_t ea)
     case Block::HLW_DI: DI_Write32(off, v); break;
     case Block::EFB: EFB_Write32(ea, v); break;
     case Block::DSP: DSP_Write32(off, v); break;
-    case Block::GXFIFO: GPFifo_Write32(v); break;
+    case Block::GXFIFO:
+        if (A142FifoProf())
+        {
+            const uint64_t t0 = Platform_PerfCounter();
+            GPFifo_Write32(v);
+            NoteFifo(4, t0);
+        }
+        else
+            GPFifo_Write32(v);
+        break;
     default:
         LOG_WARN("MMIO write32 to unmapped {:08x} = {:08x}", ea, v);
         break;
@@ -174,7 +199,14 @@ extern "C" void mmio_write16(uint32_t ea, uint32_t v)
     Block b = Classify(ea, off);
     if (b == Block::GXFIFO)
     {
-        GPFifo_Write16((uint16_t)v);
+        if (A142FifoProf())
+        {
+            const uint64_t t0 = Platform_PerfCounter();
+            GPFifo_Write16((uint16_t)v);
+            NoteFifo(2, t0);
+        }
+        else
+            GPFifo_Write16((uint16_t)v);
         return;
     }
     if (Is16(b))
@@ -195,7 +227,14 @@ extern "C" void mmio_write8(uint32_t ea, uint32_t v)
     Block b = Classify(ea, off);
     if (b == Block::GXFIFO)
     {
-        GPFifo_Write8((uint8_t)v);
+        if (A142FifoProf())
+        {
+            const uint64_t t0 = Platform_PerfCounter();
+            GPFifo_Write8((uint8_t)v);
+            NoteFifo(1, t0);
+        }
+        else
+            GPFifo_Write8((uint8_t)v);
         return;
     }
     LOG_WARN("MMIO write8 {:08x} = {:02x}", ea, v);

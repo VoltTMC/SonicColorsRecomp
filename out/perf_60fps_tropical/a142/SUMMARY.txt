@@ -1,0 +1,8 @@
+A142 guest gap vs FIFO MMIO (a2g, scale 1, prof on)
+Outdoor gap wall ~41-46 ms, gap CPU ~39-44 ms.
+FIFO Write8/16/32 exclusive ~3 ms, typed BP ~0.4 ms, typed XF ~0.08 ms.
+~92% of the guest gap is recompiled code / other host calls, not FIFO MMIO.
+Samples: OSWakeupThread and ppc fn_8033FE10/FE50/fn_80343F80, spread out.
+Scale 3 outdoor: softlock, not counted. A4A DX11 documented ~60 at scale 3, not rebuilt.
+Default runtime unchanged (probes off). Unique XFB/s unchanged (~17 outdoor).
+Next: recompiled OS/scheduler and those guest functions, not FIFO writes.

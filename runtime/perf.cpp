@@ -1,5 +1,13 @@
 #include "perf.h"
 #include "log.h"
+#include <ctime>
+#include <csignal>
+#include <ucontext.h>
+#include <time.h>
+#include <unistd.h>
+#include <sys/syscall.h>
+#include <sys/time.h>
+#include <fstream>
 #include "platform/platform.h"
 #include "game_addrs.h"
 #include "kernel/memory.h"
@@ -216,6 +224,10 @@ static std::atomic<uint64_t> s_guestN{ 0 }, s_presentN{ 0 }, s_xfbN{ 0 }, s_uniq
 static std::atomic<uint64_t> s_guestNs{ 0 }, s_presentNs{ 0 }, s_gxSyncNs{ 0 }, s_viWaitNs{ 0 };
 static std::atomic<uint64_t> s_presentPrepNs{ 0 }, s_presentCallNs{ 0 };
 static std::atomic<uint64_t> s_gapNs{ 0 };   // wall time between FrameLoopWait exit → next enter
+static std::atomic<uint64_t> s_gapCpuNs{ 0 }; // same interval, guest-thread CPU time
+static std::atomic<uint64_t> s_fifoW8{ 0 }, s_fifoW16{ 0 }, s_fifoW32{ 0 }, s_fifoNs{ 0 }, s_fifoBytes{ 0 };
+static std::atomic<uint64_t> s_typedBpN{ 0 }, s_typedBpNs{ 0 }, s_typedXfN{ 0 }, s_typedXfNs{ 0 };
+static std::atomic<int> s_fifoProf{ -1 };
 static std::atomic<uint64_t> s_gxSyncCount{ 0 }, s_viSpinIters{ 0 };
 static std::atomic<uint64_t> s_viPostSkip{ 0 }, s_viPostRun{ 0 };  // post-EQ VI barriers
 static std::atomic<uint64_t> s_lastPresentNs{ 0 };
@@ -227,20 +239,152 @@ static std::atomic<uint64_t> s_gpuSmoothNs{ 0 };
 static thread_local uint64_t t_guest0 = 0, t_present0 = 0, t_gx0 = 0;
 static thread_local uint64_t t_viSpin0 = 0;
 static thread_local uint64_t t_guestEnd = 0;   // last FrameLoopWait exit (for gap)
+static thread_local uint64_t t_guestCpuEnd = 0;
 static thread_local bool t_viSpinning = false;
 
 static uint64_t Now() { return Platform_PerfCounter(); }
+
+static uint64_t ThreadCpuNs()
+{
+    timespec ts{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
 static uint64_t Freq() { return Platform_PerfFrequency(); }
 
-void Perf_SetEnabled(bool on) { s_on = on; }
+namespace
+{
+struct SampleSlot
+{
+    std::atomic<uintptr_t> ip{ 0 };
+    std::atomic<uint32_t> n{ 0 };
+};
+SampleSlot g_samples[4096];
+SampleSlot g_otherSamples[4096];
+std::atomic<uint64_t> g_sampleHits{ 0 };
+std::atomic<uint64_t> g_otherHits{ 0 };
+pthread_t g_sampleThread{};
+
+void SampleInto(SampleSlot* table, uintptr_t ip)
+{
+    if (!ip) return;
+    uint32_t i = (uint32_t)((ip >> 2) & 4095u);
+    for (int p = 0; p < 8; p++)
+    {
+        SampleSlot& s = table[i];
+        uintptr_t cur = s.ip.load(std::memory_order_relaxed);
+        if (cur == ip)
+        {
+            s.n.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        if (cur == 0 && s.ip.compare_exchange_strong(cur, ip, std::memory_order_relaxed))
+        {
+            s.n.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        i = (i + 1) & 4095u;
+    }
+}
+
+void SampleHandler(int, siginfo_t*, void* ucp)
+{
+    if (!g_sampleThread) return;
+    if (pthread_self() != g_sampleThread)
+    {
+        // sigreturn restores uc_sigmask, so a pthread_sigmask here would be undone.
+        auto* uc = static_cast<ucontext_t*>(ucp);
+        sigaddset(&uc->uc_sigmask, SIGPROF);
+        g_otherHits.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    const auto* uc = static_cast<ucontext_t*>(ucp);
+    uintptr_t ip = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
+    // libc syscall stubs are one shared `syscall; ret`. Sample the caller.
+    if (ip && *reinterpret_cast<const uint8_t*>(ip) == 0xC3)
+    {
+        const uintptr_t rsp = (uintptr_t)uc->uc_mcontext.gregs[REG_RSP];
+        const uintptr_t caller = *reinterpret_cast<const uintptr_t*>(rsp);
+        if (caller) ip = caller;
+    }
+    g_sampleHits.fetch_add(1, std::memory_order_relaxed);
+    SampleInto(g_samples, ip);
+}
+
+void StartGuestSampler()
+{
+    static int once = 0;
+    if (once) return;
+    const char* e = std::getenv("SCR_A142_SAMPLE");
+    if (!e || !e[0] || e[0] == '0') return;
+    once = 1;
+    // Identity is the guest thread, captured on the first frame (not the SDL
+    // event thread, which is the process main thread and spends its time in ppoll).
+    struct sigaction sa{};
+    sa.sa_sigaction = SampleHandler;
+    sa.sa_flags = SA_SIGINFO;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGPROF, &sa, nullptr);
+    itimerval it{};
+    it.it_interval.tv_usec = 5000;
+    it.it_value.tv_usec = 5000;
+    if (setitimer(ITIMER_PROF, &it, nullptr) != 0) return;
+    LOG_INFO("A142: SIGPROF sampler on (5 ms process CPU)");
+}
+} // namespace
+
+void Perf_MarkGuestThread() { g_sampleThread = pthread_self(); }
+
+void Perf_SetEnabled(bool on)
+{
+    s_on = on;
+    if (on) StartGuestSampler();
+}
 bool Perf_Enabled() { return s_on; }
+
+bool Perf_FifoProfEnabled()
+{
+    if (s_fifoProf.load(std::memory_order_relaxed) < 0)
+    {
+        const char* e = std::getenv("SCR_A142_GUEST_FIFO_PROF");
+        s_fifoProf.store((e && e[0] && e[0] != '0') ? 1 : 0, std::memory_order_relaxed);
+    }
+    return s_fifoProf.load(std::memory_order_relaxed) != 0;
+}
+
+void Perf_NoteFifoWrite(int nbytes, uint64_t ns)
+{
+    if (nbytes == 1) s_fifoW8.fetch_add(1, std::memory_order_relaxed);
+    else if (nbytes == 2) s_fifoW16.fetch_add(1, std::memory_order_relaxed);
+    else s_fifoW32.fetch_add(1, std::memory_order_relaxed);
+    s_fifoBytes.fetch_add((uint64_t)nbytes, std::memory_order_relaxed);
+    s_fifoNs.fetch_add(ns, std::memory_order_relaxed);
+}
+
+void Perf_NoteTypedEnqueue(int isBp, uint64_t ns)
+{
+    if (isBp)
+    {
+        s_typedBpN.fetch_add(1, std::memory_order_relaxed);
+        s_typedBpNs.fetch_add(ns, std::memory_order_relaxed);
+    }
+    else
+    {
+        s_typedXfN.fetch_add(1, std::memory_order_relaxed);
+        s_typedXfNs.fetch_add(ns, std::memory_order_relaxed);
+    }
+}
 
 void Perf_OnGuestFrameBegin()
 {
     if (!s_on) return;
     const uint64_t now = Now();
     if (t_guestEnd)
+    {
         s_gapNs.fetch_add(now - t_guestEnd, std::memory_order_relaxed);
+        if (t_guestCpuEnd)
+            s_gapCpuNs.fetch_add(ThreadCpuNs() - t_guestCpuEnd, std::memory_order_relaxed);
+    }
     t_guest0 = now;
 }
 
@@ -258,6 +402,7 @@ void Perf_OnGuestFrameEnd()
     s_guestN.fetch_add(1, std::memory_order_relaxed);
     t_guest0 = 0;
     t_guestEnd = now;
+    t_guestCpuEnd = ThreadCpuNs();
 }
 
 uint64_t Perf_GuestFrameIndex()
@@ -444,6 +589,11 @@ void Perf_LogStatus(double secs)
     uint64_t gxNs = s_gxSyncNs.exchange(0);
     uint64_t viNs = s_viWaitNs.exchange(0);
     uint64_t gapNs = s_gapNs.exchange(0);
+    uint64_t gapCpuNs = s_gapCpuNs.exchange(0);
+    uint64_t fifoW8 = s_fifoW8.exchange(0), fifoW16 = s_fifoW16.exchange(0), fifoW32 = s_fifoW32.exchange(0);
+    uint64_t fifoNs = s_fifoNs.exchange(0), fifoBytes = s_fifoBytes.exchange(0);
+    uint64_t typedBpN = s_typedBpN.exchange(0), typedBpNs = s_typedBpNs.exchange(0);
+    uint64_t typedXfN = s_typedXfN.exchange(0), typedXfNs = s_typedXfNs.exchange(0);
     uint64_t gxCnt = s_gxSyncCount.exchange(0);
     uint64_t viIters = s_viSpinIters.exchange(0);
     uint64_t viPostSkip = s_viPostSkip.exchange(0);
@@ -472,6 +622,49 @@ void Perf_LogStatus(double secs)
              Video_DisplayRefreshHz(), g_videoConfig.vsync ? "on" : "off",
              viMsPerGuest, viIters, viPostSkip, viPostRun, gxMs, gxCnt,
              Perf_GpuMsSmooth(), Perf_LastXfbDraws(), Platform_ProcessRssMb());
+    if (guestN)
+    {
+        const double per = (double)guestN;
+        LOG_INFO("A142-guest: gapWallMs={:.2f} gapCpuMs={:.2f} fifoMs={:.2f} "
+                 "w8={} w16={} w32={} fifoB={} typedBp={} typedBpMs={:.2f} typedXf={} typedXfMs={:.2f}",
+                 (gapNs * nsToMs) / per, (gapCpuNs * nsToMs) / per, (fifoNs * nsToMs) / per,
+                 fifoW8 / (uint64_t)guestN, fifoW16 / (uint64_t)guestN, fifoW32 / (uint64_t)guestN,
+                 fifoBytes / (uint64_t)guestN, typedBpN / (uint64_t)guestN, (typedBpNs * nsToMs) / per,
+                 typedXfN / (uint64_t)guestN, (typedXfNs * nsToMs) / per);
+    }
+    if (g_sampleHits.load(std::memory_order_relaxed))
+    {
+        struct Row { uintptr_t ip; uint32_t n; };
+        Row top[12]{};
+        for (auto& s : g_samples)
+        {
+            const uint32_t n = s.n.load(std::memory_order_relaxed);
+            const uintptr_t ip = s.ip.load(std::memory_order_relaxed);
+            if (!n || !ip) continue;
+            for (int i = 0; i < 12; i++)
+            {
+                if (n > top[i].n)
+                {
+                    for (int j = 11; j > i; j--) top[j] = top[j - 1];
+                    top[i] = { ip, n };
+                    break;
+                }
+            }
+        }
+        std::ofstream out("/tmp/a142_samples.txt", std::ios::app);
+        if (!std::ifstream("/tmp/a142_maps.txt"))
+        {
+            std::ifstream maps("/proc/self/maps");
+            std::ofstream mo("/tmp/a142_maps.txt");
+            mo << maps.rdbuf();
+        }
+        if (out)
+        {
+            out << "hits " << g_sampleHits.load() << " other " << g_otherHits.load() << "\n";
+            for (const auto& r : top)
+                if (r.n) out << std::hex << r.ip << std::dec << " " << r.n << "\n";
+        }
+    }
     if (presentN && (presentPrepNs || presentCallNs))
     {
         LOG_INFO("perf: present_split prep {:.2f} ms + Present() {:.2f} ms (n={})",

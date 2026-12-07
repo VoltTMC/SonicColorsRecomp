@@ -1,5 +1,16 @@
 # Progress log
 
+## 2026-12-07 — A142: guest gap is recompiled code, not FIFO MMIO
+
+**Direct `main`.** On `a2g` scale 1 the guest-thread gap is ~41–46 ms wall and
+~39–44 ms CPU. `GPFifo_Write*` is ~3 ms and typed enqueue ~0.5 ms (~8%). The
+rest is recompiled PPC (samples: `OSWakeupThread`, `fn_8033FE10/FE50`,
+`fn_80343F80`). Unique XFB/s stays ~17. Scale 3 outdoor softlocked. A4A DX11
+~60 remains a documented figure, not a fresh run. Probes
+`SCR_A142_GUEST_FIFO_PROF` / `SCR_A142_SAMPLE` default off. Test
+`scr_a142_guest_fifo_split_test` + 262 regression; MinGW + Wine OK.
+**Next:** those guest functions, not FIFO writes.
+
 ## 2026-12-07 — A141: DX11 regression is the guest-thread gap, not topDecode
 
 **Direct `main`.** `--perf` on the outdoor routes: unique-XFB interval is

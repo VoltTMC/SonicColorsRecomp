@@ -7,6 +7,7 @@
 #include "../game_addrs.h"
 #include "../kernel/memory.h"
 #include "../log.h"
+#include "../perf.h"
 #include "../platform/platform.h"
 #include "../render/native_transform.h"
 #include "../render/native_bp.h"
@@ -425,6 +426,7 @@ bool ReserveSlot(uint32_t& outW)
 bool EnqueueXf(uint32_t addr, uint32_t count, const uint32_t* hostWords)
 {
     if (count == 0 || count > kXfWordsMax || !hostWords) return false;
+    const uint64_t tProf = Perf_FifoProfEnabled() ? MonoNs() : 0;
     EnsureFlags();
     uint32_t w = 0;
     if (!ReserveSlot(w)) return false;
@@ -445,11 +447,13 @@ bool EnqueueXf(uint32_t addr, uint32_t count, const uint32_t* hostWords)
         s_stats.directXf++;
         s_stats.fifoBytesAvoided += avoided;
     }
+    if (tProf) Perf_NoteTypedEnqueue(0, MonoNs() - tProf);
     return true;
 }
 
 bool EnqueueBpWord(uint32_t word)
 {
+    const uint64_t tProf = Perf_FifoProfEnabled() ? MonoNs() : 0;
     EnsureFlags();
     uint32_t w = 0;
     if (!ReserveSlot(w)) return false;
@@ -470,6 +474,7 @@ bool EnqueueBpWord(uint32_t word)
         s_stats.fifoBytesAvoided += kAvoided;
     }
     GxShadow_NoteDirectBp(word >> 24);
+    if (tProf) Perf_NoteTypedEnqueue(1, MonoNs() - tProf);
     return true;
 }
 

@@ -2718,6 +2718,22 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A142: guest-thread vs FIFO MMIO split (diagnostic; default off).
+    foreach(a142_t scr_a142_guest_fifo_split_test)
+        string(REPLACE "scr_" "" a142_dir "${a142_t}")
+        add_executable(${a142_t} EXCLUDE_FROM_ALL tools/${a142_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a142_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a142_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a142_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A141: FIFO wake coalesce + watermark-sized decode.
     foreach(a141_t scr_a141_fifo_wake_coalesce_test)
         string(REPLACE "scr_" "" a141_dir "${a141_t}")

@@ -50,6 +50,8 @@ static void (*s_game)() = nullptr;
 
 static void* GameThread(void*)
 {
+    extern void Perf_MarkGuestThread();
+    Perf_MarkGuestThread();
     s_game();
     Platform_ExitProcess(0);
 }

@@ -31,6 +31,12 @@ void Perf_OnViSpinSample(bool spinning);   // called from VIGetRetraceCount over
 void Perf_OnViPostWaitSample(bool skipped);
 void Perf_OnGxSyncBegin();
 void Perf_OnGxSyncEnd();
+// A142: SCR_A142_GUEST_FIFO_PROF=1 — exclusive time in GPFifo_Write* and typed enqueue.
+// No-op when the env is unset (one relaxed load).
+void Perf_MarkGuestThread();
+bool Perf_FifoProfEnabled();
+void Perf_NoteFifoWrite(int nbytes, uint64_t ns);
+void Perf_NoteTypedEnqueue(int isBp, uint64_t ns);
 void Perf_OnPresentBegin();
 void Perf_OnPresentEnd();
 void Perf_OnXfbCopy();                     // guest requested XFB present
