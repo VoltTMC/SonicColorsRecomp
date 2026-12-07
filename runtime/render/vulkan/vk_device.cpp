@@ -1,4 +1,5 @@
 #include "vk_device.h"
+#include "device_lost_latch.h"
 
 #include "../../gx/swapchain_extent.h"
 #include "../../log.h"
@@ -10,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -67,6 +69,7 @@ bool s_allowTearing = true;
 bool s_swapTransferDst = false;
 bool s_swapTransferSrc = false;
 bool s_samplerAnisotropy = false;
+bool s_deviceFault = false;
 float s_maxSamplerAnisotropy = 1.0f;
 void (*s_swapchainRecreateHook)() = nullptr;
 bool s_validationWanted = false;
@@ -798,7 +801,35 @@ bool Vk_Init(const VkInitOptions& opt, std::string& error)
     qci.queueFamilyIndex = s_queueFamily;
     qci.queueCount = 1;
     qci.pQueuePriorities = &prio;
-    const char* dexts[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
+    const char* dextList[2] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, nullptr };
+    uint32_t dextCount = 1;
+    VkPhysicalDeviceFaultFeaturesEXT faultEnable{};
+    faultEnable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT;
+    s_deviceFault = false;
+    if (DeviceHasExt(s_phys, VK_EXT_DEVICE_FAULT_EXTENSION_NAME))
+    {
+        VkPhysicalDeviceFaultFeaturesEXT queried{};
+        queried.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT;
+        VkPhysicalDeviceFeatures2 feat2{};
+        feat2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        feat2.pNext = &queried;
+        auto get2 = (PFN_vkGetPhysicalDeviceFeatures2)vkGetInstanceProcAddr_(s_instance, "vkGetPhysicalDeviceFeatures2");
+        if (!get2)
+            get2 = (PFN_vkGetPhysicalDeviceFeatures2)vkGetInstanceProcAddr_(s_instance, "vkGetPhysicalDeviceFeatures2KHR");
+        if (get2) get2(s_phys, &feat2);
+        if (queried.deviceFault)
+        {
+            faultEnable.deviceFault = VK_TRUE;
+            dextList[dextCount++] = VK_EXT_DEVICE_FAULT_EXTENSION_NAME;
+            s_deviceFault = true;
+            LOG_INFO("vulkan: VK_EXT_device_fault enabled");
+        }
+        else
+            LOG_INFO("vulkan: VK_EXT_device_fault exposed, deviceFault feature off");
+    }
+    else
+        LOG_INFO("vulkan: VK_EXT_device_fault not exposed");
+    const char* dexts[] = { dextList[0], dextList[1] };
     // A6f: enable samplerAnisotropy when the GPU supports it (launcher anisotropic filtering).
     VkPhysicalDeviceFeatures availFeat{};
     pfn_vkGetPhysicalDeviceFeatures(s_phys, &availFeat);
@@ -821,9 +852,10 @@ bool Vk_Init(const VkInitOptions& opt, std::string& error)
     dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
-    dci.enabledExtensionCount = 1;
-    dci.ppEnabledExtensionNames = dexts;
+    dci.enabledExtensionCount = dextCount;
+    dci.ppEnabledExtensionNames = dextList;
     dci.pEnabledFeatures = &enFeat;
+    if (s_deviceFault) dci.pNext = &faultEnable;
     if (pfn_vkCreateDevice(s_phys, &dci, nullptr, &s_device) != VK_SUCCESS)
     {
         error = "vkCreateDevice failed";
@@ -1285,6 +1317,9 @@ bool Vk_SubmitPresent(VkCommandBuffer cmd, uint32_t imageIndex, std::string& err
         VkResult sr = pfn_vkQueueSubmit(s_queue, 1, &si, s_inFlight[fi]);
         if (sr != VK_SUCCESS)
         {
+            if (Vk_NoteDeviceLost(sr, "Vk_SubmitPresent"))
+                LOG_ERROR("VK_ERROR_DEVICE_LOST first: Vk_SubmitPresent serial={} syncFrame={}",
+                          s_presentSerial, fi);
             error = "vkQueueSubmit failed (" + std::to_string((int)sr) + ") serial=" + std::to_string(s_presentSerial) +
                     " syncFrame=" + std::to_string(fi);
             return false;
@@ -1331,6 +1366,101 @@ void Vk_DeviceWaitIdle()
 }
 
 static bool s_lastPresentAlreadySignaled = false;
+
+struct SubRec
+{
+    uint64_t id = 0;
+    char kind[24]{};
+    int slot = -1;
+    uint32_t draws = 0;
+    uint64_t serial = 0;
+};
+static SubRec s_subs[64];
+static uint32_t s_subPos = 0;
+static uint64_t s_subSeq = 1;
+static void (*s_lostHook)() = nullptr;
+
+void Vk_SetDeviceLostHook(void (*fn)()) { s_lostHook = fn; }
+
+void Vk_NoteSubmit(const char* kind, int slot, uint32_t draws)
+{
+    SubRec& r = s_subs[s_subPos++ % 64];
+    r.id = s_subSeq++;
+    std::snprintf(r.kind, sizeof r.kind, "%s", kind ? kind : "?");
+    r.slot = slot;
+    r.draws = draws;
+    r.serial = s_presentSerial;
+}
+
+static void WriteDeviceFault(const char* where)
+{
+    std::error_code ec;
+    std::filesystem::create_directories("out/a147_repro/device_fault", ec);
+    FILE* f = std::fopen("out/a147_repro/device_fault/first_loss.txt", "w");
+    if (!f) return;
+    std::fprintf(f, "where=%s result=-4 serial=%llu syncFrame=%u\n",
+                 where ? where : "", (unsigned long long)s_presentSerial, s_syncFrame % kSyncFrames);
+    std::fprintf(f, "device=%s vendor=%04x device=%04x driver=%u api=%u faultExt=%d\n",
+                 s_selected.name.c_str(), s_selected.vendorId, s_selected.deviceId,
+                 s_selected.driverVersion, s_selected.apiVersion, s_deviceFault ? 1 : 0);
+    std::fprintf(f, "recent submissions (oldest first in this window):\n");
+    const uint32_t n = s_subPos < 64 ? s_subPos : 64;
+    const uint32_t start = s_subPos < 64 ? 0 : s_subPos;
+    for (uint32_t i = 0; i < n; i++)
+    {
+        const SubRec& r = s_subs[(start + i) % 64];
+        std::fprintf(f, "  id=%llu kind=%s slot=%d draws=%u serial=%llu\n",
+                     (unsigned long long)r.id, r.kind, r.slot, r.draws, (unsigned long long)r.serial);
+    }
+    if (s_deviceFault)
+    {
+        auto getFault = (PFN_vkGetDeviceFaultInfoEXT)Vk_GetDeviceProc("vkGetDeviceFaultInfoEXT");
+        if (!getFault)
+            std::fprintf(f, "vkGetDeviceFaultInfoEXT unresolved\n");
+        else
+        {
+            VkDeviceFaultCountsEXT counts{};
+            counts.sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT;
+            VkResult cr = getFault(s_device, &counts, nullptr);
+            std::fprintf(f, "faultCounts result=%d addr=%u vendor=%u binary=%llu\n", (int)cr,
+                         counts.addressInfoCount, counts.vendorInfoCount,
+                         (unsigned long long)counts.vendorBinarySize);
+            if (cr == VK_SUCCESS || cr == VK_INCOMPLETE)
+            {
+                std::vector<VkDeviceFaultAddressInfoEXT> addrs(counts.addressInfoCount);
+                std::vector<VkDeviceFaultVendorInfoEXT> vendors(counts.vendorInfoCount);
+                std::vector<uint8_t> bin(counts.vendorBinarySize);
+                VkDeviceFaultInfoEXT info{};
+                info.sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT;
+                info.pAddressInfos = addrs.empty() ? nullptr : addrs.data();
+                info.pVendorInfos = vendors.empty() ? nullptr : vendors.data();
+                info.pVendorBinaryData = bin.empty() ? nullptr : bin.data();
+                cr = getFault(s_device, &counts, &info);
+                std::fprintf(f, "faultInfo result=%d desc=%s\n", (int)cr, info.description);
+                for (uint32_t i = 0; i < counts.addressInfoCount && i < addrs.size(); i++)
+                    std::fprintf(f, "  addr[%u]=0x%llx type=%d\n", i,
+                                 (unsigned long long)addrs[i].reportedAddress, (int)addrs[i].addressType);
+                for (uint32_t i = 0; i < counts.vendorInfoCount && i < vendors.size(); i++)
+                    std::fprintf(f, "  vendor[%u]=%s code=%llu\n", i,
+                                 vendors[i].description, (unsigned long long)vendors[i].vendorFaultCode);
+            }
+        }
+    }
+    else
+        std::fprintf(f, "device fault query unavailable\n");
+    std::fflush(f);
+    std::fclose(f);
+}
+
+bool Vk_NoteDeviceLost(VkResult result, const char* where)
+{
+    static VkDeviceLostLatch latch;
+    if (!latch.Note((int)result, where)) return false;
+    LOG_ERROR("VK_ERROR_DEVICE_LOST first at {}", where ? where : "");
+    WriteDeviceFault(where);
+    if (s_lostHook) s_lostHook();
+    return true;
+}
 
 void Vk_WaitLastSubmit()
 {

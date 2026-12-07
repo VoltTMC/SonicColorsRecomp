@@ -1,8 +1,11 @@
 // A4e TEV: GX Flush → Vulkan DrawIndexed (generated TEV shaders, 8× texture).
 #include "vulkan_backend.h"
+#include "device_lost_latch.h"
 #include "vk_device.h"
 #include "vk_spv_embed.h"
 #include "vk_spv_compile.h"
+
+#include <cstdio>
 
 #include "../../config.h"
 #include "../../log.h"
@@ -305,6 +308,18 @@ int s_frameIdx = 0;
 bool s_frameFenceSubmitted[kFrames]{};
 bool s_xfUploaded = false;
 bool s_deviceLost = false;
+// A147: last raster targets, dumped once on the first device-loss.
+struct A147CopyRec
+{
+    uint32_t rw, rh, sx, sy, sw, sh, half;
+    uint64_t serial;
+};
+static A147CopyRec s_a147Copies[16]{};
+static uint32_t s_a147CopyN = 0;
+static float s_a147VpX = 0, s_a147VpY = 0, s_a147VpW = 0, s_a147VpH = 0;
+static int s_a147ScX = 0, s_a147ScY = 0, s_a147ScW = 0, s_a147ScH = 0;
+static float s_a147MaxRight = 0, s_a147MaxBottom = 0;
+static uint32_t s_a147VpOver = 0, s_a147ScOver = 0;
 VkCommandBuffer s_presentCmd = VK_NULL_HANDLE;
 // A135: previous Present's CB is still in flight until WaitLastSubmit (entry or forced end).
 bool s_presentCbInFlight = false;
@@ -1375,10 +1390,15 @@ static bool EarlySubmitRotate(std::string& error)
     si.commandBufferCount = 1;
     si.pCommandBuffers = &fr.cmd;
     auto qsubmit = LoadDev<PFN_vkQueueSubmit>("vkQueueSubmit");
+    Vk_NoteSubmit("early-draw", s_frameIdx, s_drawsInCb);
     const VkResult sr = qsubmit(Vk_GetGraphicsQueue(), 1, &si, fr.fence);
     if (sr != VK_SUCCESS)
     {
-        if (sr == VK_ERROR_DEVICE_LOST) s_deviceLost = true;
+        if (sr == VK_ERROR_DEVICE_LOST)
+        {
+            s_deviceLost = true;
+            Vk_NoteDeviceLost(sr, "A136 early submit");
+        }
         error = "A136 early submit: vkQueueSubmit failed (" + std::to_string((int)sr) + ")";
         return false;
     }
@@ -1960,11 +1980,16 @@ static bool DrainFrameSlot(FrameSlot& fr, std::string& error, bool accountEfbCop
     si.commandBufferCount = 1;
     si.pCommandBuffers = &fr.cmd;
     const uint64_t t0 = accountEfbCopy ? MonoNs() : 0;
+    Vk_NoteSubmit("drain", s_frameIdx, s_drawsInCb);
     VkResult sr = LoadDev<PFN_vkQueueSubmit>("vkQueueSubmit")(Vk_GetGraphicsQueue(), 1, &si, fr.fence);
     const uint64_t t1 = accountEfbCopy ? MonoNs() : 0;
     if (sr != VK_SUCCESS)
     {
-        if (sr == VK_ERROR_DEVICE_LOST) s_deviceLost = true;
+        if (sr == VK_ERROR_DEVICE_LOST)
+        {
+            s_deviceLost = true;
+            Vk_NoteDeviceLost(sr, "vkQueueSubmit drain");
+        }
         error = "vkQueueSubmit (drain) failed";
         return false;
     }
@@ -2011,11 +2036,16 @@ static bool SoftSubmitContinue(FrameSlot& fr, std::string& error, bool accountEf
     si.commandBufferCount = 1;
     si.pCommandBuffers = &fr.cmd;
     const uint64_t t0 = accountEfbCopy ? MonoNs() : 0;
+    Vk_NoteSubmit("soft", s_frameIdx, s_drawsInCb);
     VkResult sr = LoadDev<PFN_vkQueueSubmit>("vkQueueSubmit")(Vk_GetGraphicsQueue(), 1, &si, fr.fence);
     const uint64_t t1 = accountEfbCopy ? MonoNs() : 0;
     if (sr != VK_SUCCESS)
     {
-        if (sr == VK_ERROR_DEVICE_LOST) s_deviceLost = true;
+        if (sr == VK_ERROR_DEVICE_LOST)
+        {
+            s_deviceLost = true;
+            Vk_NoteDeviceLost(sr, "vkQueueSubmit soft");
+        }
         error = "vkQueueSubmit (soft) failed";
         return false;
     }
@@ -3361,6 +3391,33 @@ bool VkGx_Init(const VkGxInitOptions& opt, std::string& error)
     ClearLastLookupCaches();
     InitPipelineCacheLocked();
     s_active = true;
+    Vk_SetDeviceLostHook([]() {
+        FILE* f = std::fopen("out/a147_repro/device_fault/first_loss.txt", "a");
+        if (!f) return;
+        std::fprintf(f, "frameIdx=%d drawsInCb=%u efb=%ux%u\n", s_frameIdx, s_drawsInCb, s_efbW, s_efbH);
+        std::fprintf(f, "lastVp=(%.1f,%.1f,%.1f,%.1f) lastSc=(%d,%d,%d,%d) maxRight=%.1f maxBottom=%.1f vpOver=%u scOver=%u\n",
+                     s_a147VpX, s_a147VpY, s_a147VpW, s_a147VpH, s_a147ScX, s_a147ScY, s_a147ScW, s_a147ScH,
+                     s_a147MaxRight, s_a147MaxBottom, s_a147VpOver, s_a147ScOver);
+        const uint32_t cn = s_a147CopyN < 16 ? s_a147CopyN : 16;
+        const uint32_t cs = s_a147CopyN < 16 ? 0 : s_a147CopyN;
+        std::fprintf(f, "recent efb copies:\n");
+        for (uint32_t i = 0; i < cn; i++)
+        {
+            const A147CopyRec& c = s_a147Copies[(cs + i) % 16];
+            std::fprintf(f, "  copy rw=%u rh=%u src=%u,%u %ux%u half=%u serial=%llu\n",
+                         c.rw, c.rh, c.sx, c.sy, c.sw, c.sh, c.half, (unsigned long long)c.serial);
+        }
+        for (int i = 0; i < kFrames; i++)
+        {
+            VkResult st = VK_NOT_READY;
+            if (s_frames[i].fence && pfn_vkGetFenceStatus)
+                st = pfn_vkGetFenceStatus(Vk_GetDevice(), s_frames[i].fence);
+            std::fprintf(f, "  slot=%d recording=%d submitted=%d fenceStatus=%d\n",
+                         i, s_frames[i].recording ? 1 : 0, s_frameFenceSubmitted[i] ? 1 : 0, (int)st);
+        }
+        std::fflush(f);
+        std::fclose(f);
+    });
     s_stats.backendInits++;
     s_deviceLost = false;
     s_frameIdx = 0;
@@ -4567,6 +4624,19 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
     vp.y = packet.viewport.y;
     vp.width = std::max(1.0f, packet.viewport.w);
     vp.height = std::max(1.0f, packet.viewport.h);
+    s_a147VpX = vp.x;
+    s_a147VpY = vp.y;
+    s_a147VpW = vp.width;
+    s_a147VpH = vp.height;
+    if (vp.x + vp.width > s_a147MaxRight) s_a147MaxRight = vp.x + vp.width;
+    if (vp.y + vp.height > s_a147MaxBottom) s_a147MaxBottom = vp.y + vp.height;
+    if (vp.x < 0.f || vp.y < 0.f || vp.x + vp.width > (float)s_efbW || vp.y + vp.height > (float)s_efbH)
+    {
+        if (s_a147VpOver < 8)
+            LOG_WARN("A147 viewport outside EFB {}x{} vp=({:.1f},{:.1f},{:.1f},{:.1f})", s_efbW, s_efbH, vp.x, vp.y,
+                     vp.width, vp.height);
+        s_a147VpOver++;
+    }
     vp.minDepth = packet.viewport.minDepth;
     vp.maxDepth = packet.viewport.maxDepth;
     if (!a5lBind || !s_haveBoundVp || std::memcmp(&vp, &s_boundVp, sizeof(vp)) != 0)
@@ -4580,6 +4650,14 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
     VkRect2D sc{};
     sc.offset = { packet.scissor.x, packet.scissor.y };
     sc.extent = { (uint32_t)std::max(1, packet.scissor.w), (uint32_t)std::max(1, packet.scissor.h) };
+    s_a147ScX = sc.offset.x;
+    s_a147ScY = sc.offset.y;
+    s_a147ScW = (int)sc.extent.width;
+    s_a147ScH = (int)sc.extent.height;
+    if (sc.offset.x < 0 || sc.offset.y < 0 ||
+        sc.offset.x + (int)sc.extent.width > (int)s_efbW ||
+        sc.offset.y + (int)sc.extent.height > (int)s_efbH)
+        s_a147ScOver++;
     if (!a5lBind || !s_haveBoundSc || std::memcmp(&sc, &s_boundSc, sizeof(sc)) != 0)
     {
         pfn_vkCmdSetScissor(f->cmd, 0, 1, &sc);
@@ -4637,6 +4715,9 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
 }
 
 
+static bool A147GpuFaultFixEnabled();
+static void ClampToEfb(int32_t& x0, int32_t& y0, int32_t& x1, int32_t& y1);
+
 bool VkGx_ClearEfb(int x0, int y0, int x1, int y1, float r, float g, float b, float a, float depth,
                    bool clearColor, bool clearDepth, std::string& error)
 {
@@ -4665,9 +4746,13 @@ bool VkGx_ClearEfb(int x0, int y0, int x1, int y1, float r, float g, float b, fl
         n++;
     }
     if (!n) return true;
+    int32_t cx0 = x0 * s_scale, cy0 = y0 * s_scale, cx1 = x1 * s_scale, cy1 = y1 * s_scale;
+    if (A147GpuFaultFixEnabled())
+        ClampToEfb(cx0, cy0, cx1, cy1);
+    if (cx1 <= cx0 || cy1 <= cy0) return true;
     VkClearRect rect{};
-    rect.rect.offset = { x0 * s_scale, y0 * s_scale };
-    rect.rect.extent = { (uint32_t)std::max(0, (x1 - x0) * s_scale), (uint32_t)std::max(0, (y1 - y0) * s_scale) };
+    rect.rect.offset = { cx0, cy0 };
+    rect.rect.extent = { (uint32_t)(cx1 - cx0), (uint32_t)(cy1 - cy0) };
     rect.layerCount = 1;
     pfn_vkCmdClearAttachments(fr.cmd, n, atts, 1, &rect);
     return true;
@@ -4981,10 +5066,15 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
         }
         auto qsubmit = LoadDev<PFN_vkQueueSubmit>("vkQueueSubmit");
         setStage("draw_flush_submit");
+        Vk_NoteSubmit("draw-flush", s_frameIdx, s_drawsInCb);
         VkResult sr = qsubmit(Vk_GetGraphicsQueue(), 1, &si, fr.fence);
         if (sr != VK_SUCCESS)
         {
-            if (sr == VK_ERROR_DEVICE_LOST) s_deviceLost = true;
+            if (sr == VK_ERROR_DEVICE_LOST)
+            {
+                s_deviceLost = true;
+                Vk_NoteDeviceLost(sr, "vkQueueSubmit draw flush");
+            }
             error = "vkQueueSubmit (draw flush) failed (" + std::to_string((int)sr) + ") serial=" +
                     std::to_string(Vk_PresentSerial());
             return false;
@@ -5265,6 +5355,7 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
     VkSemaphore extraWait = (drawSignaledSem && s_efbReadySemPending) ? s_efbReadySem : VK_NULL_HANDLE;
     setStage("submit_present");
     const uint64_t tsub0 = MonoNs();
+    Vk_NoteSubmit("present", -1, s_drawsInCb);
     const bool presentOk = Vk_SubmitPresent(s_presentCmd, imageIndex, subErr, presentWait, extraWait);
     s_stats.presentSubmitNs += MonoNs() - tsub0;
     if (extraWait != VK_NULL_HANDLE)
@@ -5700,16 +5791,45 @@ void VkGx_NoteUnsupported(const char* op)
     s_stats.unsupportedOps++;
 }
 
+// A147: default on. EFB copy/clear rectangles are guest 10-bit fields and can
+// extend past the 640×528 image. An unclamped blit or clear is a color-target
+// write NVIDIA reports as Xid 13 WIDTH CT, then VK_ERROR_DEVICE_LOST on the
+// next vkQueueSubmit (often the present). SCR_A147_GPU_FAULT_FIX=0 disables.
+static bool A147GpuFaultFixEnabled()
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char* e = std::getenv("SCR_A147_GPU_FAULT_FIX");
+        on = (e && e[0] == '0') ? 0 : 1;
+    }
+    return on != 0;
+}
+
+static void ClampToEfb(int32_t& x0, int32_t& y0, int32_t& x1, int32_t& y1)
+{
+    int a = x0, b = y0, c = x1, d = y1;
+    A147ClampPixelSpan((int)s_efbW, (int)s_efbH, a, b, c, d);
+    x0 = a;
+    y0 = b;
+    x1 = c;
+    y1 = d;
+}
+
 // Record region snap + format convert into an already-begun command buffer.
 // Caller owns EFB-pass state (must EndEfbPass first) and submission/retirement.
 static void RecordEfbCopyCommands(FrameSlot& fr, const NativeEfbCopyRequest& req, EfbCopyCacheEntry& entry,
                                   uint32_t rw, uint32_t rh)
 {
     const int tsQ = TsBegin(fr.cmd, 0);
-    const float u0 = (float)req.sx / (float)kEfbW, v0 = (float)req.sy / (float)kEfbH;
-    const float u1 = (float)(req.sx + req.sw) / (float)kEfbW, v1 = (float)(req.sy + req.sh) / (float)kEfbH;
-    const int32_t rx0 = (int32_t)req.sx * s_scale, ry0 = (int32_t)req.sy * s_scale;
-    const int32_t rx1 = (int32_t)(req.sx + req.sw) * s_scale, ry1 = (int32_t)(req.sy + req.sh) * s_scale;
+    int gsx = req.sx, gsy = req.sy, gsw = req.sw, gsh = req.sh;
+    if (A147GpuFaultFixEnabled())
+        A147ClampGuestRect(kEfbW, kEfbH, gsx, gsy, gsw, gsh);
+    const float u0 = (float)gsx / (float)kEfbW, v0 = (float)gsy / (float)kEfbH;
+    const float u1 = (float)(gsx + gsw) / (float)kEfbW, v1 = (float)(gsy + gsh) / (float)kEfbH;
+    int32_t rx0 = gsx * s_scale, ry0 = gsy * s_scale;
+    int32_t rx1 = (gsx + gsw) * s_scale, ry1 = (gsy + gsh) * s_scale;
+    ClampToEfb(rx0, ry0, rx1, ry1);
 
     Barrier(fr.cmd, s_efbColor.img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -5726,8 +5846,9 @@ static void RecordEfbCopyCommands(FrameSlot& fr, const NativeEfbCopyRequest& req
     cblit.srcOffsets[1] = { rx1, ry1, 1 };
     cblit.dstOffsets[0] = { rx0, ry0, 0 };
     cblit.dstOffsets[1] = { rx1, ry1, 1 };
-    pfn_vkCmdBlitImage(fr.cmd, s_efbColor.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s_efbColorSnap.img,
-                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cblit, VK_FILTER_NEAREST);
+    if (rx1 > rx0 && ry1 > ry0)
+        pfn_vkCmdBlitImage(fr.cmd, s_efbColor.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s_efbColorSnap.img,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cblit, VK_FILTER_NEAREST);
 
     Barrier(fr.cmd, s_efbDepth.img, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_DEPTH_BIT, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
@@ -5742,9 +5863,10 @@ static void RecordEfbCopyCommands(FrameSlot& fr, const NativeEfbCopyRequest& req
     dc.dstSubresource.layerCount = 1;
     dc.srcOffset = { rx0, ry0, 0 };
     dc.dstOffset = { rx0, ry0, 0 };
-    dc.extent = { (uint32_t)std::max(1, rx1 - rx0), (uint32_t)std::max(1, ry1 - ry0), 1 };
-    pfn_vkCmdCopyImage(fr.cmd, s_efbDepth.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s_efbDepthSnap.img,
-                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &dc);
+    dc.extent = { (uint32_t)std::max(0, rx1 - rx0), (uint32_t)std::max(0, ry1 - ry0), 1 };
+    if (dc.extent.width && dc.extent.height)
+        pfn_vkCmdCopyImage(fr.cmd, s_efbDepth.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s_efbDepthSnap.img,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &dc);
 
     Barrier(fr.cmd, s_efbColorSnap.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
@@ -5832,12 +5954,27 @@ bool VkGx_CopyEfbToTexture(const NativeEfbCopyRequest& req, std::string& error)
         return false;
     }
 
-    const uint32_t tw = req.half ? (uint32_t)std::max(1, req.sw / 2) : (uint32_t)req.sw;
-    const uint32_t th = req.half ? (uint32_t)std::max(1, req.sh / 2) : (uint32_t)req.sh;
+    NativeEfbCopyRequest src = req;
+    if (A147GpuFaultFixEnabled() && !A147ClampGuestRect(kEfbW, kEfbH, src.sx, src.sy, src.sw, src.sh))
+        return true;
+
+    const uint32_t tw = src.half ? (uint32_t)std::max(1, src.sw / 2) : (uint32_t)src.sw;
+    const uint32_t th = src.half ? (uint32_t)std::max(1, src.sh / 2) : (uint32_t)src.sh;
     const uint32_t rw = tw * (uint32_t)s_scale, rh = th * (uint32_t)s_scale;
+    {
+        A147CopyRec& c = s_a147Copies[s_a147CopyN++ % 16];
+        c.rw = rw;
+        c.rh = rh;
+        c.sx = (uint32_t)std::max(0, req.sx);
+        c.sy = (uint32_t)std::max(0, req.sy);
+        c.sw = (uint32_t)std::max(0, req.sw);
+        c.sh = (uint32_t)std::max(0, req.sh);
+        c.half = req.half ? 1u : 0u;
+        c.serial = Vk_PresentSerial();
+    }
     const uint32_t key = EfbCopyKey(req.destKey);
     const uint64_t regionPixels =
-        (uint64_t)std::max(1, req.sw * s_scale) * (uint64_t)std::max(1, req.sh * s_scale);
+        (uint64_t)std::max(1, src.sw * s_scale) * (uint64_t)std::max(1, src.sh * s_scale);
 
     static int s_forceSync = -1;
     static int s_prof = -1;
@@ -5907,7 +6044,7 @@ bool VkGx_CopyEfbToTexture(const NativeEfbCopyRequest& req, std::string& error)
             return false;
         }
         const uint64_t tr0 = MonoNs();
-        RecordEfbCopyCommands(fr, req, entry, rw, rh);
+        RecordEfbCopyCommands(fr, src, entry, rw, rh);
         s_stats.efbCopyRecordNs += MonoNs() - tr0;
 
         pfn_vkEndCommandBuffer(fr.cmd);
@@ -5958,7 +6095,7 @@ bool VkGx_CopyEfbToTexture(const NativeEfbCopyRequest& req, std::string& error)
         return false;
     }
     const uint64_t tr1 = MonoNs();
-    RecordEfbCopyCommands(fr, req, entry, rw, rh);
+    RecordEfbCopyCommands(fr, src, entry, rw, rh);
     s_stats.efbCopyRecordNs += MonoNs() - tr1;
     finishMeta(entry, false);
 

@@ -1,0 +1,17 @@
+A147: Tropical Resort device loss is an EFB copy/clear past the image.
+
+First result: vkQueueSubmit in Vk_SubmitPresent returns -4. The draw
+submit before it returned success. Kernel Xid 13 WIDTH CT at x=320.
+VK_EXT_device_fault query was empty. At present serial 4792 the guest
+copy is 290,220 352x196 (right edge 642 on a 640-wide EFB) and the
+clear uses that span. Viewports stayed inside the EFB.
+
+SCR_A147_GPU_FAULT_FIX (default on) clamps the copy and the clear.
+Unclamped runs lost the device around serial 4768-4822.
+Clamped: frame 8701 and frame 7801, timeout-stopped, no device loss,
+no Xid. One run guest-softlocked at frame 3601 with no GPU fault.
+Heavy views ~27-39 unique XFB/s. ~1000 draws ~59-60.
+
+scr_a147_device_lost_latch_test: Linux + Wine OK.
+Win Vulkan/iGPU UNVERIFIED.
+Next: heavy-view guest gap, not another device-loss pass.

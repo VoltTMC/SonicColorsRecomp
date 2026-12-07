@@ -1,5 +1,20 @@
 # Progress log
 
+## 2026-12-07 — A147: clamp EFB copy and clear to the image
+
+**Direct `main`.** The Tropical Resort freeze is `vkQueueSubmit` in
+`Vk_SubmitPresent` returning `-4`. The draw submit before it succeeded; the
+GPU had already faulted. Kernel: Xid 13 WIDTH CT at x=320. At that present
+(serial ~4792) one EFB copy is `290,220 352×196` (`290+352=642`, past the
+640-wide image) and the clear uses the same span. Viewports stayed inside
+the EFB. `SCR_A147_GPU_FAULT_FIX` (default on) clamps the copy and the clear.
+A clamped a2g run reached frame 8701 with no device loss and no Xid.
+`VK_EXT_device_fault` is enabled when the device offers it; the query came
+back empty, so the Xid and the copy rect are the evidence. Test
+`scr_a147_device_lost_latch_test` + 267 regression. Win/iGPU UNVERIFIED.
+**Next:** the heavy-view guest gap (~27–39 unique XFB/s), not another
+device-loss pass.
+
 ## 2026-12-07 — A146: retire NativeRender commands when execute returns
 
 **Direct `main`.** `Frame::cmds` (cap 262144) kept every draw until a

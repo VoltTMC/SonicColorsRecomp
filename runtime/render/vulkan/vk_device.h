@@ -106,6 +106,12 @@ bool Vk_SubmitPresent(VkCommandBuffer cmd, uint32_t imageIndex, std::string& err
                       VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                       VkSemaphore extraWaitSem = VK_NULL_HANDLE);
 bool Vk_LastSubmitWaitedExtraSem();
+// True only for the first VK_ERROR_DEVICE_LOST. Later -4 results return false.
+// On that first transition, writes out/a147_repro/device_fault/first_loss.txt
+// (fault query + recent submissions) before the caller tears the device down.
+bool Vk_NoteDeviceLost(VkResult result, const char* where);
+void Vk_NoteSubmit(const char* kind, int slot, uint32_t draws);
+void Vk_SetDeviceLostHook(void (*fn)());
 void Vk_DeviceWaitIdle();
 // Wait for the most recently submitted present/graphics fence (not a full device idle).
 void Vk_WaitLastSubmit();

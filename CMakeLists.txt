@@ -2718,6 +2718,23 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A147: first device-loss latch (no GPU).
+    add_executable(scr_a147_device_lost_latch_test EXCLUDE_FROM_ALL
+                   tools/a147_device_lost_latch_test/main.cpp)
+    target_include_directories(scr_a147_device_lost_latch_test PRIVATE runtime)
+    if(LINUX)
+        target_compile_options(scr_a147_device_lost_latch_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(scr_a147_device_lost_latch_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    if(MINGW)
+        target_compile_options(scr_a147_device_lost_latch_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(scr_a147_device_lost_latch_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(scr_a147_device_lost_latch_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+
     # A146: executed frame commands release their slot (no GPU).
     add_executable(scr_a146_native_frame_capacity_test EXCLUDE_FROM_ALL
                    tools/a146_native_frame_capacity_test/main.cpp
