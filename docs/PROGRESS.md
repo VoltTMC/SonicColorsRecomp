@@ -1,5 +1,16 @@
 # Progress log
 
+## 2026-12-07 — A144: host walk for OSWakeupThread
+
+**Direct `main`.** `fn_80343F80` is `OSWakeupThread`: unlink the wait queue, mark
+READY, append to `RunQueue[priority]`, set the priority bitmap, then
+`SelectThread(0)` if anyone was readied. `SCR_A144_GUEST_SCHED_OPT` (default
+on) does that walk in the host. The A100 VI-queue second `SelectThread(0)`
+stays. a2g ~1000 draws: unique XFB/s **~54–58** (A143 ~50–56). Heavy ~2400:
+one sample **~40**, then the usual softlock. Test `scr_a144_guest_sched_test`
++ 264 regression; MinGW + Wine OK. Win/iGPU UNVERIFIED.
+**Next:** `SelectThread` (`0x80343140`).
+
 ## 2026-12-07 — A143: inline mtmsr for OS interrupt enter/exit
 
 **Direct `main`.** `fn_8033FE10` / `fn_8033FE50` are `OSDisableInterrupts` /

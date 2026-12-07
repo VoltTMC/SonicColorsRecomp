@@ -2718,6 +2718,24 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A144: host OSWakeupThread queue walk.
+    foreach(a144_t scr_a144_guest_sched_test)
+        string(REPLACE "scr_" "" a144_dir "${a144_t}")
+        add_executable(${a144_t} EXCLUDE_FROM_ALL tools/${a144_dir}/main.cpp)
+        target_include_directories(${a144_t} PRIVATE ${CMAKE_SOURCE_DIR}/runtime)
+        if(LINUX)
+            target_compile_options(${a144_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a144_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a144_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a144_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A143: inline mtmsr (OSDisable/OSRestore critical sections).
     foreach(a143_t scr_a143_mtmsr_inline_test)
         string(REPLACE "scr_" "" a143_dir "${a143_t}")

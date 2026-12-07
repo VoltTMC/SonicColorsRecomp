@@ -9,6 +9,25 @@
 #include "../perf.h"
 
 #include <string>
+#include "guest_os_sched.h"
+
+namespace ppc
+{
+void fn_8033FE10(PPCContext& ctx, uint8_t* base);
+void fn_8033FE50(PPCContext& ctx, uint8_t* base);
+void fn_80343140(PPCContext& ctx, uint8_t* base);
+}
+
+static bool SchedOptEnabled()
+{
+    static int s = -1;
+    if (s < 0)
+    {
+        const char* e = std::getenv("SCR_A144_GUEST_SCHED_OPT");
+        s = (e && e[0] == '0') ? 0 : 1;
+    }
+    return s != 0;
+}
 
 extern uint32_t g_viFieldCount;
 extern "C" void ppc_check_irq(PPCContext& ctx, uint8_t* base);
@@ -230,7 +249,23 @@ PPC_OVERRIDE(VIWaitNextRetrace)
 PPC_OVERRIDE(OSWakeupThread)
 {
     const uint32_t queue = ctx.r[3];
-    PPC_ORIGINAL(OSWakeupThread);
+    // A144: same links and SelectThread(0) as fn_80343F80, without the
+    // recompiled walk. SCR_A144_GUEST_SCHED_OPT=0 uses that body.
+    if (SchedOptEnabled() && SdaOk(ctx.r[13]) && queue)
+    {
+        ppc::fn_8033FE10(ctx, base);
+        const uint32_t enabled = ctx.r[3];
+        GuestOs_WakeupQueue(base, queue, ctx.r[13], kGuestRunQueueBase);
+        if (ld32n(base, ctx.r[13] + kGuestReschedOff) != 0)
+        {
+            ctx.r[3] = 0;
+            ppc::fn_80343140(ctx, base);
+        }
+        ctx.r[3] = enabled;
+        ppc::fn_8033FE50(ctx, base);
+    }
+    else
+        PPC_ORIGINAL(OSWakeupThread);
     if (SdaOk(g_viGuestSda) && queue == g_viGuestSda - 22904u)
         YieldGuestThreads(ctx, base);
 }

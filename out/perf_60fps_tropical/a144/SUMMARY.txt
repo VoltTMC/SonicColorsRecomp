@@ -1,0 +1,9 @@
+A144 host OSWakeupThread walk (SCR_A144_GUEST_SCHED_OPT default on).
+Same unlink/READY/run-queue/bitmap/reschedule as fn_80343F80.
+SelectThread(0) still the recompiled function, including the A100 VI-queue second call.
+
+a2g scale 1 uninstrumented vs A143:
+  ~1000 draws: unique_xfb ~54-58 (A143 ~50-56), gap ~13-18 ms
+  ~2400 draws: one sample ~40 then softlock (A143 ~27-35 before its own softlock)
+Not a heavy-view 60. SelectThread remains the next scheduler cost.
+DEVICE_LOST none. Softlock intermittent. Win Vulkan/iGPU UNVERIFIED.
