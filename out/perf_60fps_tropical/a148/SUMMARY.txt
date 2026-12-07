@@ -1,0 +1,18 @@
+A148: SelectThread was already native (A145) and is ~0.14 ms/frame
+in the heavy window. The guest samples there are OSRestoreInterrupts,
+fn_80342F40, OSWakeupThread, SelectThread, and OSSetThreadPriority.
+
+SCR_A148_PRIO_OPT (default on) runs the priority-queue update and
+OSSetThreadPriority on the host, and inlines mtmsr around OSWakeupThread.
+A missing r3 from that restore softlocked before the heavy view; it now
+returns the same EE bit as OSRestoreInterrupts.
+
+a5q, ~2200-2500 draws/XFB, unique XFB > 20:
+  before  28.9 unique XFB/s, gap 34.8 ms
+  after   29.2 unique XFB/s, gap 34.4 ms
+Not a 10% gain. Light windows stay ~60. No DEVICE_LOST.
+a2g after: ~1000 draws 54-60, heavy tail 26-29, no stall in that run.
+
+scr_a148_thread_priority_test Linux + Wine OK.
+A144/A145/A147 tests OK. CTest registers 0 tests.
+Win Vulkan/iGPU UNVERIFIED.

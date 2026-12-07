@@ -2718,6 +2718,24 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A148: thread priority queue update (no GPU).
+    foreach(a148_t scr_a148_thread_priority_test)
+        string(REPLACE "scr_" "" a148_dir "${a148_t}")
+        add_executable(${a148_t} EXCLUDE_FROM_ALL tools/${a148_dir}/main.cpp)
+        target_include_directories(${a148_t} PRIVATE ${CMAKE_SOURCE_DIR}/runtime)
+        if(LINUX)
+            target_compile_options(${a148_t} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+            target_link_options(${a148_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a148_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a148_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A147: first device-loss latch (no GPU).
     add_executable(scr_a147_device_lost_latch_test EXCLUDE_FROM_ALL
                    tools/a147_device_lost_latch_test/main.cpp)

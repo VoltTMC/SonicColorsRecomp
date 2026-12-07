@@ -21,6 +21,8 @@ void fn_8033B950(PPCContext& ctx, uint8_t* base);
 void fn_8033BB90(PPCContext& ctx, uint8_t* base);
 void fn_80343140(PPCContext& ctx, uint8_t* base);
 void fn_80343140_impl(PPCContext& ctx, uint8_t* base);
+void fn_80342F40_impl(PPCContext& ctx, uint8_t* base);
+void fn_80344080_impl(PPCContext& ctx, uint8_t* base);
 }
 extern "C" void ovr_OSSaveContext(PPCContext& ctx, uint8_t* base);
 extern "C" void ovr_OSLoadContext(PPCContext& ctx, uint8_t* base);
@@ -47,6 +49,37 @@ static bool SelectOptEnabled()
         s = GuestOs_OptOnUnlessZero(e);
     }
     return s != 0;
+}
+
+// A148: native OSSetThreadPriority / priority-queue update, and inline
+// mtmsr around OSWakeupThread. =0 restores the recompiled bodies.
+static bool PrioOptEnabled()
+{
+    static int s = -1;
+    if (s < 0)
+    {
+        const char* e = std::getenv("SCR_A148_PRIO_OPT");
+        s = GuestOs_OptOnUnlessZero(e);
+    }
+    return s != 0;
+}
+
+static uint32_t EeBit(uint32_t msr) { return (msr & 0x8000u) ? 1u : 0u; }
+
+static uint32_t DisableEe(PPCContext& ctx, uint8_t* base)
+{
+    const uint32_t old = ctx.msr;
+    ppc_mtmsr(ctx, base, old & ~0x8000u);
+    return EeBit(old);
+}
+
+static void RestoreEe(PPCContext& ctx, uint8_t* base, uint32_t enabled)
+{
+    // Same r3 as fn_8033FE50: the EE bit of the MSR before this write.
+    const uint32_t m = ctx.msr;
+    const uint32_t prev = EeBit(m);
+    ppc_mtmsr(ctx, base, enabled ? (m | 0x8000u) : (m & ~0x8000u));
+    ctx.r[3] = prev;
 }
 
 // 0 = guest caller, 1 = A144 wakeup's SelectThread, 2 = A100 VI second select.
@@ -464,6 +497,46 @@ PPC_OVERRIDE(VIWaitNextRetrace)
 
 // A145: same decision, queues and OSSave/OSLoad as fn_80343140.
 // SCR_A145_SELECT_THREAD_OPT=0 uses that body.
+// A148: fn_80344080. Interrupts bracket the queue update. SelectThread runs
+// only when the reschedule flag is set, still inside the disabled window.
+PPC_OVERRIDE(OSSetThreadPriority)
+{
+    const uint32_t thread = ctx.r[3];
+    const uint32_t priority = ctx.r[4];
+    if (!PrioOptEnabled())
+    {
+        ppc::fn_80344080_impl(ctx, base);
+        return;
+    }
+    if ((int32_t)priority < 0 || (int32_t)priority > 31)
+    {
+        ctx.r[3] = 0;
+        return;
+    }
+    const uint32_t enabled = DisableEe(ctx, base);
+    bool needSelect = false;
+    GuestOs_SetThreadPriority(base, ctx.r[13], thread, priority, &needSelect);
+    if (needSelect)
+    {
+        ctx.r[3] = 0;
+        SelectKind kind(0);
+        ppc::fn_80343140(ctx, base);
+    }
+    RestoreEe(ctx, base, enabled);
+    ctx.r[3] = 1;
+}
+
+// A148: fn_80342F40. Direct callers (not only OSSetThreadPriority) hit this.
+PPC_OVERRIDE(OSChangeThreadPriority)
+{
+    if (!PrioOptEnabled())
+    {
+        ppc::fn_80342F40_impl(ctx, base);
+        return;
+    }
+    ctx.r[3] = GuestOs_ChangeThreadPriority(base, ctx.r[13], ctx.r[3], ctx.r[4]);
+}
+
 PPC_OVERRIDE(SelectThread)
 {
     if (!SelectOptEnabled())
@@ -484,8 +557,8 @@ PPC_OVERRIDE(OSWakeupThread)
     // recompiled walk. SCR_A144_GUEST_SCHED_OPT=0 uses that body.
     if (SchedOptEnabled() && SdaOk(ctx.r[13]) && queue)
     {
-        ppc::fn_8033FE10(ctx, base);
-        const uint32_t enabled = ctx.r[3];
+        const uint32_t enabled = PrioOptEnabled() ? DisableEe(ctx, base)
+                                                  : (ppc::fn_8033FE10(ctx, base), ctx.r[3]);
         GuestOs_WakeupQueue(base, queue, ctx.r[13], kGuestRunQueueBase);
         if (ld32n(base, ctx.r[13] + kGuestReschedOff) != 0)
         {
@@ -493,8 +566,13 @@ PPC_OVERRIDE(OSWakeupThread)
             SelectKind kind(1);
             ppc::fn_80343140(ctx, base);
         }
-        ctx.r[3] = enabled;
-        ppc::fn_8033FE50(ctx, base);
+        if (PrioOptEnabled())
+            RestoreEe(ctx, base, enabled);
+        else
+        {
+            ctx.r[3] = enabled;
+            ppc::fn_8033FE50(ctx, base);
+        }
     }
     else
         PPC_ORIGINAL(OSWakeupThread);

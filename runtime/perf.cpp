@@ -637,17 +637,18 @@ void Perf_LogStatus(double secs)
     if (g_sampleHits.load(std::memory_order_relaxed))
     {
         struct Row { uintptr_t ip; uint32_t n; };
-        Row top[12]{};
+        constexpr int kTop = 48;
+        Row top[kTop]{};
         for (auto& s : g_samples)
         {
             const uint32_t n = s.n.load(std::memory_order_relaxed);
             const uintptr_t ip = s.ip.load(std::memory_order_relaxed);
             if (!n || !ip) continue;
-            for (int i = 0; i < 12; i++)
+            for (int i = 0; i < kTop; i++)
             {
                 if (n > top[i].n)
                 {
-                    for (int j = 11; j > i; j--) top[j] = top[j - 1];
+                    for (int j = kTop - 1; j > i; j--) top[j] = top[j - 1];
                     top[i] = { ip, n };
                     break;
                 }

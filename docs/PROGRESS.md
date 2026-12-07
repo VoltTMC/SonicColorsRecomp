@@ -1,5 +1,18 @@
 # Progress log
 
+## 2026-12-07 — A148: native OSSetThreadPriority
+
+**Direct `main`.** A145 `SelectThread` was already on the host (~0.14 ms/frame
+in the heavy window). SIGPROF on `a5q` puts the guest time in
+`OSRestoreInterrupts`, `fn_80342F40`, `OSWakeupThread`, `SelectThread`, and
+`OSSetThreadPriority`. `SCR_A148_PRIO_OPT` (default on) runs the priority-queue
+update and `OSSetThreadPriority` on the host, and inlines `mtmsr` around
+`OSWakeupThread`. Matched ~2200–2500 draws/XFB: unique XFB/s **28.9 → 29.2**,
+gap **34.8 → 34.4 ms**. Not a 10% gain. Light windows stay ~60. No device loss.
+Test `scr_a148_thread_priority_test` + A144/A145/A147. CTest registers 0 tests.
+Win/iGPU UNVERIFIED.
+**Next:** the rest of the ~35 ms guest gap is spread across recompiled code.
+
 ## 2026-12-07 — A147: clamp EFB copy and clear to the image
 
 **Direct `main`.** The Tropical Resort freeze is `vkQueueSubmit` in

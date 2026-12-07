@@ -38602,6 +38602,8 @@ static const PPCFunc Originals[] = {
 	fn_8036C730_impl,   // GXLoadTexObj
 	fn_8036C7C0_impl,   // GXLoadTlut
 	nullptr,   // SelectThread (host calls fn_80343140_impl directly)
+	nullptr,   // OSSetThreadPriority (host calls fn_80344080_impl directly)
+	nullptr,   // OSChangeThreadPriority (host calls fn_80342F40_impl directly)
 };
 
 // this release's g_ppcDelta
@@ -38611,6 +38613,6 @@ static const uint32_t Deltas[] = {
 
 // last three: the HOME menu module recompiled at its boot-time link address (tools/rso.py),
 // text begin, end and FNV-1a hash; used only once the module in memory matches
-extern const PPCRegionCode Code = { "SNCP8P", 0, FuncMappings, Originals, 85, Deltas, 0, 0, 0 };
+extern const PPCRegionCode Code = { "SNCP8P", 0, FuncMappings, Originals, 87, Deltas, 0, 0, 0 };
 
 }   // namespace sncp8p
