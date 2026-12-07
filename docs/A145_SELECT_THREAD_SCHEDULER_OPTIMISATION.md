@@ -1,6 +1,6 @@
 # A145 — Native `SelectThread`
 
-`fn_80343140` at `0x80343140` is `SelectThread`. `SCR_A145_SELECT_THREAD_OPT` (default on, `=0` calls `fn_80343140_impl`) runs that algorithm on the host. Context save, the switch callback, `OSSetCurrentContext`, and `OSLoadContext` stay the original calls, including the fiber switch inside `OSLoadContext`. The A100 VI-queue second `SelectThread(0)` is unchanged.
+`fn_80343140` at `0x80343140` is `SelectThread`. `SCR_A145_SELECT_THREAD_OPT` (default on, `=0` calls `fn_80343140_impl`) runs that algorithm on the host. `generated/` is local. `tools/build_generated.py` emits `fn_80343140` as a forwarder to `ovr_SelectThread` from this override; this tree’s `generated/ppc_recomp.145.cpp` already does that. Context save, the switch callback, `OSSetCurrentContext`, and `OSLoadContext` stay the original calls, including the fiber switch inside `OSLoadContext`. The A100 VI-queue second `SelectThread(0)` is unchanged.
 
 ## Algorithm
 
