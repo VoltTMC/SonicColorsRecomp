@@ -1,5 +1,17 @@
 # Progress log
 
+## 2026-12-07 — A146: retire NativeRender commands when execute returns
+
+**Direct `main`.** `Frame::cmds` (cap 262144) kept every draw until a
+successful XFB `EndFrame`. After a failed present the log filled, then
+`Append` rejected the next present too, so the frame never closed and
+every draw logged `command capacity exceeded`. Executed commands,
+success or failure, now drop their slot. Counts and retains still last
+until the XFB. Test `scr_a146_native_frame_capacity_test` + 266
+regression; Linux and Wine OK. The a2g run that was closed on a freeze
+had **zero** capacity errors; it died on `vkQueueSubmit (-4)` device
+lost, then the previously-lost latch. Win/iGPU UNVERIFIED.
+
 ## 2026-12-07 — A145: native SelectThread
 
 **Direct `main`.** `fn_80343140` is `SelectThread`. A positive SDA`+0xFFFFA470`

@@ -2178,8 +2178,13 @@ bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
     {
         s_stats.drawFails++;
         s_stats.frameExecFails++;
+        // Sync path does not replay the log. Keeping the slot would fill the
+        // frame and then reject the XFB that closes it.
+        NativeRender::ReleaseExecutedCommand(cmd.ordinal);
         return false;
     }
+    // Slot is only the not-yet-executed queue. XFB still closes the frame.
+    NativeRender::ReleaseExecutedCommand(cmd.ordinal);
     s_stats.submitExecNs += MonoNsPacket() - tExec0;
     return true;
 }
@@ -2358,8 +2363,10 @@ bool NativeRender_Clear(const NativeClearRequest& req, std::string& error)
     {
         s_stats.clearFails++;
         s_stats.frameExecFails++;
+        NativeRender::ReleaseExecutedCommand(cmd.ordinal);
         return false;
     }
+    NativeRender::ReleaseExecutedCommand(cmd.ordinal);
     s_stats.clearExecs++;
     return true;
 }
@@ -2389,8 +2396,10 @@ bool NativeRender_CopyEfb(const NativeEfbCopyRequest& req, std::string& error)
     {
         s_stats.efbFails++;
         s_stats.frameExecFails++;
+        NativeRender::ReleaseExecutedCommand(cmd.ordinal);
         return false;
     }
+    NativeRender::ReleaseExecutedCommand(cmd.ordinal);
     s_stats.efbExecs++;
     return true;
 }
@@ -2422,8 +2431,10 @@ bool NativeRender_PresentXfb(const NativeXfbPresentRequest& req, std::string& er
     {
         s_stats.xfbFails++;
         s_stats.frameExecFails++;
+        NativeRender::ReleaseExecutedCommand(cmd.ordinal);
         return false;
     }
+    NativeRender::ReleaseExecutedCommand(cmd.ordinal);
     s_stats.xfbExecs++;
     // XFB present closes the native frame boundary (ordering checkpoint).
     NativeRender::EndFrame(nullptr);

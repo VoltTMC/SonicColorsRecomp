@@ -93,6 +93,17 @@ bool Append(FrameCommand&& cmd, FrameCommand& out, std::string* error)
 }
 } // namespace
 
+bool ReleaseExecutedCommand(uint32_t ordinal)
+{
+    if (!s_current.open || s_current.cmds.empty()) return false;
+    FrameCommand& back = s_current.cmds.back();
+    if (back.ordinal != ordinal) return false;
+    back.draw = nullptr;
+    back.executed = 1;
+    s_current.cmds.pop_back();
+    return true;
+}
+
 const FrameStats& GetFrameStats() { return s_stats; }
 
 void ResetFrameStats()

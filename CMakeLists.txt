@@ -2718,6 +2718,39 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A146: executed frame commands release their slot (no GPU).
+    add_executable(scr_a146_native_frame_capacity_test EXCLUDE_FROM_ALL
+                   tools/a146_native_frame_capacity_test/main.cpp
+                   runtime/gx/native_render.cpp
+                   runtime/render/native_resource_layout.cpp
+                   runtime/render/native_resource_lifetime.cpp
+                   runtime/render/native_frame.cpp
+                   runtime/render/native_render_target.cpp
+                   runtime/render/native_shader_parameters.cpp
+                   runtime/gx/texture_decode.cpp
+                   runtime/render/native_texture.cpp
+                   runtime/render/native_shader_ir.cpp
+                   runtime/render/native_vertex_layout.cpp
+                   runtime/render/native_draw.cpp
+                   runtime/render/native_pipeline.cpp
+                   runtime/gx/shadergen_glsl.cpp)
+    target_include_directories(scr_a146_native_frame_capacity_test PRIVATE runtime)
+    if(LINUX)
+        target_compile_options(scr_a146_native_frame_capacity_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(scr_a146_native_frame_capacity_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    if(MINGW)
+        target_compile_options(scr_a146_native_frame_capacity_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(scr_a146_native_frame_capacity_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    if(MSVC_FRONTEND)
+        target_compile_options(scr_a146_native_frame_capacity_test PRIVATE /EHsc /utf-8)
+    endif()
+    set_target_properties(scr_a146_native_frame_capacity_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+
     # A145: native SelectThread bookkeeping (same yield and context switch).
     foreach(a145_t scr_a145_select_thread_test)
         string(REPLACE "scr_" "" a145_dir "${a145_t}")

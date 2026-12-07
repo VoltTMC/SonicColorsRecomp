@@ -103,6 +103,10 @@ bool RecordClear(const NativeClearRequest& req, FrameCommand& out, std::string* 
 bool RecordEfbCopy(const NativeEfbCopyRequest& req, FrameCommand& out, std::string* error = nullptr);
 bool RecordXfbPresent(const NativeXfbPresentRequest& req, FrameCommand& out, std::string* error = nullptr);
 
+// Sync path: GPU execute already consumed this command. Drop its slot.
+// Frame counters and merged retains stay until EndFrame. Unexecuted commands stay.
+bool ReleaseExecutedCommand(uint32_t ordinal);
+
 bool ValidateCommand(const FrameCommand& cmd, std::string* error = nullptr);
 
 } // namespace NativeRender

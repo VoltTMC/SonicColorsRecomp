@@ -1,0 +1,13 @@
+A146: the open NativeRender command vector is retired when execute
+returns, including a failed execute. Cap stays 262144. Sync depth is
+one slot, so a missed XFB can no longer fill the log and then reject
+every later draw and present.
+
+Soak (a2g scale 1, closed because the picture froze):
+  capacity exceeded: 0
+  freeze: vkQueueSubmit failed (-4) on present serial 4768,
+          then "vulkan device previously lost" on every later op.
+  before that: ~1000 draws ~56-60 unique XFB/s; heavy ~27-39.
+
+scr_a146_native_frame_capacity_test: Linux + Wine OK.
+Win Vulkan/iGPU UNVERIFIED.
