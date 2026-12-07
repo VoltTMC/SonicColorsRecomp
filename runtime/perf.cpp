@@ -624,6 +624,8 @@ void Perf_LogStatus(double secs)
              Perf_GpuMsSmooth(), Perf_LastXfbDraws(), Platform_ProcessRssMb());
     if (guestN)
     {
+        extern void GuestSelect_LogWindow(uint64_t guestFrames);
+        GuestSelect_LogWindow(guestN);
         const double per = (double)guestN;
         LOG_INFO("A142-guest: gapWallMs={:.2f} gapCpuMs={:.2f} fifoMs={:.2f} "
                  "w8={} w16={} w32={} fifoB={} typedBp={} typedBpMs={:.2f} typedXf={} typedXfMs={:.2f}",

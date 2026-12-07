@@ -8,6 +8,8 @@
 #include "../cpu/ppc_context.h"
 #include "../perf.h"
 
+#include <atomic>
+#include <ctime>
 #include <string>
 #include "guest_os_sched.h"
 
@@ -15,8 +17,15 @@ namespace ppc
 {
 void fn_8033FE10(PPCContext& ctx, uint8_t* base);
 void fn_8033FE50(PPCContext& ctx, uint8_t* base);
+void fn_8033B950(PPCContext& ctx, uint8_t* base);
+void fn_8033BB90(PPCContext& ctx, uint8_t* base);
 void fn_80343140(PPCContext& ctx, uint8_t* base);
+void fn_80343140_impl(PPCContext& ctx, uint8_t* base);
 }
+extern "C" void ovr_OSSaveContext(PPCContext& ctx, uint8_t* base);
+extern "C" void ovr_OSLoadContext(PPCContext& ctx, uint8_t* base);
+extern "C" void ovr_OSEnableInterrupts(PPCContext& ctx, uint8_t* base);
+extern "C" void ppc_call_indirect(PPCContext& ctx, uint8_t* base, uint32_t addr);
 
 static bool SchedOptEnabled()
 {
@@ -27,6 +36,215 @@ static bool SchedOptEnabled()
         s = (e && e[0] == '0') ? 0 : 1;
     }
     return s != 0;
+}
+
+static bool SelectOptEnabled()
+{
+    static int s = -1;
+    if (s < 0)
+    {
+        const char* e = std::getenv("SCR_A145_SELECT_THREAD_OPT");
+        s = GuestOs_OptOnUnlessZero(e);
+    }
+    return s != 0;
+}
+
+// 0 = guest caller, 1 = A144 wakeup's SelectThread, 2 = A100 VI second select.
+static thread_local int t_selectKind = 0;
+struct SelectKind
+{
+    int prev;
+    explicit SelectKind(int k) : prev(t_selectKind) { t_selectKind = k; }
+    ~SelectKind() { t_selectKind = prev; }
+};
+
+static int g_selectProf = -1;
+static bool SelectProf()
+{
+    if (g_selectProf < 0)
+    {
+        const char* e = std::getenv("SCR_A145_SELECT_PROF");
+        g_selectProf = (e && e[0] == '1') ? 1 : 0;
+    }
+    return g_selectProf != 0;
+}
+
+static std::atomic<uint64_t> g_selCalls, g_selEarly, g_selDemote, g_selDequeue, g_selIdle;
+static std::atomic<uint64_t> g_selSave, g_selCallback, g_selEarlyNs, g_selSwitchNs;
+static std::atomic<uint64_t> g_selKind[3];
+
+static uint64_t SelectCpuNs()
+{
+    timespec ts{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+// fn_80343140. Early-out (no yield) does not call the guest body. A real switch still
+// saves context, runs the switch callback, and OSLoadContext (fiber switch).
+static void SelectNative(PPCContext& ctx, uint8_t* base)
+{
+    const bool prof = SelectProf();
+    const int kind = t_selectKind;
+    t_selectKind = 0;
+    const uint64_t t0 = prof ? SelectCpuNs() : 0;
+    if (prof)
+    {
+        g_selCalls.fetch_add(1, std::memory_order_relaxed);
+        if ((unsigned)kind < 3) g_selKind[kind].fetch_add(1, std::memory_order_relaxed);
+    }
+
+    const uint32_t arg = ctx.r[3];
+    const uint32_t sda = ctx.r[13];
+    const uint32_t entryR1 = ctx.r[1];
+    const uint32_t entryLr = ctx.lr;
+    const uint32_t entryR30 = ctx.r[30];
+    const uint32_t entryR31 = ctx.r[31];
+    const uint32_t frame = entryR1 - 0x10u;
+    st32n(base, frame, entryR1);
+    ctx.r[1] = frame;
+    st32n(base, frame + 0x14u, entryLr);
+    st32n(base, frame + 0xCu, entryR31);
+    st32n(base, frame + 0x8u, entryR30);
+
+    auto finish = [&](uint32_t r3, bool early) {
+        ctx.r[0] = entryLr;
+        ctx.r[1] = entryR1;
+        ctx.lr = entryLr;
+        ctx.r[30] = entryR30;
+        ctx.r[31] = entryR31;
+        ctx.r[3] = r3;
+        if (prof)
+        {
+            const uint64_t dt = SelectCpuNs() - t0;
+            if (early)
+            {
+                g_selEarly.fetch_add(1, std::memory_order_relaxed);
+                g_selEarlyNs.fetch_add(dt, std::memory_order_relaxed);
+            }
+        }
+    };
+
+    // A positive word suspends scheduling. <=0 runs the select.
+    const uint32_t sched = ld32n(base, sda + kGuestSchedOff);
+    ctx.r[0] = sched;
+    PPC_CMPS(0, (int32_t)sched, 0);
+    if (ctx.cr[1]) { finish(0, true); return; }
+    const uint32_t curCtx = ld32(base, kGuestCurrentContext);
+    const uint32_t thread = ld32(base, kGuestCurrentThread);
+    PPC_CMPU(0, curCtx, thread);
+    if (!ctx.cr[2]) { finish(0, true); return; }
+
+    if (thread != 0)
+    {
+        const uint32_t state = ld16(base, thread + 0x2C8u);
+        if (state == 2)
+        {
+            if (arg == 0)
+            {
+                const uint32_t bitmap = ld32n(base, sda + kGuestPrioMapOff);
+                const uint32_t prio = ld32(base, thread + 0x2D0u);
+                ctx.r[0] = prio;
+                ctx.r[3] = ppc_cntlzw(bitmap);
+                PPC_CMPS(0, (int32_t)ctx.r[0], (int32_t)ctx.r[3]);
+                if (!ctx.cr[1]) { finish(0, true); return; }
+            }
+            const uint32_t prio = ld32(base, thread + 0x2D0u);
+            GuestOs_DemoteRunning(base, thread, sda, kGuestRunQueueBase);
+            ctx.xer_ca = ((uint32_t)(~prio) + 32u) < (uint32_t)(~prio) ? 1 : 0;
+            if (prof) g_selDemote.fetch_add(1, std::memory_order_relaxed);
+        }
+        if ((ld16(base, thread + 0x1A2u) & 2u) == 0)
+        {
+            ctx.r[30] = arg;
+            ctx.lr = 0x80343240u;
+            ctx.r[3] = thread;
+            ovr_OSSaveContext(ctx, base);
+            if (prof) g_selSave.fetch_add(1, std::memory_order_relaxed);
+            PPC_CMPS(0, (int32_t)ctx.r[3], 0);
+            if (!ctx.cr[2]) { finish(0, true); return; }
+        }
+    }
+
+    if (ld32n(base, sda + kGuestPrioMapOff) == 0)
+    {
+        if (prof) g_selIdle.fetch_add(1, std::memory_order_relaxed);
+        const uint32_t cb = ld32n(base, sda + kGuestSwitchCbOff);
+        ctx.r[31] = 0x80000000u;
+        ctx.r[3] = ld32(base, kGuestCurrentThread);
+        ctx.r[4] = 0;
+        ctx.lr = 0x80343274u;
+        ppc_call_indirect(ctx, base, cb);
+        if (prof) g_selCallback.fetch_add(1, std::memory_order_relaxed);
+        st32(base, kGuestCurrentThread, 0);
+        ctx.r[3] = kGuestIdleContext;
+        ctx.lr = 0x80343288u;
+        ppc::fn_8033B950(ctx, base);
+        for (;;)
+        {
+            ovr_OSEnableInterrupts(ctx, base);
+            for (;;)
+            {
+                if (ld32n(base, sda + kGuestPrioMapOff) != 0) break;
+                if (g_ppcIrqPending) ppc_check_irq(ctx, base);
+            }
+            ppc::fn_8033FE10(ctx, base);
+            if (ld32n(base, sda + kGuestPrioMapOff) == 0)
+            {
+                if (g_ppcIrqPending) ppc_check_irq(ctx, base);
+                continue;
+            }
+            break;
+        }
+        ctx.r[3] = kGuestIdleContext;
+        ppc::fn_8033BB90(ctx, base);
+    }
+
+    uint8_t ca = ctx.xer_ca;
+    const uint32_t next = GuestOs_DequeueBest(base, sda, kGuestRunQueueBase, &ca);
+    ctx.xer_ca = ca;
+    if (prof) g_selDequeue.fetch_add(1, std::memory_order_relaxed);
+    const uint32_t cb = ld32n(base, sda + kGuestSwitchCbOff);
+    ctx.r[31] = 0x80000000u;
+    ctx.r[3] = ld32(base, kGuestCurrentThread);
+    ctx.r[4] = next;
+    ctx.lr = 0x8034333Cu;
+    ppc_call_indirect(ctx, base, cb);
+    if (prof) g_selCallback.fetch_add(1, std::memory_order_relaxed);
+    st32(base, kGuestCurrentThread, next);
+    ctx.r[3] = next;
+    ctx.lr = 0x80343348u;
+    ppc::fn_8033B950(ctx, base);
+    ctx.r[3] = next;
+    ctx.lr = 0x80343350u;
+    // Stop before OSLoadContext: that call switches fibers, and the host thread
+    // keeps running the other guest until this one is resumed.
+    if (prof) g_selSwitchNs.fetch_add(SelectCpuNs() - t0, std::memory_order_relaxed);
+    ovr_OSLoadContext(ctx, base);
+    finish(next, false);
+}
+
+void GuestSelect_LogWindow(uint64_t guestFrames)
+{
+    if (!SelectProf() || guestFrames == 0) return;
+    const double per = (double)guestFrames;
+    auto take = [](std::atomic<uint64_t>& a) { return (double)a.exchange(0, std::memory_order_relaxed); };
+    const double calls = take(g_selCalls);
+    const double early = take(g_selEarly);
+    const double demote = take(g_selDemote);
+    const double dequeue = take(g_selDequeue);
+    const double idle = take(g_selIdle);
+    const double save = take(g_selSave);
+    const double cb = take(g_selCallback);
+    const double earlyNs = take(g_selEarlyNs);
+    const double switchNs = take(g_selSwitchNs);
+    const double k0 = take(g_selKind[0]);
+    const double k1 = take(g_selKind[1]);
+    const double k2 = take(g_selKind[2]);
+    LOG_INFO("A145-select: calls/frame {:.1f} early {:.1f} ({:.3f} ms) demote {:.1f} dequeue {:.1f} "
+             "idle {:.1f} save {:.1f} callback {:.1f} switch {:.3f} ms kind guest/wake/vi {:.1f}/{:.1f}/{:.1f}",
+             calls / per, early / per, (earlyNs / 1e6) / per, demote / per, dequeue / per,
+             idle / per, save / per, cb / per, (switchNs / 1e6) / per, k0 / per, k1 / per, k2 / per);
 }
 
 extern uint32_t g_viFieldCount;
@@ -166,6 +384,7 @@ static void YieldGuestThreads(PPCContext& ctx, uint8_t* base)
     if (!sel) return;
     const uint32_t save3 = ctx.r[3];
     ctx.r[3] = 0;
+    SelectKind kind(2);
     sel(ctx, base);
     ctx.r[3] = save3;
 }
@@ -243,6 +462,18 @@ PPC_OVERRIDE(VIWaitNextRetrace)
     A100_OnViWaitExit();
 }
 
+// A145: same decision, queues and OSSave/OSLoad as fn_80343140.
+// SCR_A145_SELECT_THREAD_OPT=0 uses that body.
+PPC_OVERRIDE(SelectThread)
+{
+    if (!SelectOptEnabled())
+    {
+        ppc::fn_80343140_impl(ctx, base);
+    }
+    else
+        SelectNative(ctx, base);
+}
+
 // A100 Case C: after waking the VI wait queue, force SelectThread so a READY
 // waiter (often the prio-14 render loop at fn_8063A4C8) actually gets the CPU.
 // A99 stalls left that thread READY on SDA−22904 while a higher-prio thread ran.
@@ -259,6 +490,7 @@ PPC_OVERRIDE(OSWakeupThread)
         if (ld32n(base, ctx.r[13] + kGuestReschedOff) != 0)
         {
             ctx.r[3] = 0;
+            SelectKind kind(1);
             ppc::fn_80343140(ctx, base);
         }
         ctx.r[3] = enabled;

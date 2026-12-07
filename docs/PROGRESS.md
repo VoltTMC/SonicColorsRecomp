@@ -1,5 +1,18 @@
 # Progress log
 
+## 2026-12-07 — A145: native SelectThread
+
+**Direct `main`.** `fn_80343140` is `SelectThread`. A positive SDA`+0xFFFFA470`
+suspends it. Otherwise it yields a RUNNING thread only when its priority
+number is strictly worse than `cntlzw` of the ready bitmap, then unlinks that
+one queue head and `OSLoadContext`s it. `SCR_A145_SELECT_THREAD_OPT` (default
+on) does this on the host. The switch callback and A100’s second
+`SelectThread(0)` stay. Exclusive cost at ~2340 draws is **~0.08 ms/frame**
+(~156 calls). a2g ~1000 draws: unique XFB/s **~59–60** (A144 ~54–58). Heavy
+views **~30–42** then the usual softlock. Test `scr_a145_select_thread_test`
++ 265 regression; MinGW + Wine OK. Win/iGPU UNVERIFIED.
+**Next:** `fn_80342F40` / `fn_80344080` / `fn_803EBF3C`, not another SelectThread pass.
+
 ## 2026-12-07 — A144: host walk for OSWakeupThread
 
 **Direct `main`.** `fn_80343F80` is `OSWakeupThread`: unlink the wait queue, mark

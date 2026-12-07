@@ -135,3 +135,5 @@ GXFlushTextureState          func 8036D430
 GXLoadTexObjPreLoaded        func 8036C5C0
 GXLoadTexObj                 func 8036C730
 GXLoadTlut                   func 8036C7C0
+# A145: SelectThread (fn_80343140). Host body is SCR_A145_SELECT_THREAD_OPT.
+SelectThread                 func 80343140

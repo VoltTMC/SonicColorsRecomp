@@ -1,0 +1,14 @@
+A145 native SelectThread (SCR_A145_SELECT_THREAD_OPT default on).
+Same suspend gate, context check, strict yield, one-head dequeue, and
+OSSave/callback/OSLoad as fn_80343140. A100's second SelectThread(0) stays.
+
+Exclusive cost (prof, timer stopped before the fiber switch):
+  ~1000 draws: ~115 calls/frame, early 0.044 ms, switch 0.022 ms
+  ~2340 draws: ~156 calls/frame, early 0.054 ms, switch 0.030 ms
+VI second select ~1-2 calls/frame.
+
+a2g scale 1, sampler off, vs A144:
+  ~1000 draws: unique_xfb ~59-60 (A144 ~54-58), gap ~9-17 ms
+  ~2100-2500 draws before the stall: ~30-42 (best 42), gap ~23-33 ms
+Not a heavy-view 60. SelectThread is not that gap.
+Softlock still ends the heavy window. No DEVICE_LOST. Win/iGPU UNVERIFIED.
