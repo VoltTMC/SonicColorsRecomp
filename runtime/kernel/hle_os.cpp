@@ -550,9 +550,36 @@ PPC_OVERRIDE(SelectThread)
 // A100 Case C: after waking the VI wait queue, force SelectThread so a READY
 // waiter (often the prio-14 render loop at fn_8063A4C8) actually gets the CPU.
 // A99 stalls left that thread READY on SDA−22904 while a higher-prio thread ran.
+static std::atomic<uint64_t> s_wakeN, s_wakeIdle, s_wakeEmpty, s_wakeSelect;
+static int WakeTrace()
+{
+    static int s = -1;
+    if (s < 0)
+    {
+        const char* e = std::getenv("SCR_A151_TRACE");
+        s = (e && e[0] == '1') ? 1 : 0;
+    }
+    return s;
+}
+void GuestWake_Take(uint64_t& n, uint64_t& idle, uint64_t& empty, uint64_t& sel)
+{
+    n = s_wakeN.exchange(0);
+    idle = s_wakeIdle.exchange(0);
+    empty = s_wakeEmpty.exchange(0);
+    sel = s_wakeSelect.exchange(0);
+}
+
 PPC_OVERRIDE(OSWakeupThread)
 {
     const uint32_t queue = ctx.r[3];
+    if (WakeTrace())
+    {
+        s_wakeN.fetch_add(1, std::memory_order_relaxed);
+        if (ctx.lr >= 0x803EBF3Cu && ctx.lr < 0x803EBF54u)
+            s_wakeIdle.fetch_add(1, std::memory_order_relaxed);
+        if (!queue || !ld32n(base, queue))
+            s_wakeEmpty.fetch_add(1, std::memory_order_relaxed);
+    }
     // A144: same links and SelectThread(0) as fn_80343F80, without the
     // recompiled walk. SCR_A144_GUEST_SCHED_OPT=0 uses that body.
     if (SchedOptEnabled() && SdaOk(ctx.r[13]) && queue)
@@ -564,6 +591,7 @@ PPC_OVERRIDE(OSWakeupThread)
         {
             ctx.r[3] = 0;
             SelectKind kind(1);
+            if (WakeTrace()) s_wakeSelect.fetch_add(1, std::memory_order_relaxed);
             ppc::fn_80343140(ctx, base);
         }
         if (PrioOptEnabled())

@@ -609,6 +609,11 @@ static void ResolveGpuTimestamps()
                 s_stats.gpuPresentNs += ns;
                 s_stats.gpuPresentSamples++;
             }
+            else if (s_tsKind[p] == 2)
+            {
+                s_stats.gpuDrawNs += ns;
+                s_stats.gpuDrawSamples++;
+            }
             else
             {
                 s_stats.gpuEfbCopyNs += ns;
@@ -643,6 +648,20 @@ static void TsEnd(VkCommandBuffer cmd, int beginQ)
 {
     if (beginQ < 0 || !s_tsPool) return;
     pfn_vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s_tsPool, (uint32_t)beginQ + 1);
+}
+
+// Kind 2 brackets a draw/EFB command buffer. Resolved on the fence that buffer
+// already waits for; no extra queue idle.
+static int s_openCbTs = -1;
+static void OpenCbTimestamp(VkCommandBuffer cmd)
+{
+    s_openCbTs = TsBegin(cmd, 2);
+}
+static void CloseCbTimestamp(VkCommandBuffer cmd)
+{
+    if (s_openCbTs < 0) return;
+    TsEnd(cmd, s_openCbTs);
+    s_openCbTs = -1;
 }
 
 std::unordered_map<std::string, uint32_t> s_unsupCounts;
@@ -1381,7 +1400,7 @@ static bool EarlySubmitRotate(std::string& error)
     FrameSlot& fr = s_frames[s_frameIdx];
     if (!fr.recording) return true;
     EndEfbPass(fr);
-    if (pfn_vkEndCommandBuffer(fr.cmd) != VK_SUCCESS)
+    if (CloseCbTimestamp(fr.cmd); pfn_vkEndCommandBuffer(fr.cmd) != VK_SUCCESS)
     {
         error = "A136 early submit: EndCommandBuffer failed";
         return false;
@@ -1839,6 +1858,7 @@ static bool EnsureFrameRecording(FrameSlot& fr, std::string& error)
         return false;
     }
     fr.recording = true;
+    OpenCbTimestamp(fr.cmd);
     fr.inEfbPass = false;
     // A81: A5l sticky pipe/viewport/scissor/desc are per recording CB. Present flush,
     // SaveEfbBmp, and other EndCommandBuffer paths must not let bind-skip assume state
@@ -1976,7 +1996,7 @@ static bool DrainFrameSlot(FrameSlot& fr, std::string& error, bool accountEfbCop
 {
     if (!fr.recording) return true;
     EndEfbPass(fr);
-    pfn_vkEndCommandBuffer(fr.cmd);
+    CloseCbTimestamp(fr.cmd); pfn_vkEndCommandBuffer(fr.cmd);
     fr.recording = false;
     VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
     si.commandBufferCount = 1;
@@ -2032,7 +2052,7 @@ static bool SoftSubmitContinue(FrameSlot& fr, std::string& error, bool accountEf
 {
     if (!fr.recording) return true;
     EndEfbPass(fr);
-    pfn_vkEndCommandBuffer(fr.cmd);
+    CloseCbTimestamp(fr.cmd); pfn_vkEndCommandBuffer(fr.cmd);
     fr.recording = false;
     VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
     si.commandBufferCount = 1;
@@ -2078,6 +2098,7 @@ static bool SoftSubmitContinue(FrameSlot& fr, std::string& error, bool accountEf
         return false;
     }
     fr.recording = true;
+    OpenCbTimestamp(fr.cmd);
     fr.inEfbPass = false;
     // A81: RetireEfbCopyEntries already cleared sticky; re-assert after the new CB begin
     // so SoftSubmitContinue never reuses prior-CB bind skip state.
@@ -4320,7 +4341,7 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
         else if (reason == FlushReason::Xf) s_stats.flushXf++;
         else s_stats.flushDesc++;
         EndEfbPass(fr);
-        pfn_vkEndCommandBuffer(fr.cmd);
+        CloseCbTimestamp(fr.cmd); pfn_vkEndCommandBuffer(fr.cmd);
         fr.recording = false;
         VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
         si.commandBufferCount = 1;
@@ -5053,7 +5074,7 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
     {
         setStage("draw_flush_end_cb");
         EndEfbPass(fr);
-        pfn_vkEndCommandBuffer(fr.cmd);
+        CloseCbTimestamp(fr.cmd); pfn_vkEndCommandBuffer(fr.cmd);
         fr.recording = false;
         // A81: drop A5l sticky before the next EnsureFrameRecording opens a new CB.
         InvalidateStickyDesc();
@@ -5598,7 +5619,7 @@ bool VkGx_SaveEfbBmp(int sx, int sy, int sw, int sh, const char* path, std::stri
     if (fr.recording)
     {
         EndEfbPass(fr);
-        pfn_vkEndCommandBuffer(fr.cmd);
+        CloseCbTimestamp(fr.cmd); pfn_vkEndCommandBuffer(fr.cmd);
         fr.recording = false;
         InvalidateStickyDesc(); // A81: draw CB ended — next draw CB must rebind
         VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
@@ -5630,7 +5651,7 @@ bool VkGx_SaveEfbBmp(int sx, int sy, int sw, int sh, const char* path, std::stri
     Barrier(fr.cmd, s_efbColor.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
             VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-    pfn_vkEndCommandBuffer(fr.cmd);
+    CloseCbTimestamp(fr.cmd); pfn_vkEndCommandBuffer(fr.cmd);
     VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
     si.commandBufferCount = 1;
     si.pCommandBuffers = &fr.cmd;
@@ -6039,6 +6060,7 @@ bool VkGx_CopyEfbToTexture(const NativeEfbCopyRequest& req, std::string& error)
             return false;
         }
         fr.recording = true;
+    OpenCbTimestamp(fr.cmd);
         fr.inEfbPass = false;
 
         EfbCopyCacheEntry& entry = s_efbCopyCache[key];
@@ -6051,7 +6073,7 @@ bool VkGx_CopyEfbToTexture(const NativeEfbCopyRequest& req, std::string& error)
         RecordEfbCopyCommands(fr, src, entry, rw, rh);
         s_stats.efbCopyRecordNs += MonoNs() - tr0;
 
-        pfn_vkEndCommandBuffer(fr.cmd);
+        CloseCbTimestamp(fr.cmd); pfn_vkEndCommandBuffer(fr.cmd);
         fr.recording = false;
         VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
         si.commandBufferCount = 1;
@@ -6169,4 +6191,15 @@ bool VkGx_TexCacheHas(uint64_t key)
     // Key-only is unsafe for A5k skip-decode; treat as miss so callers re-hash via Valid.
     (void)key;
     return false;
+}
+
+void VkGx_GpuTiming(uint64_t& drawNs, uint32_t& drawN, uint64_t& efbNs, uint32_t& efbN,
+                    uint64_t& presentNs, uint32_t& presentN)
+{
+    drawNs = s_stats.gpuDrawNs;
+    drawN = (uint32_t)s_stats.gpuDrawSamples;
+    efbNs = s_stats.gpuEfbCopyNs;
+    efbN = (uint32_t)s_stats.gpuEfbCopySamples;
+    presentNs = s_stats.gpuPresentNs;
+    presentN = (uint32_t)s_stats.gpuPresentSamples;
 }

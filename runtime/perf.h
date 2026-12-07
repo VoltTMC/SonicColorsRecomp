@@ -40,6 +40,7 @@ void Perf_NoteTypedEnqueue(int isBp, uint64_t ns);
 void Perf_OnPresentBegin();
 void Perf_OnPresentEnd();
 void Perf_OnXfbCopy();                     // guest requested XFB present
+void Perf_OnViField();                     // host VI field (A151 trace; no-op unless SCR_A151_TRACE)
 void Perf_NoteXfbDraws(uint32_t draws);    // 3D draw calls since previous XFB
 
 // Last Present() wall time in ms (includes VSync wait). Always sampled.

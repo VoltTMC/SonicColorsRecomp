@@ -1,5 +1,15 @@
 # Progress log
 
+## 2026-12-07 — A151: heavy pictures land on the third VI field
+
+**Direct `main`.** `a5q` heavy windows (about 2300 draws/XFB) count exactly
+three VI fields between unique XFBs. GPU draw+EFB is about 8 ms, and every
+guest fiber except the idle loop is well under a millisecond per picture.
+`fn_803EBF3C` is the idle thread's empty `OSWakeupThread` spin. It is on
+the core while the others sleep in `VIWaitNextRetrace`. It is not the work
+that builds the picture. No VI-wait was removed. Docs
+`A151_TROPICAL_RESORT_THREE_VI_FRAME_CADENCE.md`.
+
 ## 2026-12-07 — A150: scale-3 heavy view is three VI fields
 
 **Direct `main`.** `a5q`, 2000+ draws/XFB, RTX 3080, vsync off. Scale 3

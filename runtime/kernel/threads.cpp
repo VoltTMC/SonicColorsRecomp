@@ -7,6 +7,7 @@
 #include "../log.h"
 #include "../game_addrs.h"
 #include "../platform/fiber.h"
+#include "../platform/platform.h"
 
 #include <algorithm>
 #include <atomic>
@@ -58,8 +59,59 @@ static void SaveCtxToGuest(const PPCContext& c, uint32_t oc, uint32_t srr0)
 
 // ------------------------------------------------------------- fibers
 extern bool g_irqDeferred;
+struct SliceAcc { uint32_t entry; uint64_t ns; uint32_t n; };
+static constexpr uint32_t kSliceEmpty = 0xFFFFFFFFu;
+static SliceAcc s_slices[12]{};
+static bool s_slicesInit = false;
+static uint64_t s_sliceStart;
+static int s_sliceTrace = -1;
+static void NoteSlice(GuestThread* self)
+{
+    if (s_sliceTrace < 0)
+    {
+        const char* e = std::getenv("SCR_A151_TRACE");
+        s_sliceTrace = (e && e[0] == '1') ? 1 : 0;
+    }
+    if (!s_sliceTrace || !self) return;
+    if (!s_slicesInit)
+    {
+        for (auto& s : s_slices) s.entry = kSliceEmpty;
+        s_slicesInit = true;
+    }
+    const uint64_t now = Platform_PerfCounter();
+    if (!s_sliceStart) { s_sliceStart = now; return; }
+    const uint64_t dt = now - s_sliceStart;
+    s_sliceStart = now;
+    const uint32_t entry = self->entry;
+    int slot = -1;
+    for (int i = 0; i < 12; i++)
+    {
+        if (s_slices[i].entry == entry || s_slices[i].entry == kSliceEmpty) { slot = i; break; }
+    }
+    if (slot < 0)
+    {
+        slot = 11;
+        if (dt < s_slices[11].ns) return;
+    }
+    if (s_slices[slot].entry == kSliceEmpty) s_slices[slot].entry = entry;
+    s_slices[slot].ns += dt;
+    s_slices[slot].n++;
+}
+void ThreadSlice_Take(uint32_t* entries, uint64_t* ns, uint32_t* n, int cap)
+{
+    for (int i = 0; i < cap; i++)
+    {
+        entries[i] = i < 12 ? s_slices[i].entry : 0;
+        ns[i] = i < 12 ? s_slices[i].ns : 0;
+        n[i] = i < 12 ? s_slices[i].n : 0;
+        if (i < 12) s_slices[i] = { kSliceEmpty, 0, 0 };
+    }
+    s_sliceStart = 0;
+}
+
 static void SwitchTo(GuestThread* t)
 {
+    NoteSlice(g_curThread);
     // the resumed thread may run with interrupts enabled: let it see deferred ones
     if (g_irqDeferred) g_ppcIrqPending = 1;
     GuestThread* self = g_curThread;

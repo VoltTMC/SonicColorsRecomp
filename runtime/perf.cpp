@@ -38,6 +38,7 @@
 #include <atomic>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <cstdlib>
 
 extern "C" uint32_t g_cfgFrameRate;
@@ -523,8 +524,39 @@ void Perf_OnPresentEnd()
     s_presentN.fetch_add(1, std::memory_order_relaxed);
 }
 
+static int A151Trace()
+{
+    static int s = -1;
+    if (s < 0)
+    {
+        const char* e = std::getenv("SCR_A151_TRACE");
+        s = (e && e[0] == '1') ? 1 : 0;
+    }
+    return s;
+}
+static uint32_t s_viSinceXfb = 0;
+static uint32_t s_fieldHist[9]{};
+static uint32_t s_viPcIdle = 0, s_viPcOther = 0;
+
+void Perf_OnViField()
+{
+    if (!A151Trace() || !g_base) return;
+    s_viSinceXfb++;
+    const uint32_t ctxEa = Read32(0x800000D4u);
+    const uint32_t pc = ctxEa ? Read32(ctxEa + 0x198u) : 0;
+    if (pc >= 0x803EBF3Cu && pc < 0x803EBF54u) s_viPcIdle++;
+    else s_viPcOther++;
+}
+
 void Perf_OnXfbCopy()
 {
+    if (A151Trace())
+    {
+        uint32_t n = s_viSinceXfb;
+        if (n > 8) n = 8;
+        s_fieldHist[n]++;
+        s_viSinceXfb = 0;
+    }
     s_xfbTotal.fetch_add(1, std::memory_order_relaxed);
     A1_OnXfbCopy();   // no-op unless SCR_A1_XF_CAPTURE=1
     A1b_OnXfbCopy();  // no-op unless SCR_A1B_POSE_CAPTURE=1
@@ -642,6 +674,61 @@ void Perf_LogStatus(double secs)
                  "gapWallMs={:.2f} gapCpuMs={:.2f}",
                  guestMs, viMsPerGuest, guestMs - viMsPerGuest, gapMs,
                  (gapCpuNs * nsToMs) / per);
+        if (A151Trace())
+        {
+            extern void GuestWake_Take(uint64_t& n, uint64_t& idle, uint64_t& empty, uint64_t& sel);
+            extern void VkGx_GpuTiming(uint64_t& drawNs, uint32_t& drawN, uint64_t& efbNs, uint32_t& efbN,
+                                       uint64_t& presentNs, uint32_t& presentN);
+            uint64_t wn, wi, we, ws;
+            GuestWake_Take(wn, wi, we, ws);
+            static uint64_t prevDrawNs, prevEfbNs, prevPresNs;
+            static uint32_t prevDrawN, prevEfbN, prevPresN;
+            uint64_t drawNs, efbNs, presNs;
+            uint32_t drawN, efbN, presN;
+            VkGx_GpuTiming(drawNs, drawN, efbNs, efbN, presNs, presN);
+            const double xfb = xfbN ? (double)xfbN : 1.0;
+            const double dDraw = (double)(drawNs - prevDrawNs);
+            const double dEfb = (double)(efbNs - prevEfbNs);
+            const double dPres = (double)(presNs - prevPresNs);
+            const uint32_t nd = drawN - prevDrawN, ne = efbN - prevEfbN, np = presN - prevPresN;
+            prevDrawNs = drawNs; prevEfbNs = efbNs; prevPresNs = presNs;
+            prevDrawN = drawN; prevEfbN = efbN; prevPresN = presN;
+            {
+                uint32_t ent[8]{};
+                uint64_t ns[8]{};
+                uint32_t nn[8]{};
+                extern void ThreadSlice_Take(uint32_t*, uint64_t*, uint32_t*, int);
+                ThreadSlice_Take(ent, ns, nn, 8);
+                for (int a = 0; a < 8; a++)
+                    for (int b = a + 1; b < 8; b++)
+                        if (ns[b] > ns[a])
+                        {
+                            std::swap(ns[a], ns[b]);
+                            std::swap(ent[a], ent[b]);
+                            std::swap(nn[a], nn[b]);
+                        }
+                uint64_t tot = 0;
+                for (uint64_t v : ns) tot += v;
+                std::string slices;
+                for (int i = 0; i < 8; i++)
+                    if (ent[i])
+                        slices += std::format(" {}={:.1f}ms/x{} ",
+                                              ent[i] ? std::format("{:08x}", ent[i]) : "main",
+                                              tot ? (ns[i] / 1e6) : 0.0, nn[i]);
+                LOG_INFO("A151-threads:{}", slices.empty() ? " none" : slices);
+            }
+            LOG_INFO("A151: fields/xfb hist 0={} 1={} 2={} 3={} 4+={} | VI-pc idle {} other {} | "
+                     "wakeup n={} idleCaller={} empty={} select={} | "
+                     "gpuDraw {:.2f} ms/xfb (n={}) gpuEfb {:.2f} (n={}) gpuPresent {:.2f} (n={})",
+                     s_fieldHist[0], s_fieldHist[1], s_fieldHist[2], s_fieldHist[3],
+                     s_fieldHist[4] + s_fieldHist[5] + s_fieldHist[6] + s_fieldHist[7] + s_fieldHist[8],
+                     s_viPcIdle, s_viPcOther, wn, wi, we, ws,
+                     nd ? (dDraw / 1e6) / xfb : 0.0, nd,
+                     ne ? (dEfb / 1e6) / xfb : 0.0, ne,
+                     np ? (dPres / 1e6) / xfb : 0.0, np);
+            std::memset(s_fieldHist, 0, sizeof(s_fieldHist));
+            s_viPcIdle = s_viPcOther = 0;
+        }
     }
     if (guestN)
     {

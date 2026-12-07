@@ -108,6 +108,8 @@ struct VkGxStats
     uint64_t descUpdates = 0;
     uint64_t gpuEfbCopyNs = 0;
     uint64_t gpuEfbCopySamples = 0;
+    uint64_t gpuDrawNs = 0;
+    uint64_t gpuDrawSamples = 0;
     uint64_t gpuPresentNs = 0;
     uint64_t gpuPresentSamples = 0;
     uint64_t xfMemcpyNs = 0;

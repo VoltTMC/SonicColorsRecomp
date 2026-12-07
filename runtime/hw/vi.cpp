@@ -99,7 +99,11 @@ static void OnEvent(uint64_t absHl, int64_t)
     bool di = false;
     bool field = (hl == 0 || hl == total / 2);
     if (field)
+    {
         g_viFieldCount++;
+        extern void Perf_OnViField();
+        Perf_OnViField();
+    }
     for (int i = 0; i < 4; i++)
     {
         if (TargetHalfLine(i) == hl)
