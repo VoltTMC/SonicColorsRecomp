@@ -593,7 +593,9 @@ static void ResolveGpuTimestamps()
     uint64_t raw[kTsQueries];
     const VkResult r = pfn_vkGetQueryPoolResults(Vk_GetDevice(), s_tsPool, 0, s_tsPending, sizeof(raw), raw,
                                                  sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
-    if (r == VK_SUCCESS)
+    // Not ready yet: keep the queries. Resetting here would drop them and, if called
+    // from the deferred present path, would require an extra fence wait to read them.
+    if (r != VK_SUCCESS) return;
     {
         const uint32_t pairs = s_tsPending / 2;
         for (uint32_t p = 0; p < pairs && p < s_tsPairCount; p++)
@@ -5378,7 +5380,9 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
         const char* d = std::getenv("SCR_A7Y_SWAP_DUMP");
         return d && d[0];
     }();
-    const bool needEndWait = !s_a135Defer || a7yDumpEnv || (s_gpuTs && s_tsPending > 0);
+    // GPU timestamps resolve on the next present's existing entry wait. Forcing a
+    // wait here disabled A135 and changed the frame time being measured.
+    const bool needEndWait = !s_a135Defer || a7yDumpEnv;
     if (needEndWait)
     {
         setStage("wait_last_submit");

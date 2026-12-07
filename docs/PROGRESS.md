@@ -1,5 +1,14 @@
 # Progress log
 
+## 2026-12-07 — A150: scale-3 heavy view is three VI fields
+
+**Direct `main`.** `a5q`, 2000+ draws/XFB, RTX 3080, vsync off. Scale 3
+(1920×1584) and scale 1 both sit at 20.1 unique XFB/s. Gap is ~41 ms vs
+~38 ms of guest CPU; the rest of the 50 ms is the pad to the third 60 Hz
+VI field. The equal-count VI spin is 0. Gap samples are the idle
+`OSWakeupThread` spin. Nine times the pixels adds ~3 ms, not a new bucket.
+No frame-rate change. Docs `A150_SCALE3_TROPICAL_RESORT_PERFORMANCE.md`.
+
 ## 2026-12-07 — A150: manual launcher build identity
 
 **Direct `main`.** `./out/SonicColorsRecomp` is the manual-play binary. Two

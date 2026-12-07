@@ -263,6 +263,9 @@ SampleSlot g_samples[4096];
 SampleSlot g_otherSamples[4096];
 std::atomic<uint64_t> g_sampleHits{ 0 };
 std::atomic<uint64_t> g_otherHits{ 0 };
+std::atomic<uint64_t> g_gapHits{ 0 };
+std::atomic<int> g_inGuestGap{ 0 };
+SampleSlot g_gapSamples[4096];
 pthread_t g_sampleThread{};
 
 void SampleInto(SampleSlot* table, uintptr_t ip)
@@ -290,15 +293,7 @@ void SampleInto(SampleSlot* table, uintptr_t ip)
 void SampleHandler(int, siginfo_t*, void* ucp)
 {
     if (!g_sampleThread) return;
-    if (pthread_self() != g_sampleThread)
-    {
-        // sigreturn restores uc_sigmask, so a pthread_sigmask here would be undone.
-        auto* uc = static_cast<ucontext_t*>(ucp);
-        sigaddset(&uc->uc_sigmask, SIGPROF);
-        g_otherHits.fetch_add(1, std::memory_order_relaxed);
-        return;
-    }
-    const auto* uc = static_cast<ucontext_t*>(ucp);
+    auto* uc = static_cast<ucontext_t*>(ucp);
     uintptr_t ip = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
     // libc syscall stubs are one shared `syscall; ret`. Sample the caller.
     if (ip && *reinterpret_cast<const uint8_t*>(ip) == 0xC3)
@@ -307,8 +302,21 @@ void SampleHandler(int, siginfo_t*, void* ucp)
         const uintptr_t caller = *reinterpret_cast<const uintptr_t*>(rsp);
         if (caller) ip = caller;
     }
+    if (pthread_self() != g_sampleThread)
+    {
+        // sigreturn restores uc_sigmask, so a pthread_sigmask here would be undone.
+        sigaddset(&uc->uc_sigmask, SIGPROF);
+        g_otherHits.fetch_add(1, std::memory_order_relaxed);
+        SampleInto(g_otherSamples, ip);
+        return;
+    }
     g_sampleHits.fetch_add(1, std::memory_order_relaxed);
     SampleInto(g_samples, ip);
+    if (g_inGuestGap.load(std::memory_order_relaxed))
+    {
+        g_gapHits.fetch_add(1, std::memory_order_relaxed);
+        SampleInto(g_gapSamples, ip);
+    }
 }
 
 void StartGuestSampler()
@@ -386,6 +394,7 @@ void Perf_OnGuestFrameBegin()
             s_gapCpuNs.fetch_add(ThreadCpuNs() - t_guestCpuEnd, std::memory_order_relaxed);
     }
     t_guest0 = now;
+    g_inGuestGap.store(0, std::memory_order_relaxed);
 }
 
 void Perf_OnGuestFrameEnd()
@@ -403,6 +412,7 @@ void Perf_OnGuestFrameEnd()
     t_guest0 = 0;
     t_guestEnd = now;
     t_guestCpuEnd = ThreadCpuNs();
+    g_inGuestGap.store(1, std::memory_order_relaxed);
 }
 
 uint64_t Perf_GuestFrameIndex()
@@ -624,6 +634,17 @@ void Perf_LogStatus(double secs)
              Perf_GpuMsSmooth(), Perf_LastXfbDraws(), Platform_ProcessRssMb());
     if (guestN)
     {
+        // otherInWait is FrameLoopWait minus the VIGetRetraceCount equal-count spin.
+        // On the heavy path the spin is 0 and otherInWait is the pad to the next
+        // VI field: gap + in-wait lands on 3 fields (50 ms) once the gap passes 33.3 ms.
+        const double per = (double)guestN;
+        LOG_INFO("A150-wait: inWaitMs={:.2f} viSpinMs={:.2f} otherInWaitMs={:.2f} "
+                 "gapWallMs={:.2f} gapCpuMs={:.2f}",
+                 guestMs, viMsPerGuest, guestMs - viMsPerGuest, gapMs,
+                 (gapCpuNs * nsToMs) / per);
+    }
+    if (guestN)
+    {
         extern void GuestSelect_LogWindow(uint64_t guestFrames);
         GuestSelect_LogWindow(guestN);
         const double per = (double)guestN;
@@ -665,6 +686,44 @@ void Perf_LogStatus(double secs)
         {
             out << "hits " << g_sampleHits.load() << " other " << g_otherHits.load() << "\n";
             for (const auto& r : top)
+                if (r.n) out << std::hex << r.ip << std::dec << " " << r.n << "\n";
+            Row otop[kTop]{};
+            for (auto& s : g_otherSamples)
+            {
+                const uint32_t n = s.n.load(std::memory_order_relaxed);
+                const uintptr_t ip = s.ip.load(std::memory_order_relaxed);
+                if (!n || !ip) continue;
+                for (int i = 0; i < kTop; i++)
+                {
+                    if (n > otop[i].n)
+                    {
+                        for (int j = kTop - 1; j > i; j--) otop[j] = otop[j - 1];
+                        otop[i] = { ip, n };
+                        break;
+                    }
+                }
+            }
+            out << "other-top\n";
+            for (const auto& r : otop)
+                if (r.n) out << std::hex << r.ip << std::dec << " " << r.n << "\n";
+            Row gtop[kTop]{};
+            for (auto& s : g_gapSamples)
+            {
+                const uint32_t n = s.n.load(std::memory_order_relaxed);
+                const uintptr_t ip = s.ip.load(std::memory_order_relaxed);
+                if (!n || !ip) continue;
+                for (int i = 0; i < kTop; i++)
+                {
+                    if (n > gtop[i].n)
+                    {
+                        for (int j = kTop - 1; j > i; j--) gtop[j] = gtop[j - 1];
+                        gtop[i] = { ip, n };
+                        break;
+                    }
+                }
+            }
+            out << "gap-top hits " << g_gapHits.load() << "\n";
+            for (const auto& r : gtop)
                 if (r.n) out << std::hex << r.ip << std::dec << " " << r.n << "\n";
         }
     }
