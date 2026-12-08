@@ -559,8 +559,8 @@ void VertexLoader_Decode(const VertexLayout& l, const uint8_t* src, uint32_t cou
     VertexLoader_Decode(snap, src, count, out, skip);
 }
 
-// A161: specialised packed path for "simple" meshes — POS (+ optional NRM/TEX0/colors),
-// direct or indexed, any GX numeric fmt, optional posMtxIdx. No NBT / extra UVs / texMtx.
+// A161/A171: specialised packed path — POS (+ optional NRM/TEX0–7/colors),
+// direct or indexed, any GX numeric fmt, optional posMtxIdx. No NBT / texMtxIdx.
 static bool DecodePackedSimplePosNrmTex0(const NativeVertex::InputSnapshot& in, const uint8_t* src,
                                          uint32_t count, const NativeVertex::Layout& native,
                                          void* outBytes, std::vector<uint8_t>& skip)
@@ -572,14 +572,17 @@ static bool DecodePackedSimplePosNrmTex0(const NativeVertex::InputSnapshot& in, 
     {
         if (!typeOk(l.nrm) || l.nrmCnt || l.nrmFmt > 4) return false;
     }
-    if (l.tex[0])
-    {
-        if (!typeOk(l.tex[0]) || !l.texCnt[0] || l.texFmt[0] > 4) return false;
-    }
     for (int i = 0; i < 8; i++)
-        if (l.texMtxIdx[i] || (i > 0 && l.tex[i])) return false;
+    {
+        if (l.texMtxIdx[i]) return false;
+        if (!l.tex[i]) continue;
+        if (!typeOk(l.tex[i]) || !l.texCnt[i] || l.texFmt[i] > 4) return false;
+    }
 
-    uint16_t offPos = 0xFFFF, offNrm = 0xFFFF, offTex0 = 0xFFFF;
+    uint16_t offPos = 0xFFFF, offNrm = 0xFFFF;
+    uint16_t offTex[8];
+    for (int i = 0; i < 8; i++)
+        offTex[i] = 0xFFFF;
     uint16_t offCol0 = 0xFFFF, offCol1 = 0xFFFF, offMtx = 0xFFFF;
     for (uint32_t i = 0; i < native.attrCount; i++)
     {
@@ -588,7 +591,14 @@ static bool DecodePackedSimplePosNrmTex0(const NativeVertex::InputSnapshot& in, 
         {
         case NativeVertex::Semantic::Position: offPos = a.offset; break;
         case NativeVertex::Semantic::Normal: offNrm = a.offset; break;
-        case NativeVertex::Semantic::TexCoord0: offTex0 = a.offset; break;
+        case NativeVertex::Semantic::TexCoord0: offTex[0] = a.offset; break;
+        case NativeVertex::Semantic::TexCoord1: offTex[1] = a.offset; break;
+        case NativeVertex::Semantic::TexCoord2: offTex[2] = a.offset; break;
+        case NativeVertex::Semantic::TexCoord3: offTex[3] = a.offset; break;
+        case NativeVertex::Semantic::TexCoord4: offTex[4] = a.offset; break;
+        case NativeVertex::Semantic::TexCoord5: offTex[5] = a.offset; break;
+        case NativeVertex::Semantic::TexCoord6: offTex[6] = a.offset; break;
+        case NativeVertex::Semantic::TexCoord7: offTex[7] = a.offset; break;
         case NativeVertex::Semantic::Color0: offCol0 = a.offset; break;
         case NativeVertex::Semantic::Color1: offCol1 = a.offset; break;
         case NativeVertex::Semantic::MatrixIndices: offMtx = a.offset; break;
@@ -599,7 +609,8 @@ static bool DecodePackedSimplePosNrmTex0(const NativeVertex::InputSnapshot& in, 
     }
     if (offPos == 0xFFFF) return false;
     if (l.nrm && offNrm == 0xFFFF) return false;
-    if (l.tex[0] && offTex0 == 0xFFFF) return false;
+    for (int i = 0; i < 8; i++)
+        if (l.tex[i] && offTex[i] == 0xFFFF) return false;
 
     Array arr[12];
     for (int i = 0; i < 12; i++)
@@ -612,13 +623,20 @@ static bool DecodePackedSimplePosNrmTex0(const NativeVertex::InputSnapshot& in, 
     std::memcpy(mtxBytes, defMtx, 9);
     const float posScale = (l.posFmt < 4) ? 1.0f / (float)(1u << l.posShift) : 1.0f;
     const float nrmScale = (l.nrmFmt <= 1) ? 1.0f / 64.0f : (l.nrmFmt < 4 ? 1.0f / 16384.0f : 1.0f);
-    const float texScale = (l.texFmt[0] < 4) ? 1.0f / (float)(1u << l.texShift[0]) : 1.0f;
+    float texScale[8]{};
+    CompReader texRead[8]{};
+    uint32_t texSize[8]{};
+    for (int i = 0; i < 8; i++)
+    {
+        if (!l.tex[i]) continue;
+        texScale[i] = (l.texFmt[i] < 4) ? 1.0f / (float)(1u << l.texShift[i]) : 1.0f;
+        texRead[i] = GetReader(l.texFmt[i], 2);
+        texSize[i] = kCompSize[l.texFmt[i]] * 2u;
+    }
     const CompReader posRead = GetReader(l.posFmt, 3);
     const CompReader nrmRead = l.nrm ? GetReader(l.nrmFmt, 3) : nullptr;
-    const CompReader texRead = l.tex[0] ? GetReader(l.texFmt[0], 2) : nullptr;
     const uint32_t posSize = kCompSize[l.posFmt] * 3u;
     const uint32_t nrmSize = l.nrm ? kCompSize[l.nrmFmt] * 3u : 0;
-    const uint32_t texSize = l.tex[0] ? kCompSize[l.texFmt[0]] * 2u : 0;
     const uint32_t colDirect0 = l.col[0] ? kColorSize[l.colFmt[0]] : 0;
     const uint32_t colDirect1 = l.col[1] ? kColorSize[l.colFmt[1]] : 0;
     const bool posIndexed = l.pos >= 2;
@@ -675,13 +693,14 @@ static bool DecodePackedSimplePosNrmTex0(const NativeVertex::InputSnapshot& in, 
             std::memcpy(cur + off, &rgba, 4);
         }
 
-        if (l.tex[0])
+        for (int ti = 0; ti < 8; ti++)
         {
+            if (!l.tex[ti]) continue;
             bool dummy = false;
-            const uint8_t* p = Fetch(l.tex[0], s, arr[4], texSize, &dummy);
+            const uint8_t* p = Fetch(l.tex[ti], s, arr[4 + ti], texSize[ti], &dummy);
             float uv[2];
-            texRead(p, uv, texScale);
-            std::memcpy(cur + offTex0, uv, 8);
+            texRead[ti](p, uv, texScale[ti]);
+            std::memcpy(cur + offTex[ti], uv, 8);
         }
     }
     GfxNative_NoteA161DecodeFast(count);

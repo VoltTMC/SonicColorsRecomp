@@ -20,7 +20,9 @@ static bool MatchSimple(uint8_t pos, uint8_t posCnt, uint8_t posFmt, uint8_t nrm
     if (!TypeOk(pos) || !posCnt || posFmt > 4) return false;
     if (nrm && (!TypeOk(nrm) || nrmCnt || nrmFmt > 4)) return false;
     if (tex0 && (!TypeOk(tex0) || !texCnt0 || texFmt0 > 4)) return false;
-    if (tex1 || texMtx0) return false;
+    // A171: multi-UV allowed; texMtx still rejected.
+    if (texMtx0) return false;
+    (void)tex1;
     return true;
 }
 
@@ -37,7 +39,7 @@ int main()
     if (!MatchSimple(3, 1, 4, 0, 0, 0, 3, 1, 4, 0, 0)) return Fail("pos+tex no nrm");
     if (!MatchSimple(1, 1, 4, 1, 0, 4, 1, 1, 4, 0, 0)) return Fail("direct attrs");
     if (MatchSimple(3, 1, 4, 3, 1, 4, 3, 1, 4, 0, 0)) return Fail("reject NBT");
-    if (MatchSimple(3, 1, 4, 3, 0, 4, 3, 1, 4, 1, 0)) return Fail("reject tex1");
+    if (!MatchSimple(3, 1, 4, 3, 0, 4, 3, 1, 4, 1, 0)) return Fail("allow tex1 A171");
     if (MatchSimple(3, 1, 4, 3, 0, 4, 3, 1, 4, 0, 1)) return Fail("reject texMtx");
 
     if (!SkipVertMemset(true, true)) return Fail("skip memset");

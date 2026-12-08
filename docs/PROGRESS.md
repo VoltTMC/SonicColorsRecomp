@@ -1,5 +1,12 @@
 # Progress log
 
+## 2026-12-08 — A171: multi-UV specialised packed decode
+
+**Direct `main`.** A161 fast path now accepts TEX0–TEX7 (still no NBT/texMtxIdx)
+under `SCR_A161_DECODE_OPT`. Matched a5q: fastPct **84%→90.4%**; heavy unique
+still **~19–20** — no 60 claim. Docs `A171_MULTI_UV_FAST_DECODE.md`. Tests
+`scr_a171_*`.
+
 ## 2026-12-08 — A170: default-on BP bulk dispatch (nestDecode)
 
 **Direct `main`.** `SCR_A104_BP_DISPATCH` default ON: consecutive FIFO/DL `0x61`

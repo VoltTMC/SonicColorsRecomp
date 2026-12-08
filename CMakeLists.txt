@@ -2925,6 +2925,23 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A171: specialised packed decode covers TEX0–TEX7 (A161 path).
+    foreach(a171_t scr_a171_multi_uv_fast_decode_test
+                   scr_a171_defaults_on_test)
+        string(REPLACE "scr_" "" a171_dir "${a171_t}")
+        add_executable(${a171_t} EXCLUDE_FROM_ALL tools/${a171_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a171_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a171_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a171_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A170: default-on consecutive BP bulk dispatch (A104 path).
     foreach(a170_t scr_a170_bp_dispatch_default_test
                    scr_a170_defaults_on_test)
