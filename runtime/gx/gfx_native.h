@@ -50,8 +50,8 @@ bool GfxNative_IndexedXfDispatchOptEnabled();
 // (Vulkan: skip redundant GXTex_Decode when the tex-cache key already hits). Default ON.
 bool GfxNative_IndexedXfFlushOptEnabled();
 
-// A104: SCR_A104_BP_DISPATCH — consume consecutive FIFO BP opcodes in one dispatch run and
-// batch opcode/accounting work. Diagnostic/opt-in only; default OFF.
+// A104/A170: SCR_A104_BP_DISPATCH — consume consecutive FIFO/DL BP opcodes in one
+// dispatch run (LoadBP still per-word). Default ON (A170); =0 per-op dispatch.
 bool GfxNative_BpDispatchOptEnabled();
 
 // A104: SCR_A104_XF_IMM_FLUSH_SKIP — ordinary FIFO/DL 0x10 LoadXF skips empty Render_Flush

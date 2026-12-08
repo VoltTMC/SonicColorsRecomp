@@ -2925,6 +2925,23 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A170: default-on consecutive BP bulk dispatch (A104 path).
+    foreach(a170_t scr_a170_bp_dispatch_default_test
+                   scr_a170_defaults_on_test)
+        string(REPLACE "scr_" "" a170_dir "${a170_t}")
+        add_executable(${a170_t} EXCLUDE_FROM_ALL tools/${a170_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a170_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a170_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a170_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A169: full-path Seal→Assemble→VkGx_DrawPacket (skip FrameCommand Record).
     foreach(a169_t scr_a169_direct_draw_packet_test
                    scr_a169_defaults_on_test)

@@ -211,10 +211,15 @@ void EnsureFlags()
     }
     if (s_bpDispatch < 0)
     {
+        // A170: default ON (was A104 diagnostic opt-in). Consecutive 0x61 runs share one
+        // dispatch note; LoadBP still per-word. Opt out: SCR_A104_BP_DISPATCH=0.
         const char* e = std::getenv("SCR_A104_BP_DISPATCH");
-        s_bpDispatch = (e && e[0] && e[0] != '0') ? 1 : 0;
+        s_bpDispatch = (e && e[0] == '0') ? 0 : 1;
         if (s_bpDispatch)
-            LOG_INFO("A104: BP_DISPATCH=1 (opt-in) — consecutive FIFO BP ops use a bulk dispatch path");
+            LOG_INFO("A170/A104: BP_DISPATCH=1 (default) — consecutive FIFO/DL BP ops bulk-dispatched "
+                     "(set SCR_A104_BP_DISPATCH=0 for per-op dispatch)");
+        else
+            LOG_INFO("A104: BP_DISPATCH=0 — per-op BP dispatch");
     }
     if (s_xfImmFlushSkip < 0)
     {

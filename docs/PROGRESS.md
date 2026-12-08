@@ -1,5 +1,11 @@
 # Progress log
 
+## 2026-12-08 — A170: default-on BP bulk dispatch (nestDecode)
+
+**Direct `main`.** `SCR_A104_BP_DISPATCH` default ON: consecutive FIFO/DL `0x61`
+BP ops share one dispatch run (LoadBP still per-word). A/B heavy unique ~21
+(noise vs ~19–20). Docs `A170_BP_DISPATCH_DEFAULT.md`. Tests `scr_a170_*`.
+
 ## 2026-12-08 — A169: full-path SubmitDraw → direct VkGx_DrawPacket
 
 **Direct `main`.** `SCR_A169_DIRECT_DRAW_PACKET` default ON: after Assemble into
