@@ -2314,8 +2314,30 @@ static void DoEFBCopy()
 
     if (VkGx_IsActive())
     {
-        Flush();
+        // A191: DX11-shaped — drain pending geom only; empty Flush is a no-op skip
+        // (ApplyBp already flushed before OnBP for 0x52 in the common path).
+        if (Render_HasPendingDraw())
+            Flush();
+        else if (GfxNative_A191Enabled())
+            GfxNative_NoteA191EfbEmptyFlushSkip();
         s_boundTopo = Topo::Invalid;
+        // A191: coalesce identical EFB→tex (non-XFB, no clear) within the same GX frame.
+        if (GfxNative_A191Enabled() && !toXFB && !clear)
+        {
+            static uint32_t s_coalesceFrame = ~0u;
+            static uint32_t s_coalesceCtl = 0, s_coalesceSrc = 0, s_coalesceSize = 0, s_coalesceDest = 0;
+            if (s_coalesceFrame == s_frame && s_coalesceCtl == ctl && s_coalesceSrc == src &&
+                s_coalesceSize == size && s_coalesceDest == destAddr)
+            {
+                GfxNative_NoteA191EfbEmptyFlushSkip();
+                return;
+            }
+            s_coalesceFrame = s_frame;
+            s_coalesceCtl = ctl;
+            s_coalesceSrc = src;
+            s_coalesceSize = size;
+            s_coalesceDest = destAddr;
+        }
         if (toXFB)
         {
             if (s_replayIsolation) return;

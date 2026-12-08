@@ -63,6 +63,8 @@ void GX_ApplyBpWord(uint32_t word);
 // opcode + BE32 word). Returns bytes consumed. One HasPendingDraw probe; at most one
 // Render_Flush for the whole burst (then empty-flush skip for the rest).
 size_t GX_ApplyBpBurst(const uint8_t* p, size_t left);
+// A192: IR host-endian BP word burst (one pending probe; ≤1 Flush).
+void GX_ApplyBpWordBurstHost(const uint32_t* words, size_t count);
 
 void GxShadow_NoteDirectBp(uint32_t reg);
 void GxShadow_NoteInvalidation();

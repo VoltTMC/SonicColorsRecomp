@@ -159,10 +159,15 @@ bool GfxNative_GxImmediateEnabled();
 void GfxNative_NoteA187LiveDraw();
 void GfxNative_NoteA190A4ADraw();
 
-// A188: NativeBP skips material/pipe generation bumps (always on with A190).
-// Flush rebuilds mat/pipe from live BP and may reuse tex sticky.
+// A188: NativeBP skips material/pipe generation bumps (A191 default OFF under A190).
+// When on, Flush rebuilds mat/pipe from live BP and may reuse tex sticky only.
 bool GfxNative_BpGenSkipEnabled();
 void GfxNative_NoteA188BpGenSkip();
+// A191: nest BP/OnBP DX11-cheap — empty EFB Flush skip + semantic early-out notes.
+bool GfxNative_A191Enabled();
+void GfxNative_NoteA191EfbEmptyFlushSkip();
+void GfxNative_NoteA191SemanticEarlyOut();
+void GfxNative_NoteA192DlBpIdentSkip(uint64_t words);
 
 // A165: SCR_A165_STICKY_VS_SKIP — on A160 full sticky prep, skip FillVSConstants when
 // XF mem generation matches the last FillVS (reuse prior vs/flip). Live viewport/scissor
@@ -407,6 +412,9 @@ struct GfxNativeStats
     uint64_t a187LiveDraw = 0;        // A187: GX-immediate live draws
     uint64_t a188BpGenSkip = 0;       // A188: skipped mat/pipe gen bumps
     uint64_t a190A4ADraw = 0;         // A190: Flush → VkGx_DrawIndexedA4A
+    uint64_t a191EfbEmptyFlushSkip = 0; // A191: DoEFBCopy skipped empty Flush
+    uint64_t a191SemanticEarlyOut = 0;  // A191: CommitReg no semantic delta
+    uint64_t a192DlBpIdentSkip = 0;     // A192: IR BpRun all-identity words skipped
     uint64_t a173BpBurstRuns = 0;     // A173: GX_ApplyBpBurst invocations
     uint64_t a173BpBurstCmds = 0;     // A173: BP words applied in bursts
     uint64_t a173BpBurstPending = 0;  // A173: bursts that started with pending draw

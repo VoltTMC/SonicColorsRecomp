@@ -441,16 +441,22 @@ void CommitReg(uint32_t reg, uint32_t value24)
     s_live.stats.writes++;
     if (old == nv)
     {
-        const auto tm = ProfileEnabled() ? clock::now() : clock::time_point{};
-        g_gx.bp[reg] = nv;
-        if (ProfileEnabled())
+        if (!GfxNative_A191Enabled())
         {
-            s_live.stats.mirrorNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - tm).count();
-            s_live.stats.commitNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - t0).count();
+            const auto tm = ProfileEnabled() ? clock::now() : clock::time_point{};
+            g_gx.bp[reg] = nv;
+            if (ProfileEnabled())
+                s_live.stats.mirrorNs +=
+                    (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - tm).count();
         }
+        if (ProfileEnabled())
+            s_live.stats.commitNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - t0).count();
         return;
     }
     s_live.regs[reg] = nv;
+    // A191: hot path skips g_gx.bp mirror (BP()/Flush read NativeBP). Debug/archive still
+    // sync via SyncFromMirror / explicit ForceReg callers.
+    if (!GfxNative_A191Enabled())
     {
         const auto tm = ProfileEnabled() ? clock::now() : clock::time_point{};
         g_gx.bp[reg] = nv; // compatibility mirror
@@ -465,6 +471,7 @@ void CommitReg(uint32_t reg, uint32_t value24)
         {
             s_live.stats.semanticNoops++;
             s_live.regStats[reg].semanticNoops++;
+            if (GfxNative_A191Enabled()) GfxNative_NoteA191SemanticEarlyOut();
         }
         if (ProfileEnabled())
             s_live.stats.commitNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - t0).count();

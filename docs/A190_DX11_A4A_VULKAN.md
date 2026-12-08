@@ -14,8 +14,9 @@ Clear / EFB / XFB remain native ops. No D3D11 restore (A7v).
 ## Flag
 
 A190 is always on. `SCR_A187_GX_IMMEDIATE` is superseded. A188 BP gen-skip
-defaults on (`SCR_A188_BP_GEN_SKIP=0` opt-out). Mid unique is **reported**, not a
-reason to flip architecture off.
+defaults **off** as of A191 (`SCR_A188_BP_GEN_SKIP=1` opt-in) so A140 sticky
+gens work under live Flush. Mid unique is **reported**, not a reason to flip
+architecture off.
 
 ## Files
 

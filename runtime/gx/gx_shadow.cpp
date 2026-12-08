@@ -469,3 +469,20 @@ size_t GX_ApplyBpBurst(const uint8_t* p, size_t left)
     GfxNative_NoteA173BpBurst(cmds, wasPending ? 1 : 0, flushes);
     return run;
 }
+
+void GX_ApplyBpWordBurstHost(const uint32_t* words, size_t count)
+{
+    if (!words || !count) return;
+    BpFlushState st;
+    st.pending = Render_HasPendingDraw();
+    st.known = true;
+    uint64_t flushes = 0;
+    const bool wasPending = st.pending;
+    for (size_t i = 0; i < count; i++)
+    {
+        const bool pendBefore = st.pending;
+        ApplyBpWordCore(words[i], &st);
+        if (pendBefore && !st.pending) flushes++;
+    }
+    GfxNative_NoteA173BpBurst(count, wasPending ? 1 : 0, flushes);
+}

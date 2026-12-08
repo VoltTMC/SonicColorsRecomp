@@ -6,6 +6,7 @@
 #include "../kernel/memory.h"
 #include "../log.h"
 #include "../platform/platform.h"
+#include "../render/native_bp.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -46,6 +47,8 @@ struct Rec
     uint32_t b = 0;
     uint32_t off = 0;
     uint32_t len = 0;
+    // A192: host-endian BP words for BpRun (avoids BE32 on IR hit).
+    std::vector<uint32_t> bpWords;
 };
 
 struct Entry
@@ -198,7 +201,11 @@ bool Compile(const uint8_t* p, size_t n, std::vector<Rec>& out)
             r.kind = Kind::BpRun;
             r.off = (uint32_t)pos;
             r.len = (uint32_t)run;
-            out.push_back(r);
+            // A192: decode BE words once at compile for IR hit replay.
+            r.bpWords.reserve(run / 5);
+            for (size_t o = 0; o + 5 <= run; o += 5)
+                r.bpWords.push_back(BE32(c + o + 1));
+            out.push_back(std::move(r));
             pos += run;
             continue;
         }
@@ -260,14 +267,46 @@ void Replay(uint32_t dlAddr, const uint8_t* base, const std::vector<Rec>& ir)
             GX_FifoApplyIndexedXf(12 + ((r.op >> 3) & 3), r.a);
             break;
         case Kind::BpRun:
-            if (GfxNative_BpBurstApplyEnabled())
+        {
+            // A192: IR hit — skip Apply when every compiled word is A179-eligible identity.
+            const std::vector<uint32_t>& words = r.bpWords;
+            bool allIdent = NativeBP::MaskValue() == 0xFFFFFF && GfxNative_BpIdentFastEnabled() &&
+                            !words.empty();
+            uint64_t identWords = 0;
+            if (allIdent)
+            {
+                for (uint32_t word : words)
+                {
+                    const uint32_t reg = word >> 24;
+                    const uint32_t val = word & 0xFFFFFF;
+                    const bool tev = reg >= 0xE0 && reg <= 0xE7;
+                    const bool skipOk =
+                        !GxShadow_IsSpecial(reg) || (tev && GfxNative_TevIdentSkipEnabled());
+                    if (reg >= 0x100 || !skipOk || NativeBP::Reg(reg) != val)
+                    {
+                        allIdent = false;
+                        break;
+                    }
+                    identWords++;
+                }
+            }
+            if (allIdent && identWords)
+            {
+                GfxNative_NoteA192DlBpIdentSkip(identWords);
+                break;
+            }
+            // Non-identity: A173 burst on host-endian IR words (no BE32).
+            if (!words.empty() && GfxNative_BpBurstApplyEnabled())
+                GX_ApplyBpWordBurstHost(words.data(), words.size());
+            else if (GfxNative_BpBurstApplyEnabled())
                 (void)GX_ApplyBpBurst(base + r.off, r.len);
             else
             {
-                for (uint32_t o = 0; o + 5 <= r.len; o += 5)
-                    GX_ApplyBpWord(BE32(base + r.off + o + 1));
+                for (uint32_t word : words)
+                    GX_ApplyBpWord(word);
             }
             break;
+        }
         case Kind::Draw:
         {
             Cached& ce = vatCache[r.vat & 7];

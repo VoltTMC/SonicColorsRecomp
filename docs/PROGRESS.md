@@ -1,11 +1,21 @@
 # Progress log
 
+## 2026-12-08 — A191–A194: DX11 mid-60 cost (post-A190)
+
+**Direct `main`.** Nest BP/OnBP (A191: A188 default off, empty EFB Flush skip,
+same-frame EFB→tex coalesce, no g_gx.bp mirror) + nest DL IR (A192: host-endian
+BpRun, identity skip, burst host) + A4A host (A193: param refresh opt-in;
+stickyFull ~79%). Matched RTX scale3 noprof: a2g mid pooled **~58.1** (A190
+**~53**); heavy **~19.8**. A191 gate mid≥58 **PASS**; A194 mid≥60 **not met**.
+Docs `A191`–`A194`. Evidence `out/a154_phase/s3_a191*` / `s3_a194*`.
+
 ## 2026-12-08 — A190: DX11 A4A architecture mandatory on Vulkan
 
 **Direct `main`.** Flush always fills `GxImmediateDraw` → `VkGx_DrawIndexedA4A`
-(no Seal/Assemble/SubmitDraw on draws). A188 BP gen-skip on. Matched RTX: a2g mid
-**~53**, heavy **~19.8**, `a4aDraw` ~2.3M, no stall. Architecture does not flip
-off on mid&lt;60. Docs `A190_DX11_A4A_VULKAN.md`. Evidence `out/a154_phase/s3_a190*`.
+(no Seal/Assemble/SubmitDraw on draws). A188 later default-off (A191). Matched
+RTX: a2g mid **~53**, heavy **~19.8**, `a4aDraw` ~2.3M, no stall. Architecture
+does not flip off on mid&lt;60. Docs `A190_DX11_A4A_VULKAN.md`. Evidence
+`out/a154_phase/s3_a190*`.
 
 ## 2026-12-08 — A187–A189: GX-immediate Vulkan (DX11 A4A shape)
 

@@ -11,8 +11,11 @@
 #include "../../render/native_vertex_layout.h"
 #include "../native_render.h"
 
+#include <cstdlib>
 #include <cstring>
 #include <string>
+
+#include "../../log.h"
 
 void VkGx_NoteGxCompatDraw();
 bool VkGx_DrawIndexedImmediate(const NativeDrawPacket& packet, std::string& error);
@@ -29,6 +32,9 @@ struct A4ASticky
     NativeDraw::Command drawCmd{};
     NativeShader::Parameters params{};
     uint64_t paramGeneration = 1;
+    VSConstants vs{};
+    PSConstants ps{};
+    bool paramsValid = false;
     const NativeRenderTarget::Target* rt = nullptr;
     uint64_t rtGen = 0;
     const NativeVertex::Layout* layout = nullptr;
@@ -39,6 +45,24 @@ struct A4ASticky
     NativePipeline::StateSnapshot pipeSnap{};
 };
 A4ASticky s_a4a{};
+int s_a193ParamRefresh = -1; // SCR_A193_PARAM_REFRESH
+
+bool A193ParamRefreshEnabled()
+{
+    if (s_a193ParamRefresh < 0)
+    {
+        // Default OFF: live vs/ps refresh on key-hit drops A128 stickyFull ~79→44 and
+        // costs mid unique. Opt-in SCR_A193_PARAM_REFRESH=1 for correctness A/B.
+        const char* e = std::getenv("SCR_A193_PARAM_REFRESH");
+        s_a193ParamRefresh = (e && e[0] && e[0] != '0') ? 1 : 0;
+        if (s_a193ParamRefresh)
+            LOG_INFO("A193: PARAM_REFRESH=1 — A4A refreshes FromLegacyConstants on vs/ps delta");
+        else
+            LOG_INFO("A193: PARAM_REFRESH=0 (default) — A4A param sticky by shader keys only "
+                     "(set SCR_A193_PARAM_REFRESH=1 to refresh on vs/ps change)");
+    }
+    return s_a193ParamRefresh != 0;
+}
 
 uint64_t Fnv1a64Keys(const void* data, size_t n)
 {
@@ -82,6 +106,7 @@ bool VkGx_DrawIndexedA4A(const GxImmediateDraw& draw, std::string& error)
     const NativeDraw::Topology topo = NativeDraw::TopologyFromUint8((uint8_t)draw.topo);
 
     // Shader Program* — sticky by vs/ps keys (DX11 device cache shape).
+    // A193: optional vs/ps refresh on key hit (memcmp skip when unchanged).
     const bool keysMatch =
         s_a4a.valid && s_a4a.vsKey == draw.vsKey && s_a4a.psKey == draw.psKey && s_a4a.shader;
     if (!keysMatch)
@@ -93,6 +118,19 @@ bool VkGx_DrawIndexedA4A(const GxImmediateDraw& draw, std::string& error)
         s_a4a.vsKey = draw.vsKey;
         s_a4a.psKey = draw.psKey;
         NativeShader::FromLegacyConstantsInto(draw.vs, draw.ps, s_a4a.params, false);
+        s_a4a.vs = draw.vs;
+        s_a4a.ps = draw.ps;
+        s_a4a.paramsValid = true;
+        s_a4a.paramGeneration++;
+    }
+    else if (A193ParamRefreshEnabled() &&
+             (!s_a4a.paramsValid || std::memcmp(&s_a4a.vs, &draw.vs, sizeof(draw.vs)) != 0 ||
+              std::memcmp(&s_a4a.ps, &draw.ps, sizeof(draw.ps)) != 0))
+    {
+        NativeShader::FromLegacyConstantsInto(draw.vs, draw.ps, s_a4a.params, false);
+        s_a4a.vs = draw.vs;
+        s_a4a.ps = draw.ps;
+        s_a4a.paramsValid = true;
         s_a4a.paramGeneration++;
     }
 

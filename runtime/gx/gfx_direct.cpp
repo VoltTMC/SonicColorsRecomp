@@ -80,6 +80,7 @@ int s_a181Immediate = -1;    // A181 SCR_A181_IMMEDIATE_FLUSH
 int s_a183PipeThin = -1;     // A183 SCR_A183_PIPE_THIN_REFRESH
 int s_a187Immediate = -1;    // A187 SCR_A187_GX_IMMEDIATE
 int s_a188BpGenSkip = -1;    // A188 (follows A187)
+int s_a191Opt = -1;          // A191 nest BP/OnBP DX11-cheap
 int s_thinFlush = -1;        // A162 SCR_A162_THIN_FLUSH
 int s_stickyVsSkip = -1;     // A165 SCR_A165_STICKY_VS_SKIP
 int s_stickyPsSkip = -1;     // A166 SCR_A166_STICKY_PS_SKIP
@@ -364,13 +365,14 @@ void EnsureFlags()
     }
     if (s_a188BpGenSkip < 0)
     {
-        // A190: always skip mat/pipe gen bumps (live Flush). SCR_A188_BP_GEN_SKIP=0 opt-out.
+        // A191: A190 live Flush needs mat/pipe gens for A140 sticky (DX11 cheapness).
+        // Default OFF; SCR_A188_BP_GEN_SKIP=1 opt-in (hurts mid unique under A190).
         const char* e = std::getenv("SCR_A188_BP_GEN_SKIP");
-        s_a188BpGenSkip = (e && e[0] == '0') ? 0 : 1;
+        s_a188BpGenSkip = (e && e[0] && e[0] != '0') ? 1 : 0;
         if (s_a188BpGenSkip)
-            LOG_INFO("A188: BP_GEN_SKIP=1 (A190) — NativeBP skips mat/pipe generation bumps");
+            LOG_INFO("A188: BP_GEN_SKIP=1 — NativeBP skips mat/pipe generation bumps");
         else
-            LOG_INFO("A188: BP_GEN_SKIP=0 — NativeBP always bumps mat/pipe gens");
+            LOG_INFO("A188: BP_GEN_SKIP=0 (A191 default) — NativeBP bumps mat/pipe gens for A140");
     }
     if (s_thinFlush < 0)
     {
@@ -1328,6 +1330,10 @@ void GfxNative_LogStats(const char* tag)
             LOG_INFO("A188-{}: opt={} bpGenSkip={}", tag ? tag : "stats",
                      GfxNative_BpGenSkipEnabled() ? 1 : 0, s.a188BpGenSkip);
             LOG_INFO("A190-{}: a4aDraw={}", tag ? tag : "stats", s.a190A4ADraw);
+            LOG_INFO("A191-{}: opt={} efbEmptyFlushSkip={} semanticEarlyOut={}",
+                     tag ? tag : "stats", GfxNative_A191Enabled() ? 1 : 0,
+                     s.a191EfbEmptyFlushSkip, s.a191SemanticEarlyOut);
+            LOG_INFO("A192-{}: dlBpIdentSkip={}", tag ? tag : "stats", s.a192DlBpIdentSkip);
         }
         {
             const NativeRenderStats& nr = NativeRender_Stats();
@@ -1345,9 +1351,12 @@ void GfxNative_LogStats(const char* tag)
                      nr.directDrawPacket, nr.submitRecordNs / 1e6, nr.submitExecNs / 1e6,
                      nr.drawsSubmitted);
             // A182: DX11 budget ledger — est ms/XFB from cumulative / (draws / last draws-per-xfb).
+            // A191: A190 A4A bypasses NativeRender drawsSubmitted — use a190A4ADraw.
             const uint32_t dpx = Perf_LastXfbDraws();
+            const uint64_t drawsForLedger =
+                s.a190A4ADraw ? s.a190A4ADraw : nr.drawsSubmitted;
             const double xfbEst =
-                (dpx > 0 && nr.drawsSubmitted > 0) ? ((double)nr.drawsSubmitted / (double)dpx) : 0.0;
+                (dpx > 0 && drawsForLedger > 0) ? ((double)drawsForLedger / (double)dpx) : 0.0;
             const double invX = xfbEst > 0.0 ? (1.0 / xfbEst) : 0.0;
             const double flushMs =
                 (nr.thinSealNs + nr.thinExecNs + nr.submitSealNs + nr.submitAssembleNs +
@@ -1360,7 +1369,7 @@ void GfxNative_LogStats(const char* tag)
                      "flushPerXfbMs={:.3f} nestBpPerXfbMs={:.3f} nestDlPerXfbMs={:.3f} "
                      "nestDrawPerXfbMs={:.3f} bpOnBpPerXfbMs={:.3f} "
                      "a4aFlushMs=2.1 a4aPresentMs=0.05 a4aMidUnique=60",
-                     tag ? tag : "stats", dpx, nr.drawsSubmitted, xfbEst,
+                     tag ? tag : "stats", dpx, drawsForLedger, xfbEst,
                      thinOps ? (100.0 * (double)nr.thinHit / (double)thinOps) : 0.0,
                      flushMs * invX, nestBp * invX, nestDl * invX, nestDraw * invX,
                      (s.bpOnBpNs / 1e6) * invX);
@@ -1859,6 +1868,40 @@ void GfxNative_NoteA188BpGenSkip()
     if (!GfxNative_ProfEnabled()) return;
     std::lock_guard lk(s_statsMu);
     s_stats.a188BpGenSkip++;
+}
+
+bool GfxNative_A191Enabled()
+{
+    if (s_a191Opt < 0)
+    {
+        const char* e = std::getenv("SCR_A191_NEST_BP");
+        s_a191Opt = (e && e[0] == '0') ? 0 : 1;
+        if (s_a191Opt)
+            LOG_INFO("A191: NEST_BP=1 (default) — empty EFB Flush skip + A140 gens (A188 off) "
+                     "(set SCR_A191_NEST_BP=0 to disable)");
+    }
+    return s_a191Opt != 0;
+}
+
+void GfxNative_NoteA191EfbEmptyFlushSkip()
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a191EfbEmptyFlushSkip++;
+}
+
+void GfxNative_NoteA191SemanticEarlyOut()
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a191SemanticEarlyOut++;
+}
+
+void GfxNative_NoteA192DlBpIdentSkip(uint64_t words)
+{
+    if (!GfxNative_ProfEnabled() || !words) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a192DlBpIdentSkip += words;
 }
 
 void GfxNative_NoteBpEmptyFlush(bool skipped)
