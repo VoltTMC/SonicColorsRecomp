@@ -111,20 +111,27 @@ bool GfxNative_DecodeOptEnabled();
 void GfxNative_NoteA161DecodeFast(uint32_t vertCount);
 void GfxNative_NoteA161DecodeSlow(uint32_t vertCount);
 
-// A162: SCR_A162_THIN_FLUSH — when Flush prep is fully sticky (A140 hit, not A160
-// tex-partial) and LastDrawPacket identity still matches (vs/ps keys, tex, pipe/shader/
-// layout/RT), SealGeom+SealXf+SealDrawCommand only, in-place patch LastDrawPacket, and
-// call VkGx_DrawPacket directly (skip Assemble/Record/ExecuteFrameCommand). Default ON;
-// =0 restores full Seal→Assemble→Record→Execute. Clear/EFB/XFB stay on FrameCommand.
+// A162/A167: SCR_A162_THIN_FLUSH — attempt DX11-like thin SubmitDraw whenever tex is not
+// mid-rebuild (A167; A162 required sticky prep). On vs/ps/tex + mat/pipe/tex-gen match with
+// LastDrawPacket: SealGeom+SealXf+SealDrawCommand, in-place patch, direct VkGx_DrawPacket
+// (skip Assemble/Record/ExecuteFrameCommand). Default ON; =0 full Seal→Assemble→Record→Execute.
+// Clear/EFB/XFB stay on FrameCommand.
 bool GfxNative_ThinFlushEnabled();
 
 // A165: SCR_A165_STICKY_VS_SKIP — on A160 full sticky prep, skip FillVSConstants when
 // XF mem generation matches the last FillVS (reuse prior vs/flip). Live viewport/scissor
-// and FillPSConstants still run. Raises desc stickyFull via stable paramGeneration.
+// still run; A166 may skip FillPS. Raises desc stickyFull via stable paramGeneration.
 // Default ON; =0 always FillVS on A160 sticky hits.
 bool GfxNative_StickyVsSkipEnabled();
 void GfxNative_NoteA165StickyVsSkip();
 void GfxNative_NoteA165StickyVsFill();
+
+// A166: SCR_A166_STICKY_PS_SKIP — skip FillPSConstants when TEV/konst/fog/ind BP fingerprint
+// + tex dims match the last FillPS (covers 0xE0–0xE7 which do not bump material gen).
+// Default ON; =0 always FillPS.
+bool GfxNative_StickyPsSkipEnabled();
+void GfxNative_NoteA166StickyPsSkip();
+void GfxNative_NoteA166StickyPsFill();
 
 // A107: SCR_A107_XF_IMM_IDENTICAL_SKIP — Imm XF (FIFO 0x10 + typed ApplyXf) early-outs when
 // NativeTransform already holds the payload (memcmp): no Flush, no WriteWords, no OnXF
@@ -342,6 +349,8 @@ struct GfxNativeStats
     uint64_t a161DecodeFastDraws = 0;
     uint64_t a165StickyVsSkip = 0; // A165: FillVS skipped (XF gen stable)
     uint64_t a165StickyVsFill = 0; // A165: FillVS ran on A160 sticky hit
+    uint64_t a166StickyPsSkip = 0; // A166: FillPS skipped (BP fingerprint match)
+    uint64_t a166StickyPsFill = 0;
     uint64_t a161DecodeSlowVerts = 0; // A161: general DecodeInto packed path
     uint64_t a161DecodeSlowDraws = 0;
     uint64_t bpEmptyFlushCall = 0;    // A122: Render_Flush entered from GX_ApplyBpWord

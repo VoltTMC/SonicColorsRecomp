@@ -74,6 +74,7 @@ int s_nestedFlushOpt = -1;   // A160 SCR_A160_NESTED_FLUSH_OPT
 int s_decodeOpt = -1;        // A161 SCR_A161_DECODE_OPT
 int s_thinFlush = -1;        // A162 SCR_A162_THIN_FLUSH
 int s_stickyVsSkip = -1;     // A165 SCR_A165_STICKY_VS_SKIP
+int s_stickyPsSkip = -1;     // A166 SCR_A166_STICKY_PS_SKIP
 int s_xfImmIdenticalSkip = -1;
 int s_xfImmFifoBeFuse = -1;
 int s_xfSealReuse = -1; // A109 SCR_A109_XF_SEAL_REUSE
@@ -310,6 +311,16 @@ void EnsureFlags()
                      "mem gen unchanged (set SCR_A165_STICKY_VS_SKIP=0 to always FillVS)");
         else
             LOG_INFO("A165: STICKY_VS_SKIP=0 — always FillVS on A160 sticky hits");
+    }
+    if (s_stickyPsSkip < 0)
+    {
+        const char* e = std::getenv("SCR_A166_STICKY_PS_SKIP");
+        s_stickyPsSkip = (e && e[0] == '0') ? 0 : 1;
+        if (s_stickyPsSkip)
+            LOG_INFO("A166: STICKY_PS_SKIP=1 (default) — skip FillPS when TEV/konst/fog/tex-dim "
+                     "fingerprint matches (set SCR_A166_STICKY_PS_SKIP=0 to always FillPS)");
+        else
+            LOG_INFO("A166: STICKY_PS_SKIP=0 — always FillPS");
     }
     if (s_xfImmIdenticalSkip < 0)
     {
@@ -924,6 +935,12 @@ bool GfxNative_StickyVsSkipEnabled()
     return s_stickyVsSkip != 0;
 }
 
+bool GfxNative_StickyPsSkipEnabled()
+{
+    EnsureFlags();
+    return s_stickyPsSkip != 0;
+}
+
 bool GfxNative_XfImmIdenticalSkipEnabled()
 {
     EnsureFlags();
@@ -1167,6 +1184,11 @@ void GfxNative_LogStats(const char* tag)
                      tag ? tag : "stats", GfxNative_StickyVsSkipEnabled() ? 1 : 0, s.a165StickyVsSkip,
                      s.a165StickyVsFill,
                      vsOps ? (100.0 * (double)s.a165StickyVsSkip / (double)vsOps) : 0.0);
+            const uint64_t psOps = s.a166StickyPsSkip + s.a166StickyPsFill;
+            LOG_INFO("A166-{}: opt={} psSkip={} psFill={} psSkipPct={:.1f}%",
+                     tag ? tag : "stats", GfxNative_StickyPsSkipEnabled() ? 1 : 0, s.a166StickyPsSkip,
+                     s.a166StickyPsFill,
+                     psOps ? (100.0 * (double)s.a166StickyPsSkip / (double)psOps) : 0.0);
         }
     }
     LOG_INFO("A104-{}: xfImmFlushCall={} xfImmFlushSkip={} xfImmInclusiveMs={:.1f}",
@@ -1566,6 +1588,20 @@ void GfxNative_NoteA165StickyVsFill()
     if (!GfxNative_ProfEnabled()) return;
     std::lock_guard lk(s_statsMu);
     s_stats.a165StickyVsFill++;
+}
+
+void GfxNative_NoteA166StickyPsSkip()
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a166StickyPsSkip++;
+}
+
+void GfxNative_NoteA166StickyPsFill()
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a166StickyPsFill++;
 }
 
 void GfxNative_NoteBpEmptyFlush(bool skipped)

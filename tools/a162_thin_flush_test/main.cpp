@@ -96,11 +96,10 @@ int main()
     if (ThinEligible(true, true, true, true, {1}, {1}, {2}, {2}, maps, pkt, batch, false, true))
         return Fail("pipe miss");
 
-    // Candidate = a140PrepHit && !a160TexPartial.
-    auto candidate = [](bool a140, bool texPartial) { return a140 && !texPartial; };
-    if (!candidate(true, false)) return Fail("full sticky candidate");
-    if (candidate(true, true)) return Fail("tex partial not candidate");
-    if (candidate(false, false)) return Fail("a140 miss not candidate");
+    // A162 required sticky; A167 candidate = !a160TexPartial (gens gated in SubmitDraw).
+    auto candidate = [](bool texPartial) { return !texPartial; };
+    if (!candidate(false)) return Fail("non-partial candidate");
+    if (candidate(true)) return Fail("tex partial not candidate");
 
     std::printf("scr_a162_thin_flush_test OK\n");
     return 0;

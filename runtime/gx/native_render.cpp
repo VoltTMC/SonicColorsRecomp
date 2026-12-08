@@ -45,6 +45,11 @@ int s_sealOpt = -1;      // SCR_A115_SEAL_OPT (default on)
 int s_packetCopyOpt = -1; // SCR_A117_PACKET_COPY_OPT (default on)
 int s_matSealOpt = -1;    // SCR_A118_MATERIAL_SEAL_OPT (default on)
 int s_thinFlush = -1;     // SCR_A162_THIN_FLUSH (default on)
+// A167: last successful SubmitDraw mat/pipe/tex gens (thin may reuse sealed resources).
+bool s_thinIdValid = false;
+uint64_t s_thinIdMatGen = 0;
+uint64_t s_thinIdPipeGen = 0;
+uint64_t s_thinIdTexGen = 0;
 
 bool XfSealReuseEnabled()
 {
@@ -2273,7 +2278,11 @@ bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
     ThinTry thin = ThinTry::NotAttempted;
     if (ThinFlushEnabled() && batch.thinFlushCandidate && batch.indexCount != 0)
     {
-        if (!batch.hasShaderKeys || !(batch.vsKey == s_lastPacket.vsKey) ||
+        // A167: mat/pipe/tex gens must match last sealed draw — vs/ps keys omit blend/Z.
+        const bool thinIdOk = s_thinIdValid && batch.thinMatGen == s_thinIdMatGen &&
+                              batch.thinPipeGen == s_thinIdPipeGen &&
+                              batch.thinTexGen == s_thinIdTexGen;
+        if (!thinIdOk || !batch.hasShaderKeys || !(batch.vsKey == s_lastPacket.vsKey) ||
             !(batch.psKey == s_lastPacket.psKey) || !ThinTexKeyMatches(s_lastPacket, batch) ||
             !ThinPacketStableValid(s_lastPacket))
         {
@@ -2377,6 +2386,10 @@ bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
                 }
                 s_stats.thinExecNs += MonoNsPacket() - tExec0;
                 s_stats.thinHit++;
+                s_thinIdValid = true;
+                s_thinIdMatGen = batch.thinMatGen;
+                s_thinIdPipeGen = batch.thinPipeGen;
+                s_thinIdTexGen = batch.thinTexGen;
                 return true;
             }
         }
@@ -2409,6 +2422,10 @@ bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
         s_stats.drawFails++;
         return false;
     }
+    s_thinIdValid = true;
+    s_thinIdMatGen = batch.thinMatGen;
+    s_thinIdPipeGen = batch.thinPipeGen;
+    s_thinIdTexGen = batch.thinTexGen;
     const uint64_t tAsm1 = MonoNsPacket();
     s_stats.packetSealNs += tAsm1 - tAsm0;
     s_stats.submitAssembleNs += tAsm1 - tAsm0;

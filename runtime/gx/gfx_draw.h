@@ -161,9 +161,14 @@ struct GfxDrawBatch
     uint8_t colorWriteMask = 0xF; // RGBA bits; 0 = no color update
     uint8_t pixelFormat = 0;  // GX pixel format (1 = RGBA6 has dest alpha)
 
-    // A162: FlushVulkan sets when A140 full sticky prep hit and not A160 tex-partial.
-    // NativeRender_SubmitDraw may then thin-patch LastDrawPacket + VkGx_DrawPacket.
+    // A167: FlushVulkan sets when not A160 tex-partial (A162 also required sticky prep).
+    // NativeRender_SubmitDraw then thin-patches LastDrawPacket when gens/keys match.
     bool thinFlushCandidate = false;
+    // A167: BP/tex generations at Flush — thin reuses sealed mat/pipe/tex only when these
+    // match the last successful SubmitDraw (shader keys alone omit blend/Z pipe changes).
+    uint64_t thinMatGen = 0;
+    uint64_t thinPipeGen = 0;
+    uint64_t thinTexGen = 0;
 };
 
 // A4f / A7e: EFB → texture copy (host values). destAddr is an opaque cache key derived

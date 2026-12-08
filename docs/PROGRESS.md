@@ -1,5 +1,16 @@
 # Progress log
 
+## 2026-12-08 — A166+A167: sticky FillPS skip + thin without sticky-prep gate
+
+**Direct `main`.** `SCR_A166_STICKY_PS_SKIP`: fingerprint TEV/konst/fog/ind BP +
+tex dims + XF gen; skip `FillPSConstants` on match. `SCR_A162_THIN_FLUSH` A167:
+attempt thin whenever `!texPartial`; gate sealed mat/pipe/tex reuse on gens
+(DX11-like). Matched a5q: thinPct **79.5%**, est Flush @670 draws **~2.0–2.8 ms**
+(DX11 A4A parity); psSkip only **5.6%**, stickyFull still **37.9%**; mid unique
+**~36** (gap ~22 ms) / heavy **~18** (gap ~47 ms) — decode/BP gap beyond Flush.
+Docs `A166_STICKY_PS_SKIP.md`, `A167_THIN_ID_GATE.md`. Tests `scr_a166_*`/`scr_a167_*`.
+Next: nestDecode/DL + BP OnBP (gap), not more sticky Fill*.
+
 ## 2026-12-08 — A164+A165: XF gen skip + sticky FillVS skip
 
 **Direct `main`.** `SCR_A164_XF_GEN_SKIP`: SealXf reuse clears `xfDirty`;

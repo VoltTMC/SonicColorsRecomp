@@ -1366,7 +1366,7 @@ static bool FlushVulkan()
 
     // A160: full sticky hit kept live viewport; refill VS (proj/materials) from current XF.
     // A165: when XF mem generation is unchanged since the last FillVS, reuse prior vs/flip
-    // (paramGeneration stays stable → more A128 desc stickyFull). FillPS still always runs.
+    // (paramGeneration stays stable → more A128 desc stickyFull). A166 may still skip FillPS.
     if (a140PrepHit && a160Flush)
     {
         static uint64_t s_a165LastVsXfGen = 0;
@@ -1397,15 +1397,69 @@ static bool FlushVulkan()
     s_xfDirtyEnd = 0;
 
     const uint64_t tPrepEnd = freq ? Platform_PerfCounter() : 0;
-    // Always refresh PS constants — TEV 0xE0–0xE7 / konst / alpha / ind can change without
-    // bumping materialGeneration (A140 sticky still reuses tex/material/pipe/vp/VS).
-    FillPSConstants(batch.ps, texW, texH);
+    // A166: TEV 0xE0–0xE7 / konst / alpha / ind can change without materialGeneration.
+    // Fingerprint those BP words + tex dims; skip FillPS when unchanged (raises desc stickyFull).
+    {
+        static uint64_t s_a166LastFp = 0;
+        static PSConstants s_a166LastPs{};
+        static bool s_a166Valid = false;
+        auto mix = [](uint64_t& h, uint32_t v) {
+            h ^= v;
+            h *= 0x100000001b3ull;
+        };
+        uint64_t fp = 0xcbf29ce484222325ull;
+        for (int i = 0; i < 8; i++)
+            mix(fp, BP(0xE0 + i));
+        mix(fp, BP(0xF3));
+        mix(fp, BP(0x42));
+        mix(fp, BP(0xF4));
+        mix(fp, BP(0xF5));
+        for (int i = 0; i < 2; i++)
+            mix(fp, BP(0x25 + i));
+        for (int i = 0; i < 9; i++)
+            mix(fp, BP(0x06 + i));
+        for (int i = 0; i < 6; i++)
+            mix(fp, BP(0xEE + i));
+        mix(fp, BP(0xE8));
+        for (int i = 0; i < 5; i++)
+            mix(fp, BP(0xE9 + i));
+        for (int i = 0; i < 4; i++)
+            for (int c = 0; c < 4; c++)
+                mix(fp, (uint32_t)g_tevKonst[i][c]);
+        for (int i = 0; i < 8; i++)
+        {
+            mix(fp, texW[i]);
+            mix(fp, texH[i]);
+        }
+        mix(fp, (uint32_t)s_scale);
+        // FillPS also samples XF viewport floats for fog/depth — invalidate with XF mem gen.
+        mix(fp, (uint32_t)s_xfGeneration);
+        mix(fp, (uint32_t)(s_xfGeneration >> 32));
+        if (GfxNative_StickyPsSkipEnabled() && s_a166Valid && fp == s_a166LastFp)
+        {
+            batch.ps = s_a166LastPs;
+            GfxNative_NoteA166StickyPsSkip();
+        }
+        else
+        {
+            FillPSConstants(batch.ps, texW, texH);
+            s_a166LastPs = batch.ps;
+            s_a166LastFp = fp;
+            s_a166Valid = true;
+            GfxNative_NoteA166StickyPsFill();
+        }
+    }
 
     // Preserve A3x topology invalidation principle on the Vulkan path too.
     s_boundTopo = Topo::Invalid;
 
-    // A162: full sticky prep only (tex-partial stays on full Seal→Assemble path).
-    batch.thinFlushCandidate = a140PrepHit && !a160TexPartial;
+    // A167: DX11-like — attempt thin whenever tex is not mid-rebuild. SubmitDraw rejects
+    // when mat/pipe/tex gens or shader/tex keys diverge from the last sealed packet.
+    // Tex-partial still needs SealTex on the full path.
+    batch.thinFlushCandidate = !a160TexPartial;
+    batch.thinMatGen = NativeBP::MaterialGeneration();
+    batch.thinPipeGen = NativeBP::PipelineGeneration();
+    batch.thinTexGen = s_a140TexGen;
 
     std::string err;
     const uint64_t tSubmit0 = freq ? Platform_PerfCounter() : 0;

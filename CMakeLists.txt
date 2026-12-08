@@ -2925,6 +2925,40 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A167: thin Flush without sticky prep; mat/pipe/tex gens gate sealed reuse.
+    foreach(a167_t scr_a167_thin_id_gate_test
+                   scr_a167_defaults_on_test)
+        string(REPLACE "scr_" "" a167_dir "${a167_t}")
+        add_executable(${a167_t} EXCLUDE_FROM_ALL tools/${a167_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a167_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a167_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a167_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
+    # A166: skip FillPS when TEV/konst/fog/tex-dim fingerprint matches.
+    foreach(a166_t scr_a166_sticky_ps_skip_test
+                   scr_a166_defaults_on_test)
+        string(REPLACE "scr_" "" a166_dir "${a166_t}")
+        add_executable(${a166_t} EXCLUDE_FROM_ALL tools/${a166_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a166_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a166_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a166_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A165: skip FillVS on A160 sticky when XF mem gen unchanged.
     foreach(a165_t scr_a165_sticky_vs_skip_test
                    scr_a165_defaults_on_test)
