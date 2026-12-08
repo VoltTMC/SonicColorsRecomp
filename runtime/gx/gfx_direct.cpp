@@ -71,6 +71,7 @@ int s_tevIdentSkip = -1;     // A134 SCR_A134_TEV_IDENT_SKIP
 int s_tevOnBpFast = -1;      // A137 SCR_A137_TEV_ONBP_FAST
 int s_nestedCpuOpt = -1;     // A140 SCR_A140_NESTED_CPU_OPT
 int s_nestedFlushOpt = -1;   // A160 SCR_A160_NESTED_FLUSH_OPT
+int s_decodeOpt = -1;        // A161 SCR_A161_DECODE_OPT
 int s_xfImmIdenticalSkip = -1;
 int s_xfImmFifoBeFuse = -1;
 int s_xfSealReuse = -1; // A109 SCR_A109_XF_SEAL_REUSE
@@ -275,6 +276,17 @@ void EnsureFlags()
                      "dirty-range SealXf (set SCR_A160_NESTED_FLUSH_OPT=0 for A140-strict)");
         else
             LOG_INFO("A160: NESTED_FLUSH_OPT=0 — A140-strict Flush prep + full SealXf");
+    }
+    if (s_decodeOpt < 0)
+    {
+        const char* e = std::getenv("SCR_A161_DECODE_OPT");
+        s_decodeOpt = (e && e[0] == '0') ? 0 : 1;
+        if (s_decodeOpt)
+            LOG_INFO("A161: DECODE_OPT=1 (default) — skip PackedSink per-vert memset; specialised "
+                     "simple POS(+NRM/TEX0) packed decode incl. posMtx (set SCR_A161_DECODE_OPT=0 "
+                     "to disable)");
+        else
+            LOG_INFO("A161: DECODE_OPT=0 — general DecodeInto + per-vert memset");
     }
     if (s_xfImmIdenticalSkip < 0)
     {
@@ -871,6 +883,12 @@ bool GfxNative_NestedFlushOptEnabled()
     return s_nestedFlushOpt != 0;
 }
 
+bool GfxNative_DecodeOptEnabled()
+{
+    EnsureFlags();
+    return s_decodeOpt != 0;
+}
+
 bool GfxNative_XfImmIdenticalSkipEnabled()
 {
     EnsureFlags();
@@ -1089,6 +1107,13 @@ void GfxNative_LogStats(const char* tag)
                             (double)a160Ops)
                          : 0.0,
                  s.bpFlushNs / 1e6, s.catNs[(size_t)GfxDecodeCat::Draw] / 1e6);
+        const uint64_t a161Verts = s.a161DecodeFastVerts + s.a161DecodeSlowVerts;
+        LOG_INFO("A161-{}: opt={} fastDraws={} fastVerts={} slowDraws={} slowVerts={} fastPct={:.1f}% "
+                 "drawCatMs={:.1f}",
+                 tag ? tag : "stats", GfxNative_DecodeOptEnabled() ? 1 : 0, s.a161DecodeFastDraws,
+                 s.a161DecodeFastVerts, s.a161DecodeSlowDraws, s.a161DecodeSlowVerts,
+                 a161Verts ? (100.0 * (double)s.a161DecodeFastVerts / (double)a161Verts) : 0.0,
+                 s.catNs[(size_t)GfxDecodeCat::Draw] / 1e6);
     }
     LOG_INFO("A104-{}: xfImmFlushCall={} xfImmFlushSkip={} xfImmInclusiveMs={:.1f}",
              tag ? tag : "stats", s.xfImmFlushCall, s.xfImmFlushSkip,
@@ -1457,6 +1482,22 @@ void GfxNative_NoteA160FlushPrepMiss()
     if (!GfxNative_ProfEnabled()) return;
     std::lock_guard lk(s_statsMu);
     s_stats.a160FlushPrepMiss++;
+}
+
+void GfxNative_NoteA161DecodeFast(uint32_t vertCount)
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a161DecodeFastDraws++;
+    s_stats.a161DecodeFastVerts += vertCount;
+}
+
+void GfxNative_NoteA161DecodeSlow(uint32_t vertCount)
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a161DecodeSlowDraws++;
+    s_stats.a161DecodeSlowVerts += vertCount;
 }
 
 void GfxNative_NoteBpEmptyFlush(bool skipped)

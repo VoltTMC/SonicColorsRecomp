@@ -1,5 +1,15 @@
 # Progress log
 
+## 2026-12-08 — A161: vertex decode memset skip + specialised simple packed path
+
+**Direct `main`.** `SCR_A161_DECODE_OPT` default ON: skip redundant PackedSink
+per-vert memset; specialised simple POS(+NRM/TEX0/colors/posMtx) packed
+decode. Matched a5q: **fastPct ~80%** of verts; heavy `GXDrawDone` med
+**~26→~23 ms**; unique still **~20**. Docs `A161_VERTEX_DECODE_OPTIMISATION.md`.
+Tests `scr_a161_*`. Evidence `out/a154_phase/s3_a161_*`. **Next:** DL
+structured replay / broader decode / SubmitDraw exec — still need DrawDone
+≲12 ms for hist 1.
+
 ## 2026-12-08 — A160: Flush prep sticky + dirty SealXf (DrawDone still ~25 ms)
 
 **Direct `main`.** `SCR_A160_NESTED_FLUSH_OPT` default ON: Flush prep sticky

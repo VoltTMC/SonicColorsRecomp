@@ -105,6 +105,12 @@ void GfxNative_NoteA160FlushPrepFull();
 void GfxNative_NoteA160FlushPrepTexPartial();
 void GfxNative_NoteA160FlushPrepMiss();
 
+// A161: SCR_A161_DECODE_OPT — skip redundant per-vertex PackedSink memset (GeomAppend
+// resize already zeroes); specialised idx16 POS3+NRM+TEX0 packed decode. Default ON.
+bool GfxNative_DecodeOptEnabled();
+void GfxNative_NoteA161DecodeFast(uint32_t vertCount);
+void GfxNative_NoteA161DecodeSlow(uint32_t vertCount);
+
 // A107: SCR_A107_XF_IMM_IDENTICAL_SKIP — Imm XF (FIFO 0x10 + typed ApplyXf) early-outs when
 // NativeTransform already holds the payload (memcmp): no Flush, no WriteWords, no OnXF
 // (A5i parity). Also aligns typed ApplyXf empty Flush with A104. Default ON; =0 restores
@@ -317,6 +323,10 @@ struct GfxNativeStats
     uint64_t a160FlushPrepFull = 0;   // A160: mat/pipe/tex sticky (xf mem ignored)
     uint64_t a160FlushPrepTexPartial = 0; // A160: mat/pipe sticky, tex rebuilt
     uint64_t a160FlushPrepMiss = 0;   // A160: full Flush prep under A160 accounting
+    uint64_t a161DecodeFastVerts = 0; // A161: specialised packed decode verts
+    uint64_t a161DecodeFastDraws = 0;
+    uint64_t a161DecodeSlowVerts = 0; // A161: general DecodeInto packed path
+    uint64_t a161DecodeSlowDraws = 0;
     uint64_t bpEmptyFlushCall = 0;    // A122: Render_Flush entered from GX_ApplyBpWord
     uint64_t xfImmApply = 0;          // A107: Imm XF apply invocations (FIFO + typed)
     uint64_t xfImmIdentical = 0;      // A107: payload matched NativeTransform

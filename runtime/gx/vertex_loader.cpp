@@ -4,9 +4,11 @@
 // hoisted out of the vertex loop into small specialised readers. A7i shares the
 // same fetch/convert path; only the per-vertex write target differs.
 #include "vertex_loader.h"
+#include "gfx_native.h"
 #include "../kernel/memory.h"
 #include "../render/native_vertex_layout.h"
 
+#include <cstdlib>
 #include <cstring>
 
 static inline uint16_t BE16(const uint8_t* p) { return (uint16_t)((p[0] << 8) | p[1]); }
@@ -300,11 +302,13 @@ struct PackedSink
     uint16_t offPos = 0xFFFF, offNrm = 0xFFFF, offBin = 0xFFFF, offTan = 0xFFFF;
     uint16_t offCol0 = 0xFFFF, offCol1 = 0xFFFF, offMtx = 0xFFFF;
     uint16_t offTex[8] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
+    bool skipVertMemset = false; // A161
 
-    explicit PackedSink(const NativeVertex::Layout& native, void* outBytes)
+    explicit PackedSink(const NativeVertex::Layout& native, void* outBytes, bool a161SkipMemset)
     {
         base = static_cast<uint8_t*>(outBytes);
         stride = native.stride;
+        skipVertMemset = a161SkipMemset;
         for (uint32_t i = 0; i < native.attrCount; i++)
         {
             const auto& a = native.attrs[i];
@@ -332,7 +336,10 @@ struct PackedSink
     void Begin(uint32_t v)
     {
         cur = base + (size_t)v * stride;
-        std::memset(cur, 0, stride);
+        // A161: GeomAppendPacked vector::resize already value-initializes new bytes.
+        // Per-vertex memset was a full second pass over every packed vertex.
+        if (!skipVertMemset)
+            std::memset(cur, 0, stride);
     }
     void WriteMtx(uint32_t m0, uint32_t m1, uint32_t m2)
     {
@@ -552,6 +559,135 @@ void VertexLoader_Decode(const VertexLayout& l, const uint8_t* src, uint32_t cou
     VertexLoader_Decode(snap, src, count, out, skip);
 }
 
+// A161: specialised packed path for "simple" meshes — POS (+ optional NRM/TEX0/colors),
+// direct or indexed, any GX numeric fmt, optional posMtxIdx. No NBT / extra UVs / texMtx.
+static bool DecodePackedSimplePosNrmTex0(const NativeVertex::InputSnapshot& in, const uint8_t* src,
+                                         uint32_t count, const NativeVertex::Layout& native,
+                                         void* outBytes, std::vector<uint8_t>& skip)
+{
+    const VertexLayout& l = in.layout;
+    auto typeOk = [](uint8_t t) { return t >= 1 && t <= 3; };
+    if (!typeOk(l.pos) || !l.posCnt || l.posFmt > 4) return false;
+    if (l.nrm)
+    {
+        if (!typeOk(l.nrm) || l.nrmCnt || l.nrmFmt > 4) return false;
+    }
+    if (l.tex[0])
+    {
+        if (!typeOk(l.tex[0]) || !l.texCnt[0] || l.texFmt[0] > 4) return false;
+    }
+    for (int i = 0; i < 8; i++)
+        if (l.texMtxIdx[i] || (i > 0 && l.tex[i])) return false;
+
+    uint16_t offPos = 0xFFFF, offNrm = 0xFFFF, offTex0 = 0xFFFF;
+    uint16_t offCol0 = 0xFFFF, offCol1 = 0xFFFF, offMtx = 0xFFFF;
+    for (uint32_t i = 0; i < native.attrCount; i++)
+    {
+        const auto& a = native.attrs[i];
+        switch (a.semantic)
+        {
+        case NativeVertex::Semantic::Position: offPos = a.offset; break;
+        case NativeVertex::Semantic::Normal: offNrm = a.offset; break;
+        case NativeVertex::Semantic::TexCoord0: offTex0 = a.offset; break;
+        case NativeVertex::Semantic::Color0: offCol0 = a.offset; break;
+        case NativeVertex::Semantic::Color1: offCol1 = a.offset; break;
+        case NativeVertex::Semantic::MatrixIndices: offMtx = a.offset; break;
+        case NativeVertex::Semantic::Binormal:
+        case NativeVertex::Semantic::Tangent: return false;
+        default: break;
+        }
+    }
+    if (offPos == 0xFFFF) return false;
+    if (l.nrm && offNrm == 0xFFFF) return false;
+    if (l.tex[0] && offTex0 == 0xFFFF) return false;
+
+    Array arr[12];
+    for (int i = 0; i < 12; i++)
+    {
+        arr[i].base = PhysPtr(in.arrayBaseEa[i]);
+        arr[i].stride = in.arrayStride[i];
+    }
+    const uint8_t* defMtx = in.defaultMtx;
+    uint8_t mtxBytes[9];
+    std::memcpy(mtxBytes, defMtx, 9);
+    const float posScale = (l.posFmt < 4) ? 1.0f / (float)(1u << l.posShift) : 1.0f;
+    const float nrmScale = (l.nrmFmt <= 1) ? 1.0f / 64.0f : (l.nrmFmt < 4 ? 1.0f / 16384.0f : 1.0f);
+    const float texScale = (l.texFmt[0] < 4) ? 1.0f / (float)(1u << l.texShift[0]) : 1.0f;
+    const CompReader posRead = GetReader(l.posFmt, 3);
+    const CompReader nrmRead = l.nrm ? GetReader(l.nrmFmt, 3) : nullptr;
+    const CompReader texRead = l.tex[0] ? GetReader(l.texFmt[0], 2) : nullptr;
+    const uint32_t posSize = kCompSize[l.posFmt] * 3u;
+    const uint32_t nrmSize = l.nrm ? kCompSize[l.nrmFmt] * 3u : 0;
+    const uint32_t texSize = l.tex[0] ? kCompSize[l.texFmt[0]] * 2u : 0;
+    const uint32_t colDirect0 = l.col[0] ? kColorSize[l.colFmt[0]] : 0;
+    const uint32_t colDirect1 = l.col[1] ? kColorSize[l.colFmt[1]] : 0;
+    const bool posIndexed = l.pos >= 2;
+
+    if (posIndexed) skip.assign(count, 0);
+    else skip.clear();
+
+    uint8_t* base = static_cast<uint8_t*>(outBytes);
+    const uint32_t stride = native.stride;
+    const uint8_t* s = src;
+    for (uint32_t v = 0; v < count; v++)
+    {
+        uint8_t* cur = base + (size_t)v * stride;
+        if (l.posMtxIdx)
+            mtxBytes[0] = *s++ & 63;
+        if (offMtx != 0xFFFF)
+        {
+            uint32_t* d = reinterpret_cast<uint32_t*>(cur + offMtx);
+            d[0] = mtxBytes[0] | (mtxBytes[1] << 8) | (mtxBytes[2] << 16) | (mtxBytes[3] << 24);
+            d[1] = mtxBytes[4] | (mtxBytes[5] << 8) | (mtxBytes[6] << 16) | (mtxBytes[7] << 24);
+            d[2] = mtxBytes[8];
+        }
+
+        {
+            bool nullIdx = false;
+            const uint8_t* p = Fetch(l.pos, s, arr[0], posSize, &nullIdx);
+            float pos[3];
+            posRead(p, pos, posScale);
+            std::memcpy(cur + offPos, pos, 12);
+            if (nullIdx && posIndexed) skip[v] = 1;
+        }
+
+        if (l.nrm)
+        {
+            bool dummy = false;
+            const uint8_t* p = Fetch(l.nrm, s, arr[1], nrmSize, &dummy);
+            float nrm[3];
+            nrmRead(p, nrm, nrmScale);
+            std::memcpy(cur + offNrm, nrm, 12);
+        }
+
+        for (int c = 0; c < 2; c++)
+        {
+            const uint16_t off = c ? offCol1 : offCol0;
+            if (off == 0xFFFF) continue;
+            uint32_t rgba = 0xFFFFFFFFu;
+            if (l.col[c])
+            {
+                bool dummy = false;
+                const uint8_t* p =
+                    Fetch(l.col[c], s, arr[2 + c], c ? colDirect1 : colDirect0, &dummy);
+                rgba = ReadColor(p, l.colFmt[c]);
+            }
+            std::memcpy(cur + off, &rgba, 4);
+        }
+
+        if (l.tex[0])
+        {
+            bool dummy = false;
+            const uint8_t* p = Fetch(l.tex[0], s, arr[4], texSize, &dummy);
+            float uv[2];
+            texRead(p, uv, texScale);
+            std::memcpy(cur + offTex0, uv, 8);
+        }
+    }
+    GfxNative_NoteA161DecodeFast(count);
+    return true;
+}
+
 bool VertexLoader_DecodePacked(const NativeVertex::InputSnapshot& in, const uint8_t* src, uint32_t count,
                                const NativeVertex::Layout& native, void* outBytes,
                                std::vector<uint8_t>& skip)
@@ -563,7 +699,11 @@ bool VertexLoader_DecodePacked(const NativeVertex::InputSnapshot& in, const uint
         const uint64_t total = (uint64_t)native.stride * (uint64_t)count;
         if (total / native.stride != count) return false;
     }
-    PackedSink sink(native, outBytes);
+    const bool a161 = GfxNative_DecodeOptEnabled();
+    if (a161 && DecodePackedSimplePosNrmTex0(in, src, count, native, outBytes, skip))
+        return true;
+    if (a161) GfxNative_NoteA161DecodeSlow(count);
+    PackedSink sink(native, outBytes, a161);
     DecodeInto(in, src, count, sink, skip);
     return true;
 }
