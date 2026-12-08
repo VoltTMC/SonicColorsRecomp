@@ -136,6 +136,9 @@ struct VkGxStats
     uint64_t descStickyFull = 0;
     uint64_t descStickyPartial = 0;
     uint64_t descStickyMiss = 0;
+    // A163: geom-only early entry (skip sh/tex/pipe resolve when CB sticky hot).
+    uint64_t geomOnlyHit = 0;
+    uint64_t geomOnlyMiss = 0;
     uint64_t bindPipeSkip = 0;
     uint64_t bindVpSkip = 0;
     uint64_t bindScissorSkip = 0;
@@ -236,6 +239,11 @@ struct VkGxStats
 };
 VkGxStats VkGx_Stats();
 void VkGx_ResetStats();
+
+// A163: SCR_A163_GEOM_ONLY_DRAW — skip shader/tex/pipe resolve when A5l/A5o/A121 sticky
+// is already hot for the same sealed Program*/Pipeline*. Default ON.
+bool VkGx_GeomOnlyDrawEnabled();
+void VkGx_LogA163Stats(const char* tag);
 
 // A119: SCR_A119_VK_EXEC_OPT — skip FNV IR hashing when interned Program* unchanged. Default ON.
 bool VkGx_VkExecOptEnabled();

@@ -394,8 +394,12 @@ int s_xfDynSsbo = -1;     // SCR_A125_XF_DYNAMIC_SSBO
 int s_descParamGenSticky = -1; // SCR_A128_DESC_PARAM_GEN_STICKY
 int s_a136EarlySubmit = -1;    // SCR_A136_EARLY_DRAW_SUBMIT
 int s_a139NestedDrawOpt = -1;  // SCR_A139_NESTED_DRAW_OPT — default early chunk 128
+int s_geomOnlyDraw = -1;       // SCR_A163_GEOM_ONLY_DRAW
 uint32_t s_a136EarlyChunk = 512;
 uint32_t s_drawsInCb = 0;
+// A163: last successful draw's sealed IR pointers (CB-local; cleared with sticky).
+const NativeShader::Program* s_a163LastShader = nullptr;
+const NativePipeline::Description* s_a163LastPipeline = nullptr;
 NativeShader::IrHashCache s_irHashCache{};
 // A121: CB-local sticky image-view + sampler per texmap (skips texCache/sampler map find).
 struct StickyTexSlot
@@ -784,6 +788,8 @@ static void InvalidateStickyDesc()
     s_stickyFsMod = VK_NULL_HANDLE;
     s_stickyPipeValid = false;
     s_stickyPipeObj = VK_NULL_HANDLE;
+    s_a163LastShader = nullptr;
+    s_a163LastPipeline = nullptr;
 }
 
 static bool DrawOptEnabled()
@@ -796,6 +802,19 @@ static bool DrawOptEnabled()
             LOG_INFO("A5l: VULKAN_DRAW_OPT=1 — sticky in-CB desc reuse + bind skip");
     }
     return s_drawOpt != 0;
+}
+
+static bool GeomOnlyDrawEnabled()
+{
+    if (s_geomOnlyDraw < 0)
+    {
+        const char* e = std::getenv("SCR_A163_GEOM_ONLY_DRAW");
+        s_geomOnlyDraw = (e && e[0] == '0') ? 0 : 1;
+        if (s_geomOnlyDraw)
+            LOG_INFO("A163: GEOM_ONLY_DRAW=1 (default) — skip sh/tex/pipe resolve when CB sticky "
+                     "hot for same Program*/Pipeline* (set SCR_A163_GEOM_ONLY_DRAW=0 to disable)");
+    }
+    return s_geomOnlyDraw != 0;
 }
 
 static bool VkExecOptEnabled()
@@ -3945,6 +3964,47 @@ bool VkGx_ExecuteFrame(const NativeRender::Frame& frame, std::string& error)
     return true;
 }
 
+// A163: fill sh/tex/pipe from CB sticky when sealed Program*/Pipeline* match last draw.
+static bool TryGeomOnlySticky(const NativeDrawPacket& packet, uint64_t& vsHash, uint64_t& psHash,
+                              VkShaderModule& vsMod, VkShaderModule& fsMod, VkPipeline& pipe,
+                              VkImageView texViews[8], VkSampler texSamps[8])
+{
+    if (!GeomOnlyDrawEnabled()) return false;
+    if (!DrawOptEnabled() || !ShaderPipeOptEnabled() || !VkTextureOptEnabled()) return false;
+    if (!s_stickyShValid || !s_stickyPipeValid || !s_stickyVsMod || !s_stickyFsMod || !s_stickyPipeObj)
+        return false;
+    if (!packet.shader || !packet.pipeline) return false;
+    if (packet.shader != s_a163LastShader || packet.pipeline != s_a163LastPipeline) return false;
+    if (*packet.pipeline != s_stickyPipeKey) return false;
+
+    const uint32_t mapMask =
+        packet.resourceBindings.sealed ? packet.resourceBindings.usedMaps : packet.usedMaps;
+    for (int i = 0; i < 8; i++)
+    {
+        if (!(mapMask & (1u << i)))
+        {
+            texViews[i] = s_whiteTex.view;
+            texSamps[i] = s_sampNearest;
+            continue;
+        }
+        const GfxTexBind& tb = packet.tex[i];
+        if (tb.efbCopyAddr || tb.contentHash == 0) return false;
+        const uint32_t sampKey = SamplerCacheKey(tb);
+        if (!s_stickyTex[i].valid || s_stickyTex[i].key != tb.key ||
+            s_stickyTex[i].contentHash != tb.contentHash ||
+            !StickySamplerMatches(s_stickyTex[i], tb, sampKey))
+            return false;
+        texViews[i] = s_stickyTex[i].view;
+        texSamps[i] = s_stickyTex[i].samp;
+    }
+    vsHash = s_stickyVsHash;
+    psHash = s_stickyPsHash;
+    vsMod = s_stickyVsMod;
+    fsMod = s_stickyFsMod;
+    pipe = s_stickyPipeObj;
+    return true;
+}
+
 bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
 {
     std::lock_guard lk(s_mu);
@@ -4034,12 +4094,14 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
         return false;
     }
 
-    const uint64_t tSh0 = MonoNs();
     VkShaderModule vsMod = VK_NULL_HANDLE, fsMod = VK_NULL_HANDLE;
     uint64_t vsHash = 0, psHash = 0;
+    VkPipeline pipe = VK_NULL_HANDLE;
+    VkImageView texViews[8]{};
+    VkSampler texSamps[8]{};
     const bool a5oSh = ShaderPipeOptEnabled();
     const bool a5pLook = ShaderLookupOptEnabled();
-    bool shResolved = false;
+    bool geomOnly = false;
     // A87: identity from sealed NativeShader IR (GX keys are not hashed on the Vulkan path).
     // Missing IR matches pre-A87 FromGxKeys failure (a7fFail) — skip draw quietly (keep unsup=0).
     if (!packet.shader && !GxShaderFallbackAllowed())
@@ -4047,85 +4109,98 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
         s_stats.a87MissingIrSkip++;
         return true;
     }
+    // A163: when CB sticky sh/tex/pipe already match this sealed Program*/Pipeline*, skip
+    // resolve — jump to XF/desc/geom/DrawIndexed (DX11-like warm Flush).
+    if (TryGeomOnlySticky(packet, vsHash, psHash, vsMod, fsMod, pipe, texViews, texSamps))
     {
-        const uint64_t tHash0 = MonoNs();
-        if (packet.shader)
-        {
-            // A119: interned Program* is immutable — reuse last vs/ps FNV when pointer matches.
-            const uint64_t hitsBefore = s_irHashCache.hits;
-            const uint64_t missBefore = s_irHashCache.misses;
-            NativeShader::ResolveVsPsHashes(packet.shader, vsHash, psHash, s_irHashCache,
-                                            VkExecOptEnabled());
-            if (s_irHashCache.hits > hitsBefore) s_stats.shIrPtrHashSkip++;
-            if (s_irHashCache.misses > missBefore) s_stats.shIrPtrHashMiss++;
-        }
-        else
-        {
-            s_irHashCache = {};
-            vsHash = HashKeyBytes(&packet.vsKey, sizeof(packet.vsKey));
-            psHash = HashKeyBytes(&packet.psKey, sizeof(packet.psKey));
-        }
-        s_stats.shKeyHashNs += MonoNs() - tHash0;
+        s_stats.geomOnlyHit++;
+        geomOnly = true;
     }
-    if (a5pLook && s_lastShKeyValid && vsHash == s_lastVsHash && psHash == s_lastPsHash && s_lastVsMod &&
-        s_lastFsMod)
+    else
     {
-        s_stats.shKeyCmpNs += 0; // hash compare already paid above
-        vsMod = s_lastVsMod;
-        fsMod = s_lastFsMod;
-        s_stats.shHashSkip++;
-        s_stats.shaderCacheHits += 2;
-        shResolved = true;
-        if (a5oSh)
+        s_stats.geomOnlyMiss++;
+        const uint64_t tSh0 = MonoNs();
+        bool shResolved = false;
         {
-            s_stickyVsHash = vsHash;
-            s_stickyPsHash = psHash;
-            s_stickyVsMod = vsMod;
-            s_stickyFsMod = fsMod;
-            s_stickyShValid = true;
-            s_stats.shStickyHit++;
+            const uint64_t tHash0 = MonoNs();
+            if (packet.shader)
+            {
+                // A119: interned Program* is immutable — reuse last vs/ps FNV when pointer matches.
+                const uint64_t hitsBefore = s_irHashCache.hits;
+                const uint64_t missBefore = s_irHashCache.misses;
+                NativeShader::ResolveVsPsHashes(packet.shader, vsHash, psHash, s_irHashCache,
+                                                VkExecOptEnabled());
+                if (s_irHashCache.hits > hitsBefore) s_stats.shIrPtrHashSkip++;
+                if (s_irHashCache.misses > missBefore) s_stats.shIrPtrHashMiss++;
+            }
+            else
+            {
+                s_irHashCache = {};
+                vsHash = HashKeyBytes(&packet.vsKey, sizeof(packet.vsKey));
+                psHash = HashKeyBytes(&packet.psKey, sizeof(packet.psKey));
+            }
+            s_stats.shKeyHashNs += MonoNs() - tHash0;
         }
-    }
-    if (!shResolved)
-    {
-        if (a5oSh && s_stickyShValid && vsHash == s_stickyVsHash && psHash == s_stickyPsHash)
+        if (a5pLook && s_lastShKeyValid && vsHash == s_lastVsHash && psHash == s_lastPsHash &&
+            s_lastVsMod && s_lastFsMod)
         {
-            vsMod = s_stickyVsMod;
-            fsMod = s_stickyFsMod;
-            s_stats.shStickyHit++;
+            s_stats.shKeyCmpNs += 0; // hash compare already paid above
+            vsMod = s_lastVsMod;
+            fsMod = s_lastFsMod;
+            s_stats.shHashSkip++;
             s_stats.shaderCacheHits += 2;
             shResolved = true;
+            if (a5oSh)
+            {
+                s_stickyVsHash = vsHash;
+                s_stickyPsHash = psHash;
+                s_stickyVsMod = vsMod;
+                s_stickyFsMod = fsMod;
+                s_stickyShValid = true;
+                s_stats.shStickyHit++;
+            }
         }
-        else if (a5pLook && FindLastShadersByHash(vsHash, psHash, vsMod, fsMod))
+        if (!shResolved)
         {
-            s_stats.shLastHit++;
-            s_stats.shaderCacheHits += 2;
-            shResolved = true;
-            if (a5oSh) s_stats.shStickyMiss++;
+            if (a5oSh && s_stickyShValid && vsHash == s_stickyVsHash && psHash == s_stickyPsHash)
+            {
+                vsMod = s_stickyVsMod;
+                fsMod = s_stickyFsMod;
+                s_stats.shStickyHit++;
+                s_stats.shaderCacheHits += 2;
+                shResolved = true;
+            }
+            else if (a5pLook && FindLastShadersByHash(vsHash, psHash, vsMod, fsMod))
+            {
+                s_stats.shLastHit++;
+                s_stats.shaderCacheHits += 2;
+                shResolved = true;
+                if (a5oSh) s_stats.shStickyMiss++;
+            }
+            else
+            {
+                if (a5oSh) s_stats.shStickyMiss++;
+                if (a5pLook) s_stats.shLastMiss++;
+                if (!GetOrCreateShaderModules(packet.vsKey, packet.psKey, vsMod, fsMod, error, vsHash,
+                                              psHash, packet.shader))
+                    return true; // skip draw on compile failure
+                shResolved = true;
+            }
+            if (a5oSh && shResolved && vsMod && fsMod)
+            {
+                s_stickyVsHash = vsHash;
+                s_stickyPsHash = psHash;
+                s_stickyVsMod = vsMod;
+                s_stickyFsMod = fsMod;
+                s_stickyShValid = true;
+            }
         }
-        else
-        {
-            if (a5oSh) s_stats.shStickyMiss++;
-            if (a5pLook) s_stats.shLastMiss++;
-            if (!GetOrCreateShaderModules(packet.vsKey, packet.psKey, vsMod, fsMod, error, vsHash, psHash,
-                                          packet.shader))
-                return true; // skip draw on compile failure
-            shResolved = true;
-        }
-        if (a5oSh && shResolved && vsMod && fsMod)
-        {
-            s_stickyVsHash = vsHash;
-            s_stickyPsHash = psHash;
-            s_stickyVsMod = vsMod;
-            s_stickyFsMod = fsMod;
-            s_stickyShValid = true;
-        }
+        if (a5pLook && vsMod && fsMod)
+            RememberLastShaders(vsHash, psHash, vsMod, fsMod);
+        (void)vsMod;
+        (void)fsMod;
+        s_stats.drawShaderNs += MonoNs() - tSh0;
     }
-    if (a5pLook && vsMod && fsMod)
-        RememberLastShaders(vsHash, psHash, vsMod, fsMod);
-    (void)vsMod;
-    (void)fsMod;
-    s_stats.drawShaderNs += MonoNs() - tSh0;
 
     auto align = [](VkDeviceSize v, VkDeviceSize a) { return (v + a - 1) / a * a; };
     static int s_xfDedup = -1;
@@ -4393,9 +4468,6 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
         vbOff = 0;
     }
 
-    const uint64_t tTex0 = MonoNs();
-    VkImageView texViews[8]{};
-    VkSampler texSamps[8]{};
     // A7p: prefer sealed resourceBindings.usedMaps; fall back to packet.usedMaps.
     const uint32_t mapMask =
         packet.resourceBindings.sealed ? packet.resourceBindings.usedMaps : packet.usedMaps;
@@ -4407,48 +4479,52 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
             packet.resourceLayout->slots[3].count == 8)
             s_a7pLayoutOk++;
     }
-    const bool texOpt = VkTextureOptEnabled();
-    for (int i = 0; i < 8; i++)
+    if (!geomOnly)
     {
-        if (!(mapMask & (1u << i)))
+        const uint64_t tTex0 = MonoNs();
+        const bool texOpt = VkTextureOptEnabled();
+        for (int i = 0; i < 8; i++)
         {
-            texViews[i] = s_whiteTex.view;
-            texSamps[i] = s_sampNearest;
-            s_stickyTex[i] = {};
-            continue;
+            if (!(mapMask & (1u << i)))
+            {
+                texViews[i] = s_whiteTex.view;
+                texSamps[i] = s_sampNearest;
+                s_stickyTex[i] = {};
+                continue;
+            }
+            const GfxTexBind& tb = packet.tex[i];
+            // A121: EFB copies always re-resolve (snapshot view can change under same dest).
+            // Regular textures sticky on key+contentHash+sampler within the recording CB.
+            if (texOpt && !tb.efbCopyAddr && tb.contentHash != 0 && s_stickyTex[i].valid &&
+                s_stickyTex[i].key == tb.key && s_stickyTex[i].contentHash == tb.contentHash &&
+                StickySamplerMatches(s_stickyTex[i], tb, SamplerCacheKey(tb)))
+            {
+                texViews[i] = s_stickyTex[i].view;
+                texSamps[i] = s_stickyTex[i].samp;
+                s_stats.texStickyHit++;
+                continue;
+            }
+            if (!UploadTex(tb, texViews[i], error)) return false;
+            const uint64_t tS0 = MonoNs();
+            texSamps[i] = GetOrCreateSampler(tb);
+            s_stats.texSampNs += MonoNs() - tS0;
+            s_stats.texStickyMiss++;
+            if (texOpt && !tb.efbCopyAddr && tb.contentHash != 0 && texViews[i] != VK_NULL_HANDLE)
+            {
+                s_stickyTex[i].valid = true;
+                s_stickyTex[i].key = tb.key;
+                s_stickyTex[i].contentHash = tb.contentHash;
+                s_stickyTex[i].sampKey = SamplerCacheKey(tb);
+                s_stickyTex[i].minLod = tb.minLod;
+                s_stickyTex[i].maxLod = tb.maxLod;
+                s_stickyTex[i].view = texViews[i];
+                s_stickyTex[i].samp = texSamps[i];
+            }
+            else
+                s_stickyTex[i] = {};
         }
-        const GfxTexBind& tb = packet.tex[i];
-        // A121: EFB copies always re-resolve (snapshot view can change under same dest).
-        // Regular textures sticky on key+contentHash+sampler within the recording CB.
-        if (texOpt && !tb.efbCopyAddr && tb.contentHash != 0 && s_stickyTex[i].valid &&
-            s_stickyTex[i].key == tb.key && s_stickyTex[i].contentHash == tb.contentHash &&
-            StickySamplerMatches(s_stickyTex[i], tb, SamplerCacheKey(tb)))
-        {
-            texViews[i] = s_stickyTex[i].view;
-            texSamps[i] = s_stickyTex[i].samp;
-            s_stats.texStickyHit++;
-            continue;
-        }
-        if (!UploadTex(tb, texViews[i], error)) return false;
-        const uint64_t tS0 = MonoNs();
-        texSamps[i] = GetOrCreateSampler(tb);
-        s_stats.texSampNs += MonoNs() - tS0;
-        s_stats.texStickyMiss++;
-        if (texOpt && !tb.efbCopyAddr && tb.contentHash != 0 && texViews[i] != VK_NULL_HANDLE)
-        {
-            s_stickyTex[i].valid = true;
-            s_stickyTex[i].key = tb.key;
-            s_stickyTex[i].contentHash = tb.contentHash;
-            s_stickyTex[i].sampKey = SamplerCacheKey(tb);
-            s_stickyTex[i].minLod = tb.minLod;
-            s_stickyTex[i].maxLod = tb.maxLod;
-            s_stickyTex[i].view = texViews[i];
-            s_stickyTex[i].samp = texSamps[i];
-        }
-        else
-            s_stickyTex[i] = {};
+        s_stats.drawTexNs += MonoNs() - tTex0;
     }
-    s_stats.drawTexNs += MonoNs() - tTex0;
     // UploadTex may have ended the EFB pass / switched recording state on same frame.
     f = &s_frames[s_frameIdx];
     if (!EnsureFrameRecording(*f, error)) return false;
@@ -4533,51 +4609,58 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
 
     if (!BeginEfbPass(*f, false, nullptr, 1.0f)) return false;
 
-    const uint64_t tPipe0 = MonoNs();
-    const uint64_t tPk0 = MonoNs();
-    // A7k: use sealed NativePipeline from packet; align module-cache hashes from this draw.
-    PipeKey pk = *packet.pipeline;
-    if (pk.vsKeyHash != vsHash || pk.psKeyHash != psHash)
+    if (!geomOnly)
     {
-        pk.vsKeyHash = vsHash;
-        pk.psKeyHash = psHash;
-        pk = *NativePipeline::Intern(pk);
-    }
-    s_stats.pipeKeyNs += MonoNs() - tPk0;
-    VkPipeline pipe = VK_NULL_HANDLE;
-    const bool a5oPipe = a5oSh; // same switch: sticky pipe rides with shader-pipe opt
-    bool pipeResolved = false;
-    if (a5oPipe && s_stickyPipeValid && pk == s_stickyPipeKey)
-    {
-        pipe = s_stickyPipeObj;
-        s_stats.pipeStickyHit++;
-        s_stats.pipelineHits++;
-        pipeResolved = true;
-    }
-    else if (a5pLook && FindLastPipe(pk, pipe))
-    {
-        s_stats.pipeLastHit++;
-        s_stats.pipelineHits++;
-        pipeResolved = true;
-        if (a5oPipe) s_stats.pipeStickyMiss++;
+        const uint64_t tPipe0 = MonoNs();
+        const uint64_t tPk0 = MonoNs();
+        // A7k: use sealed NativePipeline from packet; align module-cache hashes from this draw.
+        PipeKey pk = *packet.pipeline;
+        if (pk.vsKeyHash != vsHash || pk.psKeyHash != psHash)
+        {
+            pk.vsKeyHash = vsHash;
+            pk.psKeyHash = psHash;
+            pk = *NativePipeline::Intern(pk);
+        }
+        s_stats.pipeKeyNs += MonoNs() - tPk0;
+        const bool a5oPipe = a5oSh; // same switch: sticky pipe rides with shader-pipe opt
+        bool pipeResolved = false;
+        if (a5oPipe && s_stickyPipeValid && pk == s_stickyPipeKey)
+        {
+            pipe = s_stickyPipeObj;
+            s_stats.pipeStickyHit++;
+            s_stats.pipelineHits++;
+            pipeResolved = true;
+        }
+        else if (a5pLook && FindLastPipe(pk, pipe))
+        {
+            s_stats.pipeLastHit++;
+            s_stats.pipelineHits++;
+            pipeResolved = true;
+            if (a5oPipe) s_stats.pipeStickyMiss++;
+        }
+        else
+        {
+            if (a5oPipe) s_stats.pipeStickyMiss++;
+            if (a5pLook) s_stats.pipeLastMiss++;
+            pipe = GetOrCreatePipe(pk, error);
+            pipeResolved = pipe != VK_NULL_HANDLE;
+        }
+        if (a5oPipe && pipe)
+        {
+            s_stickyPipeKey = pk;
+            s_stickyPipeObj = pipe;
+            s_stickyPipeValid = true;
+        }
+        if (a5pLook && pipe) RememberLastPipe(pk, pipe);
+        (void)pipeResolved;
+        s_stats.drawPipeNs += MonoNs() - tPipe0;
     }
     else
     {
-        if (a5oPipe) s_stats.pipeStickyMiss++;
-        if (a5pLook) s_stats.pipeLastMiss++;
-        pipe = GetOrCreatePipe(pk, error);
-        pipeResolved = pipe != VK_NULL_HANDLE;
+        s_stats.pipeStickyHit++;
+        s_stats.pipelineHits++;
     }
-    if (a5oPipe && pipe)
-    {
-        s_stickyPipeKey = pk;
-        s_stickyPipeObj = pipe;
-        s_stickyPipeValid = true;
-    }
-    if (a5pLook && pipe) RememberLastPipe(pk, pipe);
-    (void)pipeResolved;
     if (!pipe) return false;
-    s_stats.drawPipeNs += MonoNs() - tPipe0;
 
     const uint64_t tRec0 = MonoNs();
     const bool a5lBind = A5lBindSkipEnabled();
@@ -4728,6 +4811,9 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
             packet.shader ? NativeShader::Hash(packet.shader->ps)
                           : (packet.hasShaderKeys ? fnv(&packet.psKey, sizeof(packet.psKey)) : 0);
     }
+    // A163: warm next draw's geom-only eligibility (cleared with sticky on new CB).
+    s_a163LastShader = packet.shader;
+    s_a163LastPipeline = packet.pipeline;
     // A136: kick GPU while GX continues nestDecode / further draws (A124 Present still
     // waits the final draw fence before Acquire/SubmitPresent).
     if (EarlyDrawSubmitEnabled() && s_drawsInCb >= s_a136EarlyChunk)
@@ -5547,6 +5633,7 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
         VkGx_LogA121Stats("present");
         VkGx_LogA125Stats("present");
         VkGx_LogA128Stats("present");
+        VkGx_LogA163Stats("present");
     }
     ResetFrameDescriptors();
     s_dynUboPos = 0;
@@ -5716,6 +5803,21 @@ void VkGx_ResetStats()
     s_stats = {};
     s_irHashCache = {};
     VkSpv_ResetStats();
+}
+
+bool VkGx_GeomOnlyDrawEnabled() { return GeomOnlyDrawEnabled(); }
+
+void VkGx_LogA163Stats(const char* tag)
+{
+    const uint64_t ops = s_stats.geomOnlyHit + s_stats.geomOnlyMiss;
+    LOG_INFO("A163-{}: opt={} geomOnlyHit={} geomOnlyMiss={} geomOnlyPct={:.1f}% "
+             "shMs={:.1f} texMs={:.1f} pipeMs={:.1f} xfMs={:.1f} descMs={:.1f} copyMs={:.1f} "
+             "recMs={:.1f} drawMs={:.1f} draws={}",
+             tag ? tag : "stats", GeomOnlyDrawEnabled() ? 1 : 0, s_stats.geomOnlyHit,
+             s_stats.geomOnlyMiss, ops ? (100.0 * (double)s_stats.geomOnlyHit / (double)ops) : 0.0,
+             s_stats.drawShaderNs / 1e6, s_stats.drawTexNs / 1e6, s_stats.drawPipeNs / 1e6,
+             s_stats.drawXfNs / 1e6, s_stats.drawDescNs / 1e6, s_stats.drawCopyNs / 1e6,
+             s_stats.drawRecordNsEx / 1e6, s_stats.drawEntryNs / 1e6, s_stats.draws);
 }
 
 bool VkGx_VkExecOptEnabled() { return VkExecOptEnabled(); }

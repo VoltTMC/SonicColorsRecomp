@@ -1,5 +1,16 @@
 # Progress log
 
+## 2026-12-08 — A163: VkGx geom-only early entry (skip sh/tex/pipe when sticky)
+
+**Direct `main`.** `SCR_A163_GEOM_ONLY_DRAW` default ON: when CB sticky shader /
+pipeline / tex already match the sealed `Program*`+`Pipeline*` from the last
+draw, `VkGx_DrawPacket` skips IR hash, `UploadTex`, and pipe create — XF + desc +
+geom copy + DrawIndexed only. Matched a5q/scale3 RTX: **geomOnlyPct ~72.7%**;
+**shMs −29%**, **texMs −28%**, **pipeMs −51%**, draw/thinExec **~−8%** vs A162;
+heavy `unique_xfb` still **~19–21** — no 60 claim. Docs `A163_GEOM_ONLY_DRAW.md`.
+Tests `scr_a163_*` (Linux+Wine). Evidence `out/a154_phase/s3_a163_*`. **Next:**
+`xfMs`/`copyMs`/`descMs`/`recMs` (still dominate DrawPacket).
+
 ## 2026-12-08 — A162: thin Vulkan Flush (sticky SubmitDraw → direct DrawPacket)
 
 **Direct `main`.** `SCR_A162_THIN_FLUSH` default ON: when A140 full sticky prep

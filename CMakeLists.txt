@@ -2925,6 +2925,23 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A163: VkGx geom-only early entry (skip sh/tex/pipe when sticky hot).
+    foreach(a163_t scr_a163_geom_only_draw_test
+                   scr_a163_defaults_on_test)
+        string(REPLACE "scr_" "" a163_dir "${a163_t}")
+        add_executable(${a163_t} EXCLUDE_FROM_ALL tools/${a163_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a163_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a163_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a163_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A162: thin Vulkan Flush (sticky SubmitDraw → direct DrawPacket).
     foreach(a162_t scr_a162_thin_flush_test
                    scr_a162_defaults_on_test)
