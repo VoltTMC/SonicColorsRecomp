@@ -19,6 +19,7 @@ void fn_8033FE10(PPCContext& ctx, uint8_t* base);
 void fn_8033FE50(PPCContext& ctx, uint8_t* base);
 void fn_8033B950(PPCContext& ctx, uint8_t* base);
 void fn_8033BB90(PPCContext& ctx, uint8_t* base);
+void fn_80342DD0(PPCContext& ctx, uint8_t* base);
 void fn_80343140(PPCContext& ctx, uint8_t* base);
 void fn_80343140_impl(PPCContext& ctx, uint8_t* base);
 void fn_80342F40_impl(PPCContext& ctx, uint8_t* base);
@@ -481,29 +482,46 @@ PPC_OVERRIDE(VIFlushAndWait)
 // Keep SDK OSSleepThread path (SelectThread + ISR callbacks). Host-backed VIWait
 // repeatedly wedged boot at xfb=0. Uncapped FrameLoopWait still skips.
 //
-// A152 (opt-in SCR_A152_RENDER_VI_BURST=1): dense render VIWaits
-// (LR 8063A4E8 / 8063A218, last XFB ≥800 draws) may take up to two synthetic
-// retraces (SDA count + callbacks + VI-queue wake) per unique XFB, then one
-// real sleep. Measured: still three host fields per heavy XFB (~20 unique/s).
-// Default off. FrameLoopWait (LR 800127d0) and g_viFieldCount stay real 60 Hz.
+// A152 (opt-in SCR_A152_RENDER_VI_BURST=1): dense Thread-A VIWaits
+// (LR 8063A4E8 / 8063A218). Measured alone: still 3 host fields/XFB.
+// A154 (SCR_A154_RENDER_PHASE_BURST=1): also burst Thread-B VIWait
+// (LR 8063A450) with a *separate* synth budget. Thread B is the once/field
+// Resume of manager+0x398 (fn_8063A520); A152 left it on real VI so C only
+// got one slice per host field. Separate budgets avoid the A152 shared-
+// counter desync. Default off until a5q proves unique XFB/s moves.
+// FrameLoopWait (LR 800127d0) and g_viFieldCount stay real 60 Hz.
 static bool RenderViBurstEnabled()
 {
     static int s = -1;
     if (s < 0)
     {
-        // Default off: synthetic retrace + progress budget still leaves heavy
-        // Tropical Resort on 3 fields/XFB (~20 unique). Opt-in for experiments.
         const char* e = std::getenv("SCR_A152_RENDER_VI_BURST");
         s = (e && e[0] && e[0] != '0') ? 1 : 0;
     }
     return s != 0;
 }
 
-// Only the gap-dominating render wait (fn_8063A4C8). 8063A450 already returns
-// cheaply every field; sharing one phase counter with it desynchronized sleeps.
-static bool IsRenderViWaitLr(uint32_t lr)
+static bool RenderPhaseBurstEnabled()
+{
+    static int s = -1;
+    if (s < 0)
+    {
+        const char* e = std::getenv("SCR_A154_RENDER_PHASE_BURST");
+        s = (e && e[0] && e[0] != '0') ? 1 : 0;
+    }
+    return s != 0;
+}
+
+// Thread A (fn_8063A4C8): gap-dominating wait. Thread B (fn_8063A420): Resume
+// pacer for manager+0x398 — A154 target.
+static bool IsThreadAViWaitLr(uint32_t lr)
 {
     return lr == 0x8063A4E8u || lr == 0x8063A218u;
+}
+
+static bool IsThreadBViWaitLr(uint32_t lr)
+{
+    return lr == 0x8063A450u;
 }
 
 // Synthetic retrace side-effects for a skipped render VIWait: bump the guest
@@ -569,23 +587,29 @@ PPC_OVERRIDE(VIWaitNextRetrace)
     A100_OnViWaitEnter(/*hostBacked=*/false, /*uncappedSkip=*/false);
     Perf_OnViPostWaitSample(false);
     const uint32_t lr = ctx.lr;
-    if (RenderViBurstEnabled() && IsRenderViWaitLr(lr) && Perf_LastXfbDraws() >= 800)
+    const bool dense = Perf_LastXfbDraws() >= 800;
+    const bool burstA = RenderViBurstEnabled() && IsThreadAViWaitLr(lr) && dense;
+    // A154 also enables Thread-A synth so +0x50 / fn_80636D50 stay in step
+    // with Thread-B's +0x4C / Resume of +0x398.
+    const bool burstB = RenderPhaseBurstEnabled() && dense &&
+                        (IsThreadBViWaitLr(lr) || IsThreadAViWaitLr(lr));
+    if (burstA || burstB)
     {
-        // Up to two synthetic retraces (SDA count + callbacks + VI-queue wake)
-        // per unique XFB so three render stages can finish inside one host
-        // field. A third wait is a real sleep. Always-skip softlocked at the
-        // first ≥800-draw window; the XFB counter re-arms the budget.
-        static uint64_t s_armXfb = ~0ull;
-        static uint32_t s_synthLeft = 0;
+        // Separate budgets: sharing one counter between A and B desynced sleeps
+        // (A152). Up to two synthetics per unique XFB, then one real sleep.
+        static uint64_t s_armXfbA = ~0ull, s_armXfbB = ~0ull;
+        static uint32_t s_synthLeftA = 0, s_synthLeftB = 0;
         const uint64_t xfb = Perf_XfbFrameIndex();
-        if (xfb != s_armXfb)
+        uint64_t* armXfb = IsThreadBViWaitLr(lr) ? &s_armXfbB : &s_armXfbA;
+        uint32_t* synthLeft = IsThreadBViWaitLr(lr) ? &s_synthLeftB : &s_synthLeftA;
+        if (xfb != *armXfb)
         {
-            s_armXfb = xfb;
-            s_synthLeft = 2;
+            *armXfb = xfb;
+            *synthLeft = 2;
         }
-        if (s_synthLeft > 0)
+        if (*synthLeft > 0)
         {
-            --s_synthLeft;
+            --*synthLeft;
             SyntheticRetraceForRenderSkip(ctx, base, ctx.r[13] ? ctx.r[13] : g_viGuestSda);
             YieldGuestThreads(ctx, base);
             Perf_OnViWaitEnter(lr);
@@ -596,8 +620,7 @@ PPC_OVERRIDE(VIWaitNextRetrace)
         Perf_OnViWaitEnter(lr);
         PPC_ORIGINAL(VIWaitNextRetrace);
         Perf_OnViWaitExit();
-        // Real field passed with no new XFB yet — allow two more synthetics.
-        s_synthLeft = 2;
+        *synthLeft = 2;
         A100_OnViWaitExit();
         return;
     }
@@ -689,26 +712,70 @@ static bool IsGxWorkerResumeKickLr(uint32_t lr)
     return lr == 0x801269C0u || lr == 0x803441ECu;
 }
 
+static bool IsRenderWorkerResumeLr(uint32_t lr) { return lr == 0x8063A480u; }
+
+// A154: SelectThread(0) only preempts when the RUNNING thread's priority number
+// is *strictly worse* than the best READY (equal prio keeps the caller). Thread B
+// (fn_8063A420) synth-VIWaits + Resume of manager+0x398 without sleeping, so a
+// plain Yield never runs Thread C — measured 1665 Resumes vs ~185 C switches.
+// Demote the caller below C, Yield until C self-Suspends, restore.
+static void DrainRenderWorkerSlice(PPCContext& ctx, uint8_t* base, uint32_t worker)
+{
+    if (!ctx.r[13] || worker < 0x80000000u || worker >= 0x81800000u) return;
+    const uint32_t save3 = ctx.r[3];
+    ppc::fn_80342DD0(ctx, base);
+    const uint32_t self = ctx.r[3];
+    ctx.r[3] = save3;
+    if (self < 0x80000000u || self >= 0x81800000u || self == worker) return;
+
+    const uint32_t selfPrio = ld32n(base, self + 0x2D0u);
+    const uint32_t selfBase = ld32n(base, self + 0x2D4u);
+    const uint32_t wPrio = ld32n(base, worker + 0x2D0u);
+    const bool demote = (int32_t)selfPrio <= (int32_t)wPrio && (int32_t)wPrio < 31;
+    if (demote)
+    {
+        bool needSelect = false;
+        GuestOs_SetThreadPriority(base, ctx.r[13], self, wPrio + 1u, &needSelect);
+    }
+    for (int y = 0; y < 64; y++)
+    {
+        if ((int32_t)ld32n(base, worker + 0x2CCu) > 0) break;
+        YieldGuestThreads(ctx, base);
+    }
+    if (demote)
+    {
+        bool needSelect = false;
+        GuestOs_SetThreadPriority(base, ctx.r[13], self, selfBase, &needSelect);
+    }
+}
+
 PPC_OVERRIDE(OSResumeThread)
 {
     const uint32_t lr = ctx.lr;
     Perf_OnOsResumeEnter(lr);
     const uint32_t thread = ctx.r[3];
-    const bool burst = GxResumeBurstEnabled() && IsGxWorkerResumeKickLr(lr) &&
-                       Perf_LastXfbDraws() >= 800 &&
-                       thread >= 0x80000000u && thread < 0x81800000u;
+    const bool denseOk = Perf_LastXfbDraws() >= 800 &&
+                         thread >= 0x80000000u && thread < 0x81800000u;
+    const bool a154 = RenderPhaseBurstEnabled() && denseOk;
+    // A153 opt-in: GX kick LRs only. A154: same burst + demote-drain, and also
+    // drain Thread C after 8063A480 (phase VIWait synth alone left GX at ~1040).
+    const bool gxKick = IsGxWorkerResumeKickLr(lr);
+    const bool burst = (GxResumeBurstEnabled() || a154) && gxKick && denseOk;
+    const bool drainC = a154 && IsRenderWorkerResumeLr(lr);
     PPC_ORIGINAL(OSResumeThread);
+    if (drainC || (a154 && gxKick))
+        DrainRenderWorkerSlice(ctx, base, thread);
     if (!burst) return;
     // Let the worker run until it self-Suspends, then kick again (up to 2
     // extras) so three slices can finish inside one host field.
     for (int i = 0; i < 2; i++)
     {
-        for (int y = 0; y < 8; y++)
+        if ((int32_t)ld32n(base, thread + 0x2CCu) <= 0)
         {
-            if ((int32_t)ld32n(base, thread + 0x2CCu) > 0) break;
-            YieldGuestThreads(ctx, base);
+            // Still running / empty — demote-drain once more then stop.
+            if (a154) DrainRenderWorkerSlice(ctx, base, thread);
+            if ((int32_t)ld32n(base, thread + 0x2CCu) <= 0) break;
         }
-        if ((int32_t)ld32n(base, thread + 0x2CCu) <= 0) break;
         const uint32_t save3 = ctx.r[3];
         const uint32_t saveLr = ctx.lr;
         ctx.r[3] = thread;
@@ -716,6 +783,7 @@ PPC_OVERRIDE(OSResumeThread)
         PPC_ORIGINAL(OSResumeThread);
         ctx.r[3] = save3;
         ctx.lr = saveLr;
+        if (a154) DrainRenderWorkerSlice(ctx, base, thread);
     }
 }
 

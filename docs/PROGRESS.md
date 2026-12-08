@@ -1,12 +1,20 @@
 # Progress log
 
+## 2026-12-08 — A154: Thread-B phase burst + C demote-drain still ~20
+
+**Direct `main`.** Burst Thread-B `VIWait` (`8063A450`) with a separate synth
+budget; without priority demotion C stayed at ~185 switches/window. Demote-
+drain after Resume `8063A480` → C **~555** (3/field); GX `80607eb0` still
+~1040; unique XFB/s **~20**, hist **3**. GX kick demote-burst unchanged.
+`SCR_A154_RENDER_PHASE_BURST` default **off**. Next: main `803414e0` /
+frame-complete Set vs toXFB. Docs `A154_RENDER_PHASE_BURST.md`.
+
 ## 2026-12-08 — A153: GX Suspend skip / Resume burst do not move FPS
 
 **Direct `main`.** Skip dense self-Suspend `80608038` → **~5** unique XFB/s
 (starve). Skip `8063A5C8` (`fn_8063A520`) and Resume-burst stay **~20**,
 hist **3**. Resume LRs: `8063a2a0`, `801269c0`, `803441ec`, `8063a480`
-(1/field). Opts default **off**. Next: what Thread A (`8063A4C8`) still
-needs across three VI wakes. Docs `A153_GX_WORKER_SUSPEND.md`.
+(1/field). Opts default **off**. Docs `A153_GX_WORKER_SUSPEND.md`.
 
 ## 2026-12-08 — A152: render VIWait burst does not move unique XFB/s
 
