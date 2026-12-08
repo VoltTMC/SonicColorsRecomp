@@ -2,12 +2,13 @@
 
 ## 2026-12-08 — Thin Flush method parity (A162–A169); unique still load-bound
 
-**Status.** Vulkan Flush now matches the DX11 A4A *method*: thin sticky
-SubmitDraw + A169 direct `VkGx_DrawPacket` on misses; est Flush **~2.8 ms @670
-draws** (DX11 was **~2.1–2.5 ms**). Heavy TR still **~20–21 unique** at
-**~2400 draws/xfb** (scale 2 same) — gap ~35–50 ms is nestDecode/BP volume ×
-draw count, not missing D3D11 binds. Mid ~650 draws steady **~30 unique** (not
-60). Next cuts must shrink exclusive DL/BP/DrawDone CPU, not more sticky Fill*.
+**Status.** Vulkan Flush now matches the DX11 A4A *method* (direct bind/draw
+path, no seal IR Assemble→Record for the hot path): A162–A168 thin sticky +
+A169 direct `VkGx_DrawPacket` on full-path misses. Est Flush **~2.8 ms @670
+draws** (DX11 A4A **~2.1–2.5 ms**). Heavy TR still **~20–21 unique** at
+**~2400 draws/xfb** (scale 2 unchanged) — remaining gap is nestDecode/BP × draw
+count, not a missing D3D11 Flush style. A170–A172 are nestDecode/BP follow-ons.
+Next for unique60: exclusive DL/DrawDone CPU (not more sticky Fill*).
 
 ## 2026-12-08 — A172: unlock BP shadow hot path
 
