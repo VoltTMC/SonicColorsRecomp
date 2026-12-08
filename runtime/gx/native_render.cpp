@@ -19,6 +19,10 @@
 
 bool VkGx_IsActive();
 bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error);
+bool VkGx_DrawIndexedImmediate(const NativeDrawPacket& packet, std::string& error);
+bool GfxNative_ImmediateFlushEnabled();
+void GfxNative_NoteA181ImmediateHit();
+void GfxNative_NoteA181ImmediateMiss();
 bool VkGx_ClearEfb(int x0, int y0, int x1, int y1, float r, float g, float b, float a, float depth,
                    bool clearColor, bool clearDepth, std::string& error);
 bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error);
@@ -2294,18 +2298,24 @@ enum class ThinTry : uint8_t
 bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
 {
     ThinTry thin = ThinTry::NotAttempted;
+    const bool a181 = GfxNative_ImmediateFlushEnabled();
     if (ThinFlushEnabled() && batch.thinFlushCandidate && batch.indexCount != 0)
     {
         // A167/A168: mat/pipe gens must match last sealed draw — vs/ps keys omit blend/Z.
         // A168: do not require thinTexGen — ThinTexKeyMatches covers tex identity; tex-gen
         // bumps from TX_INVAL alone previously forced full Seal→Assemble for unchanged maps.
-        const bool thinIdOk = s_thinIdValid && batch.thinMatGen == s_thinIdMatGen &&
-                              batch.thinPipeGen == s_thinIdPipeGen;
+        // A181: DX11 parity — drop matGen gate (shader keys + ThinRefresh cover material);
+        // keep pipeGen (blend/Z/cull not in vs/ps keys).
+        const bool thinIdOk =
+            a181 ? (s_thinIdValid && batch.thinPipeGen == s_thinIdPipeGen)
+                 : (s_thinIdValid && batch.thinMatGen == s_thinIdMatGen &&
+                    batch.thinPipeGen == s_thinIdPipeGen);
         if (!thinIdOk || !batch.hasShaderKeys || !(batch.vsKey == s_lastPacket.vsKey) ||
             !(batch.psKey == s_lastPacket.psKey) || !ThinTexKeyMatches(s_lastPacket, batch) ||
             !ThinPacketStableValid(s_lastPacket))
         {
             s_stats.thinMiss++;
+            if (a181) GfxNative_NoteA181ImmediateMiss();
         }
         else
         {
@@ -2322,6 +2332,7 @@ bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
                     error = "NativeRender: thin seal geom failed";
                     s_stats.drawFails++;
                     s_stats.thinMiss++;
+                    if (a181) GfxNative_NoteA181ImmediateMiss();
                     return false;
                 }
                 s_stats.sealGeomNs += MonoNsPacket() - tG0;
@@ -2333,6 +2344,7 @@ bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
                     error = "NativeRender: thin seal draw command failed";
                     s_stats.drawFails++;
                     s_stats.thinMiss++;
+                    if (a181) GfxNative_NoteA181ImmediateMiss();
                     return false;
                 }
                 s_stats.sealCmdNs += MonoNsPacket() - tCmd0;
@@ -2343,6 +2355,7 @@ bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
                 !batch.nativeDraw || !batch.verts || !batch.indices)
             {
                 s_stats.thinMiss++;
+                if (a181) GfxNative_NoteA181ImmediateMiss();
                 thin = ThinTry::PartialSealed;
                 s_stats.submitSealNs += MonoNsPacket() - tThin0; // partial so far; rest below
             }
@@ -2367,6 +2380,10 @@ bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
                 pkt.scissor = batch.scissor;
                 ThinRefreshShaderParams(batch, pkt);
 
+                // A181: Sync DrawIndexed returns before next Flush — skip retain rebuild /
+                // ValidateRetains (DrawPacket does not consume RetainTable). =0 keeps A162
+                // retain patch + completeness gate.
+                if (!a181)
                 {
                     std::string retainErr;
                     const uint64_t beforeInPlace = NativeLifetime::GetStats().retainInPlacePatch;
@@ -2382,13 +2399,22 @@ bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
                     if (NativeLifetime::GetStats().retainInPlacePatch > beforeInPlace)
                         s_stats.asmRetainInPlace +=
                             NativeLifetime::GetStats().retainInPlacePatch - beforeInPlace;
-                }
 
-                if (!NativeRender_DrawPacketIsComplete(pkt))
+                    if (!NativeRender_DrawPacketIsComplete(pkt))
+                    {
+                        error = "NativeRender: thin packet incomplete";
+                        s_stats.drawFails++;
+                        s_stats.thinMiss++;
+                        return false;
+                    }
+                }
+                else if (!pkt.sealed || !pkt.pipeline || !pkt.shader || !pkt.renderTarget ||
+                         !pkt.draw || !pkt.layout)
                 {
-                    error = "NativeRender: thin packet incomplete";
+                    error = "NativeRender: A181 thin shell incomplete";
                     s_stats.drawFails++;
                     s_stats.thinMiss++;
+                    GfxNative_NoteA181ImmediateMiss();
                     return false;
                 }
 
@@ -2397,14 +2423,18 @@ bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
                 s_stats.packetSubmits++;
 
                 const uint64_t tExec0 = MonoNsPacket();
-                if (!VkGx_DrawPacket(pkt, error))
+                const bool drew =
+                    a181 ? VkGx_DrawIndexedImmediate(pkt, error) : VkGx_DrawPacket(pkt, error);
+                if (!drew)
                 {
                     s_stats.drawFails++;
                     s_stats.thinMiss++;
+                    if (a181) GfxNative_NoteA181ImmediateMiss();
                     return false;
                 }
                 s_stats.thinExecNs += MonoNsPacket() - tExec0;
                 s_stats.thinHit++;
+                if (a181) GfxNative_NoteA181ImmediateHit();
                 s_thinIdValid = true;
                 s_thinIdMatGen = batch.thinMatGen;
                 s_thinIdPipeGen = batch.thinPipeGen;
@@ -2412,6 +2442,10 @@ bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
                 return true;
             }
         }
+    }
+    else if (a181 && batch.indexCount != 0)
+    {
+        GfxNative_NoteA181ImmediateMiss();
     }
 
     const uint64_t tSeal0 = MonoNsPacket();
@@ -2451,13 +2485,15 @@ bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
     s_stats.drawsSubmitted++;
     s_stats.packetSubmits++;
 
-    // A169: DX11-like — sealed packet → VkGx_DrawPacket directly (same as thin hit).
+    // A169/A181: DX11-like — sealed packet → DrawPacket / DrawIndexedImmediate (same as thin).
     // FrameCommand Record/Execute remains for Clear/EFB/XFB. A109 Sync: packet borrows
-    // s_xfSnap + geom slots only until DrawPacket returns.
+    // s_xfSnap + geom slots only until draw returns.
     if (DirectDrawPacketEnabled())
     {
         const uint64_t tExec0 = MonoNsPacket();
-        if (!VkGx_DrawPacket(s_lastPacket, error))
+        const bool drew = a181 ? VkGx_DrawIndexedImmediate(s_lastPacket, error)
+                               : VkGx_DrawPacket(s_lastPacket, error);
+        if (!drew)
         {
             s_stats.drawFails++;
             s_stats.frameExecFails++;

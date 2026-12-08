@@ -1,5 +1,15 @@
 # Progress log
 
+## 2026-12-08 — A181: immediate Vulkan Flush (DX11-parity path)
+
+**Direct `main`.** Default-ON `SCR_A181_IMMEDIATE_FLUSH`: thin shell drops matGen
+gate, skips retain rebuild on Sync thin hits, draws via `VkGx_DrawIndexedImmediate`.
+`=0` restores A162 seal/retain path. Docs `A181_IMMEDIATE_VULKAN_FLUSH.md`.
+Tests `scr_a181_*`. Matched RTX a5q/a2g: heavy unique **~20.1** both; mid ~800–900
+draws ON med **57.1** (gate 58 narrowly missed; OFF **58.7**); thinPct **79.3%**
+both; thinSealMs **684→932** OFF (retain). Evidence `out/a154_phase/s3_a181*`.
+**Not** claiming DX11 unique60 baseline.
+
 ## 2026-12-08 — A179: identical indexed XF / BP fast path
 
 **Direct `main`.** A107 parity for indexed XF (identical-before-Flush) + BP skip

@@ -4030,6 +4030,14 @@ static bool TryGeomOnlySticky(const NativeDrawPacket& packet, uint64_t& vsHash, 
     return true;
 }
 
+bool VkGx_DrawIndexedImmediate(const NativeDrawPacket& packet, std::string& error)
+{
+    // A181: named DX11-parity entry — sticky binds / geom upload / DrawIndexed live here via
+    // DrawPacket. Callers skip NativeDrawPacket Assemble/Record; packet must already carry
+    // sealed pipeline/shader/RT + live verts/indices/XF (thin shell or Assemble).
+    return VkGx_DrawPacket(packet, error);
+}
+
 bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
 {
     std::lock_guard lk(s_mu);

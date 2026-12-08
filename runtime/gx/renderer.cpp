@@ -1457,10 +1457,14 @@ static bool FlushVulkan()
     // A167: DX11-like — attempt thin whenever tex is not mid-rebuild. SubmitDraw rejects
     // when mat/pipe/tex gens or shader/tex keys diverge from the last sealed packet.
     // Tex-partial still needs SealTex on the full path.
+    // A181 (default): immediate Flush — SubmitDraw drops matGen thin gate, skips retain
+    // rebuild on thin hits, draws via VkGx_DrawIndexedImmediate. SCR_A181_IMMEDIATE_FLUSH=0
+    // restores A162 matGen+pipeGen + retain + VkGx_DrawPacket.
     batch.thinFlushCandidate = !a160TexPartial;
     batch.thinMatGen = NativeBP::MaterialGeneration();
     batch.thinPipeGen = NativeBP::PipelineGeneration();
     batch.thinTexGen = s_a140TexGen;
+    (void)GfxNative_ImmediateFlushEnabled(); // ensure A181 flag logged once with other EnsureFlags
 
     std::string err;
     const uint64_t tSubmit0 = freq ? Platform_PerfCounter() : 0;

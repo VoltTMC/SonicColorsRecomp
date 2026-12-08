@@ -76,6 +76,7 @@ int s_nestedFlushOpt = -1;   // A160 SCR_A160_NESTED_FLUSH_OPT
 int s_decodeOpt = -1;        // A161 SCR_A161_DECODE_OPT
 int s_dlVtxCache = -1;       // A178 SCR_A178_DL_VTX_CACHE (default OFF — rejected)
 int s_a179Ident = -1;        // A179 SCR_A179_IDENT_FAST
+int s_a181Immediate = -1;    // A181 SCR_A181_IMMEDIATE_FLUSH
 int s_thinFlush = -1;        // A162 SCR_A162_THIN_FLUSH
 int s_stickyVsSkip = -1;     // A165 SCR_A165_STICKY_VS_SKIP
 int s_stickyPsSkip = -1;     // A166 SCR_A166_STICKY_PS_SKIP
@@ -330,6 +331,16 @@ void EnsureFlags()
                      "BP identical skip before PrepareWord (set SCR_A179_IDENT_FAST=0 to disable)");
         else
             LOG_INFO("A179: IDENT_FAST=0 — indexed XF flush-then-compare; BP always PrepareWord");
+    }
+    if (s_a181Immediate < 0)
+    {
+        const char* e = std::getenv("SCR_A181_IMMEDIATE_FLUSH");
+        s_a181Immediate = (e && e[0] == '0') ? 0 : 1;
+        if (s_a181Immediate)
+            LOG_INFO("A181: IMMEDIATE_FLUSH=1 (default) — DX11-parity thin shell (ignore matGen; "
+                     "VkGx_DrawIndexedImmediate) (set SCR_A181_IMMEDIATE_FLUSH=0 for A162 gate)");
+        else
+            LOG_INFO("A181: IMMEDIATE_FLUSH=0 — A162 matGen+pipeGen thin gate + DrawPacket only");
     }
     if (s_thinFlush < 0)
     {
@@ -987,6 +998,12 @@ bool GfxNative_BpIdentFastEnabled()
     return s_a179Ident != 0;
 }
 
+bool GfxNative_ImmediateFlushEnabled()
+{
+    EnsureFlags();
+    return s_a181Immediate != 0;
+}
+
 bool GfxNative_ThinFlushEnabled()
 {
     EnsureFlags();
@@ -1250,6 +1267,13 @@ void GfxNative_LogStats(const char* tag)
                  "bpNop={}",
                  tag ? tag : "stats", GfxNative_IdxXfIdentFlushSkipEnabled() ? 1 : 0,
                  s.a179IdxXfIdentSkip, s.a179BpIdentFast, s.idxXfFlushSkip, s.idxXfFlushCall, s.bpNop);
+        {
+            const uint64_t iops = s.a181ImmediateHit + s.a181ImmediateMiss;
+            LOG_INFO("A181-{}: opt={} immHit={} immMiss={} immPct={:.1f}%",
+                     tag ? tag : "stats", GfxNative_ImmediateFlushEnabled() ? 1 : 0, s.a181ImmediateHit,
+                     s.a181ImmediateMiss,
+                     iops ? (100.0 * (double)s.a181ImmediateHit / (double)iops) : 0.0);
+        }
         {
             const NativeRenderStats& nr = NativeRender_Stats();
             const uint64_t thinOps = nr.thinHit + nr.thinMiss;
@@ -1718,6 +1742,20 @@ void GfxNative_NoteA179BpIdentFast()
     if (!GfxNative_ProfEnabled()) return;
     std::lock_guard lk(s_statsMu);
     s_stats.a179BpIdentFast++;
+}
+
+void GfxNative_NoteA181ImmediateHit()
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a181ImmediateHit++;
+}
+
+void GfxNative_NoteA181ImmediateMiss()
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a181ImmediateMiss++;
 }
 
 void GfxNative_NoteBpEmptyFlush(bool skipped)
