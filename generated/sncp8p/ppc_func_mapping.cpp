@@ -38535,6 +38535,14 @@ static const PPCFunc Originals[] = {
 	fn_80343A60_impl,   // OSResumeThread
 	fn_805393B8_impl,   // EventSet
 	fn_80539414_impl,   // EventWait
+	fn_80524B4C_impl,   // PictureFrameUpdate
+	fn_80524278_impl,   // PictureFrameBegin
+	fn_80020EDC_impl,   // PictureFrameDriver
+	fn_80524388_impl,   // PictureFrameWait
+	fn_800115BC_impl,   // MainFrameUpdate
+	fn_80012670_impl,   // MainGxSync
+	fn_8053F07C_impl,   // MainRenderWalk
+	fn_80369F10_impl,   // GXDrawDone
 	nullptr,   // OSExceptionTable
 	nullptr,   // FrameRateWait
 	fn_800126EC_impl,   // FrameLoopWait
@@ -38617,6 +38625,6 @@ static const uint32_t Deltas[] = {
 
 // last three: the HOME menu module recompiled at its boot-time link address (tools/rso.py),
 // text begin, end and FNV-1a hash; used only once the module in memory matches
-extern const PPCRegionCode Code = { "SNCP8P", 0, FuncMappings, Originals, 91, Deltas, 0, 0, 0 };
+extern const PPCRegionCode Code = { "SNCP8P", 0, FuncMappings, Originals, 99, Deltas, 0, 0, 0 };
 
 }   // namespace sncp8p

@@ -1,5 +1,15 @@
 # Progress log
 
+## 2026-12-08 — A159: GXDrawDone / topDecode is the three-field gate
+
+**Direct `main`.** A156–A158 rejected or measure-only. A158: picture
+begin/driver/wait ~0.1 ms; `MainRenderWalk` ~0.01 ms. Heavy
+`MainFrameUpdate` ~30–35 ms is almost all `GXDrawDone` (~25–30 ms), scaling
+with draws. That PE wait is the GX thread finishing `topDecode`. A159
+DrawDone sync (publish+SyncGPU+ISR, skip sleep) left unique **~20**. Docs
+`A156`–`A159`. **Next:** cut exclusive vertex decode + Flush SubmitDraw
+inside `nestDecode` (A140 follow-up); not VI/picture/Event.
+
 ## 2026-12-08 — A155: picture cadence = game Event handshake ~1/XFB
 
 **Direct `main`.** `A155-set` + `A155-ewait`: `80524404`/`8052f568` Waits and

@@ -24,6 +24,22 @@ OSResumeThread               func 80343A60
 # A155: event Set (flag + optional SignalCond). Heavy ~2 Signals/XFB at LR 805393f0.
 EventSet                     func 805393B8
 EventWait                    func 80539414
+# A157: picture frame update (fn_80524B4C). Converts accumulated dt/1/60 into a
+# multi-tick count at obj+0x4F4; heavy scenes land on 3 and span three VI fields.
+PictureFrameUpdate           func 80524B4C
+# A158: picture begin (fn_80524278) — Sets worker wake event +0x3B8.
+PictureFrameBegin            func 80524278
+# A158: game driver that calls picture begin/wait (fn_80020EDC); LR 80020f28.
+PictureFrameDriver           func 80020EDC
+# A158: picture wait (fn_80524388) — EventWait +0x368.
+PictureFrameWait             func 80524388
+# A158: main update (fn_800115BC) and pre-wait GX sync (fn_80012670, includes GXDrawDone).
+MainFrameUpdate              func 800115BC
+MainGxSync                   func 80012670
+# A159: render walk after picture driver (fn_8053F07C ← fn_80014BD0); heavy MainFrameUpdate ~33ms.
+MainRenderWalk               func 8053F07C
+# A159: GXDrawDone (fn_80369F10) inside MainGxSync.
+GXDrawDone                   func 80369F10
 OSExceptionTable             data 808F38EC
 # Frame pacing (fn_800126EC): steady-state addi r0,2 before VIGetRetraceCount wait loop
 FrameRateWait                code 80012774

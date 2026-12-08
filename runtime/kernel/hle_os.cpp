@@ -7,11 +7,17 @@
 #include "../cpu/cpu.h"
 #include "../cpu/ppc_context.h"
 #include "../perf.h"
+#include "../platform/platform.h"
+#include "../gx/gx_state.h"
 
 #include <atomic>
 #include <ctime>
+#include <cstdlib>
 #include <string>
 #include "guest_os_sched.h"
+
+void GX_FifoPublishPending();
+namespace ppc { void fn_8036A290(PPCContext& ctx, uint8_t* base); }
 
 namespace ppc
 {
@@ -635,6 +641,22 @@ PPC_OVERRIDE(VIWaitNextRetrace)
 // same host field. 0 = unknown.
 static uint32_t s_a155CondSleepQueue = 0;
 
+// A159: GXDrawDone PE wait (LR 80369FAC). Heavy MainFrameUpdate is ~25–35 ms of
+// which PictureFrameDriver is ~0.1 ms — this sleep waits for PE finish after the
+// GX thread drains ~2000+ draws (~topDecode). Opt-in SCR_A159_DRAWDONE_SYNC=1:
+// publish + SyncGPU then run the PE ISR and skip the OSSleep, so any interrupt
+// delivery pad past decode is removed. Default off until a5q proves a win.
+static bool DrawDoneSyncEnabled()
+{
+    static int s = -1;
+    if (s < 0)
+    {
+        const char* e = std::getenv("SCR_A159_DRAWDONE_SYNC");
+        s = (e && e[0] && e[0] != '0') ? 1 : 0;
+    }
+    return s != 0;
+}
+
 PPC_OVERRIDE(OSSleepThread)
 {
     Perf_OnOsSleepEnter(ctx.lr);
@@ -643,6 +665,24 @@ PPC_OVERRIDE(OSSleepThread)
         const uint32_t q = ctx.r[3];
         if (q >= 0x80000000u && q < 0x81800000u)
             s_a155CondSleepQueue = q;
+    }
+    if (DrawDoneSyncEnabled() && ctx.lr == 0x80369FACu)
+    {
+        GX_FifoPublishPending();
+        (void)GX_SyncGPU();
+        // PE finish BP has been executed; run the guest ISR body (sets SDA−0xA8F8
+        // and would wake this queue) then return without sleeping.
+        const uint32_t save3 = ctx.r[3];
+        const uint32_t save4 = ctx.r[4];
+        const uint32_t saveLr = ctx.lr;
+        ctx.r[4] = 0;
+        ctx.lr = 0x80369FACu;
+        ppc::fn_8036A290(ctx, base);
+        ctx.r[3] = save3;
+        ctx.r[4] = save4;
+        ctx.lr = saveLr;
+        Perf_OnOsSleepExit();
+        return;
     }
     PPC_ORIGINAL(OSSleepThread);
     Perf_OnOsSleepExit();
@@ -816,6 +856,26 @@ PPC_OVERRIDE(OSResumeThread)
 }
 
 // A155: Event Set/Wait — caller LR hist under SCR_A151_TRACE (picture-complete).
+// A156 (rejected): EventWait burst on 8052F568/80524404. Tripled worker Sets
+// (80524c9c/80524f8c) but begin Set 80524360 and unique XFB stayed ~20; shared
+// synth budget also left 80524404 at 1/XFB. Opt-in SCR_A156_EVENT_WAIT_BURST=1
+// remains for diagnostics. Default off.
+static bool EventWaitBurstEnabled()
+{
+    static int s = -1;
+    if (s < 0)
+    {
+        const char* e = std::getenv("SCR_A156_EVENT_WAIT_BURST");
+        s = (e && e[0] && e[0] != '0') ? 1 : 0;
+    }
+    return s != 0;
+}
+
+static bool IsPictureEventWaitLr(uint32_t lr)
+{
+    return lr == 0x8052F568u || lr == 0x80524404u;
+}
+
 PPC_OVERRIDE(EventSet)
 {
     Perf_OnEventSetEnter(ctx.lr);
@@ -825,7 +885,268 @@ PPC_OVERRIDE(EventSet)
 PPC_OVERRIDE(EventWait)
 {
     Perf_OnEventWaitEnter(ctx.lr);
+    const uint32_t lr = ctx.lr;
+    const uint32_t ev = ctx.r[3];
+    if (EventWaitBurstEnabled() && IsPictureEventWaitLr(lr) &&
+        Perf_LastXfbDraws() >= 800 &&
+        ev >= 0x80000000u && ev < 0x81800000u)
+    {
+        static uint64_t s_armXfb = ~0ull;
+        static uint32_t s_left = 0;
+        const uint64_t xfb = Perf_XfbFrameIndex();
+        if (xfb != s_armXfb)
+        {
+            s_armXfb = xfb;
+            s_left = 2;
+        }
+        if (s_left > 0 && ld8(base, ev) == 0)
+        {
+            --s_left;
+            st8(base, ev, 1);
+            ctx.r[3] = 1;
+            return;
+        }
+        PPC_ORIGINAL(EventWait);
+        s_left = 2;
+        return;
+    }
     PPC_ORIGINAL(EventWait);
+}
+
+// A157 (rejected): fn_80524B4C dt→tick at obj+0x4F4. Hypothesis: heavy
+// computes tick=3 and spans three VI fields. Evidence (SCR_A151_TRACE): stock
+// mode=0 already yields tick 1→1 on ~2400-draw windows; forcing +0x550=1
+// changes nothing; unique XFB/s stays ~20 / hist 3. Opt-in
+// SCR_A157_PICTURE_TICK_CLAMP=1 only. Default off.
+static bool PictureTickClampEnabled()
+{
+    static int s = -1;
+    if (s < 0)
+    {
+        const char* e = std::getenv("SCR_A157_PICTURE_TICK_CLAMP");
+        s = (e && e[0] && e[0] != '0') ? 1 : 0;
+    }
+    return s != 0;
+}
+
+PPC_OVERRIDE(PictureFrameUpdate)
+{
+    const uint32_t obj = ctx.r[3];
+    const bool trace = std::getenv("SCR_A151_TRACE") != nullptr &&
+                       Perf_LastXfbDraws() >= 800;
+    const uint64_t t0 = trace ? Platform_PerfCounter() : 0;
+    const uint32_t tickBefore =
+        (trace && obj >= 0x80000000u && obj < 0x81800000u - 0x4F8u)
+            ? ld32(base, obj + 0x4F4u)
+            : 0;
+    if (PictureTickClampEnabled() &&
+        obj >= 0x80000000u && obj < 0x81800000u - 0x554u)
+    {
+        const uint32_t mode = ld32(base, obj + 0x550u);
+        st32(base, obj + 0x550u, 1u);
+        PPC_ORIGINAL(PictureFrameUpdate);
+        st32(base, obj + 0x550u, mode);
+    }
+    else
+    {
+        PPC_ORIGINAL(PictureFrameUpdate);
+    }
+    if (trace)
+    {
+        static uint32_t s_n = 0;
+        if ((++s_n % 32u) == 1u)
+        {
+            const uint32_t tickAfter =
+                (obj >= 0x80000000u && obj < 0x81800000u - 0x4F8u)
+                    ? ld32(base, obj + 0x4F4u)
+                    : 0;
+            const uint32_t mode =
+                (obj >= 0x80000000u && obj < 0x81800000u - 0x554u)
+                    ? ld32(base, obj + 0x550u)
+                    : 0;
+            const double ms =
+                (Platform_PerfCounter() - t0) * 1000.0 / Platform_PerfFrequency();
+            LOG_INFO("A157: PictureFrameUpdate mode={} tick {}→{} {:.2f}ms draws={}",
+                     mode, tickBefore, tickAfter, ms, Perf_LastXfbDraws());
+        }
+    }
+}
+
+// A158: fn_80524278 begins a picture and EventSets obj+0x3B8 — the same event
+// the 8052F548 worker Waits on (init passes +0x3B8 into worker+0x8). Timing
+// under SCR_A151_TRACE: LR + wall + entry flags; if begin spans fields that is
+// the gate after A157. Default: measure only (no behavior change).
+PPC_OVERRIDE(PictureFrameBegin)
+{
+    const uint32_t obj = ctx.r[3];
+    const uint32_t lr = ctx.lr;
+    const bool trace = std::getenv("SCR_A151_TRACE") != nullptr &&
+                       Perf_LastXfbDraws() >= 800;
+    const uint32_t vt =
+        (trace && obj >= 0x80000000u && obj < 0x81800000u - 4u)
+            ? ld32(base, obj)
+            : 0;
+    const uint8_t begun =
+        (trace && obj >= 0x80000000u && obj < 0x81800000u - 0x4E9u)
+            ? ld8(base, obj + 0x4E8u)
+            : 0;
+    const uint32_t flags =
+        (trace && obj >= 0x80000000u && obj < 0x81800000u - 0x554u)
+            ? ld32(base, obj + 0x568u)
+            : 0;
+    const uint64_t t0 = trace ? Platform_PerfCounter() : 0;
+    static uint64_t s_prev = 0;
+    const uint64_t gapTicks = (trace && s_prev) ? (t0 - s_prev) : 0;
+    PPC_ORIGINAL(PictureFrameBegin);
+    if (trace)
+    {
+        const uint64_t t1 = Platform_PerfCounter();
+        s_prev = t1;
+        static uint32_t s_n = 0;
+        if ((++s_n % 16u) == 1u)
+        {
+            const double ms =
+                (t1 - t0) * 1000.0 / Platform_PerfFrequency();
+            const double gapMs =
+                gapTicks * 1000.0 / Platform_PerfFrequency();
+            LOG_INFO("A158: PictureFrameBegin lr={:08x} vt={:08x} obj={:08x} "
+                     "begun={} flags={:x} {:.2f}ms gap={:.1f}ms draws={}",
+                     lr, vt, obj, begun, flags, ms, gapMs, Perf_LastXfbDraws());
+        }
+    }
+}
+
+PPC_OVERRIDE(PictureFrameDriver)
+{
+    const uint32_t lr = ctx.lr;
+    const bool trace = std::getenv("SCR_A151_TRACE") != nullptr &&
+                       Perf_LastXfbDraws() >= 800;
+    const uint64_t t0 = trace ? Platform_PerfCounter() : 0;
+    static uint64_t s_prev = 0;
+    const uint64_t gapTicks = (trace && s_prev) ? (t0 - s_prev) : 0;
+    PPC_ORIGINAL(PictureFrameDriver);
+    if (trace)
+    {
+        const uint64_t t1 = Platform_PerfCounter();
+        s_prev = t1;
+        static uint32_t s_n = 0;
+        if ((++s_n % 16u) == 1u)
+        {
+            const double ms =
+                (t1 - t0) * 1000.0 / Platform_PerfFrequency();
+            const double gapMs =
+                gapTicks * 1000.0 / Platform_PerfFrequency();
+            LOG_INFO("A158: PictureFrameDriver lr={:08x} {:.2f}ms gap={:.1f}ms draws={}",
+                     lr, ms, gapMs, Perf_LastXfbDraws());
+        }
+    }
+}
+
+PPC_OVERRIDE(PictureFrameWait)
+{
+    const bool trace = std::getenv("SCR_A151_TRACE") != nullptr &&
+                       Perf_LastXfbDraws() >= 800;
+    const uint64_t t0 = trace ? Platform_PerfCounter() : 0;
+    PPC_ORIGINAL(PictureFrameWait);
+    if (trace)
+    {
+        static uint32_t s_n = 0;
+        if ((++s_n % 16u) == 1u)
+        {
+            const double ms =
+                (Platform_PerfCounter() - t0) * 1000.0 / Platform_PerfFrequency();
+            LOG_INFO("A158: PictureFrameWait {:.2f}ms draws={}", ms, Perf_LastXfbDraws());
+        }
+    }
+}
+
+PPC_OVERRIDE(MainFrameUpdate)
+{
+    const bool trace = std::getenv("SCR_A151_TRACE") != nullptr &&
+                       Perf_LastXfbDraws() >= 800;
+    const uint64_t t0 = trace ? Platform_PerfCounter() : 0;
+    static uint64_t s_prev = 0;
+    const uint64_t gapTicks = (trace && s_prev) ? (t0 - s_prev) : 0;
+    PPC_ORIGINAL(MainFrameUpdate);
+    if (trace)
+    {
+        const uint64_t t1 = Platform_PerfCounter();
+        s_prev = t1;
+        static uint32_t s_n = 0;
+        if ((++s_n % 16u) == 1u)
+        {
+            const double ms =
+                (t1 - t0) * 1000.0 / Platform_PerfFrequency();
+            const double gapMs =
+                gapTicks * 1000.0 / Platform_PerfFrequency();
+            LOG_INFO("A158: MainFrameUpdate {:.2f}ms gap={:.1f}ms draws={}",
+                     ms, gapMs, Perf_LastXfbDraws());
+        }
+    }
+}
+
+PPC_OVERRIDE(MainGxSync)
+{
+    const bool trace = std::getenv("SCR_A151_TRACE") != nullptr &&
+                       Perf_LastXfbDraws() >= 800;
+    const uint64_t t0 = trace ? Platform_PerfCounter() : 0;
+    PPC_ORIGINAL(MainGxSync);
+    if (trace)
+    {
+        static uint32_t s_n = 0;
+        if ((++s_n % 16u) == 1u)
+        {
+            const double ms =
+                (Platform_PerfCounter() - t0) * 1000.0 / Platform_PerfFrequency();
+            LOG_INFO("A158: MainGxSync {:.2f}ms draws={}", ms, Perf_LastXfbDraws());
+        }
+    }
+}
+
+// A159: fn_8053F07C is the post-picture render walk from fn_80014BD0. Heavy
+// MainFrameUpdate is ~33–35 ms while PictureFrameDriver is ~0.1 ms — this walk
+// (or GXDrawDone in MainGxSync) is the remaining wall time.
+PPC_OVERRIDE(MainRenderWalk)
+{
+    const bool trace = std::getenv("SCR_A151_TRACE") != nullptr &&
+                       Perf_LastXfbDraws() >= 800;
+    const uint64_t t0 = trace ? Platform_PerfCounter() : 0;
+    PPC_ORIGINAL(MainRenderWalk);
+    if (trace)
+    {
+        static uint32_t s_n = 0;
+        if ((++s_n % 16u) == 1u)
+        {
+            const double ms =
+                (Platform_PerfCounter() - t0) * 1000.0 / Platform_PerfFrequency();
+            LOG_INFO("A159: MainRenderWalk {:.2f}ms draws={}", ms, Perf_LastXfbDraws());
+        }
+    }
+}
+
+PPC_OVERRIDE(GXDrawDone)
+{
+    const bool trace = std::getenv("SCR_A151_TRACE") != nullptr &&
+                       Perf_LastXfbDraws() >= 800;
+    const uint64_t t0 = trace ? Platform_PerfCounter() : 0;
+    GXFifoLiveness live{};
+    if (trace) live = GX_FifoLiveness();
+    PPC_ORIGINAL(GXDrawDone);
+    if (trace)
+    {
+        static uint32_t s_n = 0;
+        if ((++s_n % 16u) == 1u)
+        {
+            const double ms =
+                (Platform_PerfCounter() - t0) * 1000.0 / Platform_PerfFrequency();
+            const size_t back =
+                live.localW > live.ringR ? (live.localW - live.ringR) : 0;
+            LOG_INFO("A159: GXDrawDone {:.2f}ms draws={} backlog={} gather={} "
+                     "gpuSleep={} peFin={} cpuWait={}",
+                     ms, Perf_LastXfbDraws(), (unsigned)back, live.gatherCount,
+                     live.gpuSleeping, live.peFinishInt, live.cpuWaiting);
+        }
+    }
 }
 
 // A145: same decision, queues and OSSave/OSLoad as fn_80343140.

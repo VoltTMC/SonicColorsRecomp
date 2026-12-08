@@ -3,7 +3,10 @@ BoostPluginSnBoost
 BoostPluginTick
 CModelImplCreateWrap
 CameraManagerTick
+EventSet
+EventWait
 FrameLoopWait
+GXDrawDone
 GXFlushTextureState
 GXInvalidateTexAll
 GXLoadNrmMtxImm
@@ -28,6 +31,9 @@ GXSetTexCoordCylWrap
 GXSetTexCoordScale
 GXSetZMode
 KPADReadCore
+MainFrameUpdate
+MainGxSync
+MainRenderWalk
 OSChangeThreadPriority
 OSEnableInterrupts
 OSFatal
@@ -50,6 +56,10 @@ ObjWideSpringActivate
 ObjWideSpringCollide
 ObjWideSpringUpdate
 PADRead
+PictureFrameBegin
+PictureFrameDriver
+PictureFrameUpdate
+PictureFrameWait
 PlayerGetPos
 PlayerGetWorldMtxPtr
 SIGetType
@@ -81,5 +91,3 @@ WPADSetDataFormat
 WPADSetExtensionCallback
 WPADSetSamplingCallback
 sprintf
-EventSet
-EventWait
