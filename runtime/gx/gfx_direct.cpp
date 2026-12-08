@@ -64,6 +64,7 @@ int s_idxXfApply = -1;
 int s_idxXfDispatch = -1;
 int s_idxXfFlushOpt = -1;
 int s_bpDispatch = -1;
+int s_bpBurstApply = -1; // A173 SCR_A173_BP_BURST
 int s_xfImmFlushSkip = -1;
 int s_bpEmptyFlushSkip = -1; // A122 SCR_A122_BP_EMPTY_FLUSH_SKIP
 int s_bpOnBpSkip = -1;       // A133 SCR_A133_BP_ONBP_SKIP
@@ -220,6 +221,16 @@ void EnsureFlags()
                      "(set SCR_A104_BP_DISPATCH=0 for per-op dispatch)");
         else
             LOG_INFO("A104: BP_DISPATCH=0 — per-op BP dispatch");
+    }
+    if (s_bpBurstApply < 0)
+    {
+        const char* e = std::getenv("SCR_A173_BP_BURST");
+        s_bpBurstApply = (e && e[0] == '0') ? 0 : 1;
+        if (s_bpBurstApply)
+            LOG_INFO("A173: BP_BURST=1 (default) — consecutive 0x61 Apply shares one pending-draw probe "
+                     "+ SyncGPU drained early-out (set SCR_A173_BP_BURST=0 to disable)");
+        else
+            LOG_INFO("A173: BP_BURST=0 — per-word ApplyBpWord flush probe; SyncGPU always waits");
     }
     if (s_xfImmFlushSkip < 0)
     {
@@ -880,6 +891,12 @@ bool GfxNative_BpDispatchOptEnabled()
     return s_bpDispatch != 0;
 }
 
+bool GfxNative_BpBurstApplyEnabled()
+{
+    EnsureFlags();
+    return s_bpBurstApply != 0;
+}
+
 bool GfxNative_XfImmFlushSkipEnabled()
 {
     EnsureFlags();
@@ -1125,6 +1142,15 @@ void GfxNative_LogStats(const char* tag)
     LOG_INFO("A104-{}: bpDispatchCmds={} bpDispatchMs={:.1f} bpHandlerMs={:.1f} bpFlushMs={:.1f} bpOnBpMs={:.1f}",
              tag ? tag : "stats", s.bpDispatchCmds, s.bpDispatchNs / 1e6, s.bpHandlerNs / 1e6,
              s.bpFlushNs / 1e6, s.bpOnBpNs / 1e6);
+    {
+        const uint64_t syncOps = s.a173SyncGpuHit + s.a173SyncGpuMiss;
+        LOG_INFO("A173-{}: burst={} runs={} cmds={} pendingStart={} flushes={} syncHit={} syncMiss={} "
+                 "syncHitPct={:.1f}%",
+                 tag ? tag : "stats", GfxNative_BpBurstApplyEnabled() ? 1 : 0, s.a173BpBurstRuns,
+                 s.a173BpBurstCmds, s.a173BpBurstPending, s.a173BpBurstFlushes, s.a173SyncGpuHit,
+                 s.a173SyncGpuMiss,
+                 syncOps ? (100.0 * (double)s.a173SyncGpuHit / (double)syncOps) : 0.0);
+    }
     LOG_INFO("A122-{}: bpEmptyFlushCall={} bpEmptyFlushSkip={} skipPct={:.1f}%",
              tag ? tag : "stats", s.bpEmptyFlushCall, s.bpEmptyFlushSkip,
              (s.bpEmptyFlushCall + s.bpEmptyFlushSkip)
@@ -1621,6 +1647,30 @@ void GfxNative_NoteBpEmptyFlush(bool skipped)
         s_stats.bpEmptyFlushSkip++;
     else
         s_stats.bpEmptyFlushCall++;
+}
+
+void GfxNative_NoteA173BpBurst(uint64_t cmds, uint64_t pendingAtStart, uint64_t flushes)
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a173BpBurstRuns++;
+    s_stats.a173BpBurstCmds += cmds;
+    s_stats.a173BpBurstPending += pendingAtStart;
+    s_stats.a173BpBurstFlushes += flushes;
+}
+
+void GfxNative_NoteA173SyncGpuHit()
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a173SyncGpuHit++;
+}
+
+void GfxNative_NoteA173SyncGpuMiss()
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a173SyncGpuMiss++;
 }
 
 void GfxNative_NoteXfImmApply(bool identical, bool skippedOnXf)

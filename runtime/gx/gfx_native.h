@@ -54,6 +54,14 @@ bool GfxNative_IndexedXfFlushOptEnabled();
 // dispatch run (LoadBP still per-word). Default ON (A170); =0 per-op dispatch.
 bool GfxNative_BpDispatchOptEnabled();
 
+// A173: SCR_A173_BP_BURST — when A170 dispatch is on, apply consecutive 0x61 words via
+// GX_ApplyBpBurst (one HasPendingDraw probe; at most one Flush for the run). Default ON;
+// =0 restores per-word ApplyBpWord (still bulk-dispatched). Also coalesces drained SyncGPU.
+bool GfxNative_BpBurstApplyEnabled();
+void GfxNative_NoteA173BpBurst(uint64_t cmds, uint64_t pendingAtStart, uint64_t flushes);
+void GfxNative_NoteA173SyncGpuHit();
+void GfxNative_NoteA173SyncGpuMiss();
+
 // A104: SCR_A104_XF_IMM_FLUSH_SKIP — ordinary FIFO/DL 0x10 LoadXF skips empty Render_Flush
 // when Render_HasPendingDraw() is false (same non-empty gate Flush uses). Default ON.
 bool GfxNative_XfImmFlushSkipEnabled();
@@ -351,6 +359,12 @@ struct GfxNativeStats
     uint64_t a165StickyVsFill = 0; // A165: FillVS ran on A160 sticky hit
     uint64_t a166StickyPsSkip = 0; // A166: FillPS skipped (BP fingerprint match)
     uint64_t a166StickyPsFill = 0;
+    uint64_t a173BpBurstRuns = 0;     // A173: GX_ApplyBpBurst invocations
+    uint64_t a173BpBurstCmds = 0;     // A173: BP words applied in bursts
+    uint64_t a173BpBurstPending = 0;  // A173: bursts that started with pending draw
+    uint64_t a173BpBurstFlushes = 0;  // A173: Flushes inside bursts (≤1/run typical)
+    uint64_t a173SyncGpuHit = 0;      // A173: SyncGPU already-drained early out
+    uint64_t a173SyncGpuMiss = 0;     // A173: SyncGPU waited on ring/typed
     uint64_t a161DecodeSlowVerts = 0; // A161: general DecodeInto packed path
     uint64_t a161DecodeSlowDraws = 0;
     uint64_t bpEmptyFlushCall = 0;    // A122: Render_Flush entered from GX_ApplyBpWord

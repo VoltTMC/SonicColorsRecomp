@@ -59,6 +59,11 @@ bool GxShadow_IsSpecial(uint32_t reg); // Special or Trigger
 // Shared BP apply (FIFO decode + typed direct). Updates NativeBP (+ mirror), side effects, OnBP.
 void GX_ApplyBpWord(uint32_t word);
 
+// A173: apply a run of consecutive FIFO/DL 0x61 packets starting at p (each 5 bytes:
+// opcode + BE32 word). Returns bytes consumed. One HasPendingDraw probe; at most one
+// Render_Flush for the whole burst (then empty-flush skip for the rest).
+size_t GX_ApplyBpBurst(const uint8_t* p, size_t left);
+
 void GxShadow_NoteDirectBp(uint32_t reg);
 void GxShadow_NoteInvalidation();
 void GxShadow_NoteReestablish();

@@ -1,5 +1,15 @@
 # Progress log
 
+## 2026-12-08 — A173/A174: BP burst + geom-only tex sticky fix
+
+**Direct `main`.** A173: consecutive `0x61` Apply shares one `HasPendingDraw` probe;
+drained `GX_SyncGPU` early-out (`syncHitPct` low — CP waits are usually real).
+A174: A163 geom-only was stuck at **0%** (`contentHash==0` blocked tex sticky) →
+**geomOnlyPct 75.1%** after fix. Heavy unique still **~20** (med 19.8) — gap ~40 ms
+still drawCat/bpFlush/XF/desc/copy/draw, not missing geom-only arm. Docs
+`A173_BP_BURST_APPLY.md`, `A174_GEOM_ONLY_TEX_STICKY.md`. Tests `scr_a173_*`.
+Evidence `s3_a173.log` / `s3_a174.log`.
+
 ## 2026-12-08 — Thin Flush method parity (A162–A169); unique still load-bound
 
 **Status.** Vulkan Flush now matches the DX11 A4A *method* (direct bind/draw

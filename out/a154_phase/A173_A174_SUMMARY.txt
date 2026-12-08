@@ -1,0 +1,14 @@
+A173 BP burst Apply + A174 A163 geom-only contentHash fix
+matched a5q TR1 enter, scale 3, RTX 3080, 200s timeout
+
+s3_a173.log (A173 only, before A174):
+  heavy unique med ~19.5; A163 geomOnlyPct 0.0%
+
+s3_a174.log (A173+A174):
+  heavy unique med 19.8 (n=86, min 18.8 max 28.9) — no unique60 claim
+  A163 geomOnlyHit=5651895 miss=1876286 geomOnlyPct=75.1%
+  A162 thinPct=79.5% thinExecMs=9548
+  A173 burst runs=13.9M cmds=80M syncHitPct=0.8%
+  no DEVICE_LOST / A100-stall
+
+Next wall: drawCat/bpFlush + VkGx xf/desc/copy/drawMs (not sticky Fill*).

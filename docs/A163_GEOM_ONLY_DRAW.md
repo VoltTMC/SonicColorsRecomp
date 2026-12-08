@@ -16,7 +16,8 @@ current CB — **XF + desc + geom copy + DrawIndexed only** (DX11-like warm path
    - sticky shader modules + sticky pipeline object are valid
    - `packet.shader` / `packet.pipeline` equal last successful draw’s pointers
    - `*packet.pipeline == stickyPipeKey`
-   - every used map has non-EFB sticky tex (key + contentHash + sampler)
+   - every used map has non-EFB sticky tex (key + sampler; contentHash when both nonzero)
+     — A174: `contentHash==0` no longer blocks geom-only
 2. On hit: reuse sticky vs/ps modules, tex views/samplers, and pipeline object;
    skip IR hash, `UploadTex`, and `GetOrCreatePipe`.
 3. On miss: existing full resolve (warms sticky for the next draw).

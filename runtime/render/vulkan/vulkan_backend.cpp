@@ -3988,7 +3988,9 @@ static bool TryGeomOnlySticky(const NativeDrawPacket& packet, uint64_t& vsHash, 
     if (!s_stickyShValid || !s_stickyPipeValid || !s_stickyVsMod || !s_stickyFsMod || !s_stickyPipeObj)
         return false;
     if (!packet.shader || !packet.pipeline) return false;
-    if (packet.shader != s_a163LastShader || packet.pipeline != s_a163LastPipeline) return false;
+    // A174: require same Program* (modules); pipeline identity is stickyPipeKey value
+    // (pointer to Description may differ across seal while value matches).
+    if (packet.shader != s_a163LastShader) return false;
     if (*packet.pipeline != s_stickyPipeKey) return false;
 
     const uint32_t mapMask =
@@ -4002,10 +4004,13 @@ static bool TryGeomOnlySticky(const NativeDrawPacket& packet, uint64_t& vsHash, 
             continue;
         }
         const GfxTexBind& tb = packet.tex[i];
-        if (tb.efbCopyAddr || tb.contentHash == 0) return false;
+        // A174: EFB copies still force full resolve. contentHash==0 is common on TR
+        // and previously made geomOnlyHit stay 0 forever — allow key+sampler sticky.
+        if (tb.efbCopyAddr) return false;
         const uint32_t sampKey = SamplerCacheKey(tb);
         if (!s_stickyTex[i].valid || s_stickyTex[i].key != tb.key ||
-            s_stickyTex[i].contentHash != tb.contentHash ||
+            (tb.contentHash != 0 && s_stickyTex[i].contentHash != 0 &&
+             s_stickyTex[i].contentHash != tb.contentHash) ||
             !StickySamplerMatches(s_stickyTex[i], tb, sampKey))
             return false;
         texViews[i] = s_stickyTex[i].view;
@@ -4508,9 +4513,11 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
             }
             const GfxTexBind& tb = packet.tex[i];
             // A121: EFB copies always re-resolve (snapshot view can change under same dest).
-            // Regular textures sticky on key+contentHash+sampler within the recording CB.
-            if (texOpt && !tb.efbCopyAddr && tb.contentHash != 0 && s_stickyTex[i].valid &&
-                s_stickyTex[i].key == tb.key && s_stickyTex[i].contentHash == tb.contentHash &&
+            // Regular textures sticky on key(+contentHash)+sampler within the recording CB.
+            // A174: contentHash==0 still sticky on key+sampler (needed for A163 geom-only).
+            if (texOpt && !tb.efbCopyAddr && s_stickyTex[i].valid && s_stickyTex[i].key == tb.key &&
+                (tb.contentHash == 0 || s_stickyTex[i].contentHash == 0 ||
+                 s_stickyTex[i].contentHash == tb.contentHash) &&
                 StickySamplerMatches(s_stickyTex[i], tb, SamplerCacheKey(tb)))
             {
                 texViews[i] = s_stickyTex[i].view;
@@ -4523,7 +4530,7 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
             texSamps[i] = GetOrCreateSampler(tb);
             s_stats.texSampNs += MonoNs() - tS0;
             s_stats.texStickyMiss++;
-            if (texOpt && !tb.efbCopyAddr && tb.contentHash != 0 && texViews[i] != VK_NULL_HANDLE)
+            if (texOpt && !tb.efbCopyAddr && texViews[i] != VK_NULL_HANDLE)
             {
                 s_stickyTex[i].valid = true;
                 s_stickyTex[i].key = tb.key;

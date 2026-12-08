@@ -749,13 +749,20 @@ static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList, uint64
             const uint64_t tDisp0 = prof ? Platform_PerfCounter() : 0;
             const uint64_t bpHandlerBefore = prof ? GfxNative_Stats().bpHandlerNs : 0;
             size_t run = 0;
-            do
+            // A173: bulk path uses one HasPendingDraw probe + at most one Flush for the
+            // consecutive 0x61 run (LoadBP/ApplyBpWord still per-word Commit/OnBP).
+            if (bulk && GfxNative_BpBurstApplyEnabled())
+                run = GX_ApplyBpBurst(c, left);
+            else
             {
-                if (left - run < 5) break;
-                if (c[run] != 0x61) break;
-                LoadBP(BE32(c + run + 1));
-                run += 5;
-            } while (bulk && run < left);
+                do
+                {
+                    if (left - run < 5) break;
+                    if (c[run] != 0x61) break;
+                    LoadBP(BE32(c + run + 1));
+                    run += 5;
+                } while (bulk && run < left);
+            }
             if (run == 0) return finish(pos);
             const uint64_t caseNs = nsSince(tDisp0 ? tDisp0 : tc);
             const uint64_t workDelta = prof ? (GfxNative_Stats().bpHandlerNs - bpHandlerBefore) : 0;
@@ -1026,10 +1033,21 @@ std::unique_lock<std::mutex> GX_SyncGPU()
     if (!s_threadStarted) return std::unique_lock<std::mutex>(s_gpuLock);
     extern void Perf_OnGxSyncBegin();
     extern void Perf_OnGxSyncEnd();
-    Perf_OnGxSyncBegin();
     // Pad incomplete gather then publish — bare Publish left localW-ringW gaps that
     // PE pollers only closed after A98; SyncGPU must close them too.
     GX_FifoPublishPending();
+    // A173: CP status/pointer polls often SyncGPU when the ring is already drained.
+    // Skip the wait loop (and Perf) when localW == ringR and typed queue is empty.
+    if (GfxNative_BpBurstApplyEnabled())
+    {
+        const size_t target = s_localW;
+        if (s_ringR.load(std::memory_order_acquire) == target && GfxNative_TypedPending() == 0)
+        {
+            GfxNative_NoteA173SyncGpuHit();
+            return std::unique_lock<std::mutex>(s_gpuLock);
+        }
+    }
+    Perf_OnGxSyncBegin();
     s_cpuWaiting++;
     for (;;)
     {
@@ -1047,6 +1065,7 @@ std::unique_lock<std::mutex> GX_SyncGPU()
     }
     s_cpuWaiting--;
     Perf_OnGxSyncEnd();
+    GfxNative_NoteA173SyncGpuMiss();
     return std::unique_lock<std::mutex>(s_gpuLock);
 }
 

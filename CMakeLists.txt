@@ -2925,6 +2925,23 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A173: BP burst Apply + SyncGPU drained coalesce.
+    foreach(a173_t scr_a173_bp_burst_apply_test
+                   scr_a173_defaults_on_test)
+        string(REPLACE "scr_" "" a173_dir "${a173_t}")
+        add_executable(${a173_t} EXCLUDE_FROM_ALL tools/${a173_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a173_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a173_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a173_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A172: GX-thread BP shadow valid bit without hot-path mutex.
     foreach(a172_t scr_a172_bp_shadow_unlock_test
                    scr_a172_defaults_on_test)

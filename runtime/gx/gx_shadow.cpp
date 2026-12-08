@@ -183,9 +183,42 @@ void GxShadow_LogProfile(const char* tag)
     }
 }
 
-void GX_ApplyBpWord(uint32_t word)
+// A173: consecutive FIFO/DL 0x61 ops cannot insert draws, so one HasPendingDraw
+// probe covers the whole run. After a Flush, pending stays false for the rest.
+struct BpFlushState
 {
-    const auto t0 = GfxNative_ProfEnabled() ? clock::now() : clock::time_point{};
+    bool known = false;
+    bool pending = false;
+};
+
+static bool BpIsSpecialReg(uint32_t reg)
+{
+    switch (reg)
+    {
+    case 0x45:
+    case 0x47:
+    case 0x48:
+    case 0x52:
+    case 0x65:
+    case 0x66:
+        return true;
+    default:
+        if (reg >= 0xE0 && reg <= 0xE7) return true;
+        return reg > 0xFF;
+    }
+}
+
+static bool BpIsTevSpecial(uint32_t reg) { return reg >= 0xE0 && reg <= 0xE7; }
+
+static uint32_t Be32(const uint8_t* p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+static void ApplyBpWordCore(uint32_t word, BpFlushState* flushSt)
+{
+    const bool prof = GfxNative_ProfEnabled();
+    const auto t0 = prof ? clock::now() : clock::time_point{};
     uint64_t flushNs = 0;
     uint64_t onBpNs = 0;
     // A97/A98: NativeBP owns regs + semantics. Prepare (no store) → Flush with
@@ -209,11 +242,11 @@ void GX_ApplyBpWord(uint32_t word)
 
     const uint32_t old = ar.oldValue;
     const uint32_t nv = ar.newValue;
-    const bool special = GxShadow_IsSpecial(reg);
+    const bool special = BpIsSpecialReg(reg);
     const bool wasValid = s_valid[reg] != 0;
 
     EnsureProf();
-    if (s_bpProf || GfxNative_ProfEnabled())
+    if (s_bpProf || prof)
     {
         std::lock_guard lk(s_mu);
         s_prof[reg].writes++;
@@ -222,22 +255,18 @@ void GX_ApplyBpWord(uint32_t word)
     }
 
     // Identical ordinary write with a valid shadow: pure no-op (A5b bpNop).
-    // A134: TEV color/konst (0xE0–0xE7, GxBpClass::Special) with nv==old also no-ops —
-    // OnBP would only re-latch the same g_tevKonst/color bits. Triggers (EFB/TLUT/PE/TX_INVAL)
-    // still fire on identical writes.
-    const GxBpClass cls = GxShadow_Classify(reg);
-    const bool a134TevIdent = GfxNative_TevIdentSkipEnabled() && cls == GxBpClass::Special;
+    // A134: TEV color/konst (0xE0–0xE7) with nv==old also no-ops.
+    const bool a134TevIdent = GfxNative_TevIdentSkipEnabled() && BpIsTevSpecial(reg);
     if (nv == old && wasValid && (!special || a134TevIdent))
     {
         GfxNative_NoteBpNop();
-        if (a134TevIdent)
-            GfxNative_NoteTevIdentNop();
+        if (a134TevIdent) GfxNative_NoteTevIdentNop();
         if (s_bpProf)
         {
             std::lock_guard lk(s_mu);
             s_prof[reg].nops++;
         }
-        if (GfxNative_ProfEnabled())
+        if (prof)
         {
             const uint64_t totalNs =
                 (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - t0).count();
@@ -249,34 +278,48 @@ void GX_ApplyBpWord(uint32_t word)
     }
 
     // Flush pending geometry under the *previous* BP/NativeBP state, then commit.
-    // A122: skip empty Flush when !HasPendingDraw (same nonempty gate as Flush / A104 XF).
-    // A5f also skips empty Flush when deferred; CommitReg + OnBP remain immediate unless A5f.
+    // A122: skip empty Flush when !HasPendingDraw.
+    // A173: reuse burst probe — no re-check until a Flush runs (clears pending).
     if (nv != old || special)
     {
-        const bool pending = Render_HasPendingDraw();
-        const bool skipEmpty = !pending && (GfxNative_BpEmptyFlushSkipEnabled() || GxDefer_Enabled());
+        const bool emptySkipOn = GfxNative_BpEmptyFlushSkipEnabled() || GxDefer_Enabled();
+        bool pending = false;
+        if (flushSt && flushSt->known)
+            pending = flushSt->pending;
+        else
+        {
+            pending = Render_HasPendingDraw();
+            if (flushSt)
+            {
+                flushSt->known = true;
+                flushSt->pending = pending;
+            }
+        }
+        const bool skipEmpty = !pending && emptySkipOn;
         if (skipEmpty)
         {
             GfxNative_NoteBpEmptyFlush(true);
-            if (GxDefer_Enabled())
-                GxDefer_NoteFlushSkipped();
+            if (GxDefer_Enabled()) GxDefer_NoteFlushSkipped();
         }
         else
         {
             GfxNative_NoteBpEmptyFlush(false);
-            const auto tf = GfxNative_ProfEnabled() ? clock::now() : clock::time_point{};
+            const auto tf = prof ? clock::now() : clock::time_point{};
             Render_Flush();
-            if (GfxNative_ProfEnabled())
+            if (prof)
                 flushNs =
                     (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - tf).count();
+            if (flushSt)
+            {
+                flushSt->known = true;
+                flushSt->pending = false;
+            }
         }
     }
     NativeBP::CommitReg(reg, nv);
     // A172: s_valid / reestablish are GX-thread owned on the Apply hot path — no mutex.
-    // Reset/Invalidate* still take s_mu for cross-thread admin.
     if (!wasValid) s_reestablish++;
     s_valid[reg] = 1;
-    // A140: TX image/mode/tlut BP writes change Flush texture identity.
     if (nv != old && ((reg >= 0x80 && reg <= 0xBB) || (reg >= 0x30 && reg <= 0x3F)))
         Render_A140NoteTexStateChange();
 
@@ -302,13 +345,10 @@ void GX_ApplyBpWord(uint32_t word)
         break;
     }
 
-    if (GxDefer_Enabled())
-        GxDefer_MarkBp(reg);
+    if (GxDefer_Enabled()) GxDefer_MarkBp(reg);
 
-    // A137: TEV 0xE0–0xE7 — color already in NativeBP after CommitReg; konst latches into
-    // g_tevKonst + ForceReg (same as Render_OnBP). Avoid millions of OnBP calls/XFB.
     bool a137TevHandled = false;
-    if (GfxNative_TevOnBpFastEnabled() && reg >= 0xE0 && reg <= 0xE7)
+    if (GfxNative_TevOnBpFastEnabled() && BpIsTevSpecial(reg))
     {
         NativeBP::NoteSideEffect(reg);
         const bool isKonst = (nv >> 23) & 1;
@@ -326,7 +366,6 @@ void GX_ApplyBpWord(uint32_t word)
                 g_tevKonst[idx][2] = (int32_t)(nv & 0xFF);
                 g_tevKonst[idx][1] = (int32_t)((nv >> 12) & 0xFF);
             }
-            // Konst packet must not leave the type/payload in the color BP shadow.
             NativeBP::ForceReg(reg, old);
             GfxNative_NoteA137TevKonstInline();
         }
@@ -335,9 +374,6 @@ void GX_ApplyBpWord(uint32_t word)
         a137TevHandled = true;
     }
 
-    // A133: skip no-op OnBP (ordinary regs). Immediate work remains EFB/TLUT/konst
-    // (konst/color handled above when A137 is on).
-    // A5f MarkBp still runs above when deferred; CommitReg/Flush already done.
     if (!a137TevHandled)
     {
         const bool needOnBp = GxDefer_NeedsImmediateOnBp(reg);
@@ -346,20 +382,19 @@ void GX_ApplyBpWord(uint32_t word)
         if (skipNoopOnBp)
         {
             GfxNative_NoteBpOnBpSkip();
-            if (GxDefer_Enabled())
-                GxDefer_NoteOnBpSkipped();
+            if (GxDefer_Enabled()) GxDefer_NoteOnBpSkipped();
         }
         else
         {
             GfxNative_NoteBpOnBpCall();
-            const auto to = GfxNative_ProfEnabled() ? clock::now() : clock::time_point{};
+            const auto to = prof ? clock::now() : clock::time_point{};
             Render_OnBP(reg, old, nv);
-            if (GfxNative_ProfEnabled())
+            if (prof)
                 onBpNs =
                     (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - to).count();
         }
     }
-    if (GfxNative_ProfEnabled())
+    if (prof)
     {
         const uint64_t totalNs =
             (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - t0).count();
@@ -369,4 +404,34 @@ void GX_ApplyBpWord(uint32_t word)
         s_prof[reg].flushNs += flushNs;
         s_prof[reg].onBpNs += onBpNs;
     }
+}
+
+void GX_ApplyBpWord(uint32_t word)
+{
+    ApplyBpWordCore(word, nullptr);
+}
+
+size_t GX_ApplyBpBurst(const uint8_t* p, size_t left)
+{
+    if (!p || left < 5 || p[0] != 0x61) return 0;
+    BpFlushState st;
+    // One probe for the whole consecutive 0x61 run (A173).
+    st.pending = Render_HasPendingDraw();
+    st.known = true;
+    size_t run = 0;
+    uint64_t cmds = 0;
+    uint64_t flushes = 0;
+    const bool wasPending = st.pending;
+    do
+    {
+        if (left - run < 5) break;
+        if (p[run] != 0x61) break;
+        const bool pendBefore = st.pending;
+        ApplyBpWordCore(Be32(p + run + 1), &st);
+        if (pendBefore && !st.pending) flushes++;
+        run += 5;
+        cmds++;
+    } while (run < left);
+    GfxNative_NoteA173BpBurst(cmds, wasPending ? 1 : 0, flushes);
+    return run;
 }
