@@ -34,6 +34,8 @@ void Perf_OnViWaitEnter(uint32_t lr);
 void Perf_OnViWaitExit();
 void Perf_OnOsSleepEnter(uint32_t lr);
 void Perf_OnOsSleepExit();
+// A153: OSResumeThread enter — LR histogram (gap vs in-wait) under SCR_A151_TRACE.
+void Perf_OnOsResumeEnter(uint32_t lr);
 void Perf_OnGxSyncBegin();
 void Perf_OnGxSyncEnd();
 // A142: SCR_A142_GUEST_FIFO_PROF=1 — exclusive time in GPFifo_Write* and typed enqueue.

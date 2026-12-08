@@ -23,6 +23,8 @@ void fn_80343140(PPCContext& ctx, uint8_t* base);
 void fn_80343140_impl(PPCContext& ctx, uint8_t* base);
 void fn_80342F40_impl(PPCContext& ctx, uint8_t* base);
 void fn_80344080_impl(PPCContext& ctx, uint8_t* base);
+void fn_80343D00_impl(PPCContext& ctx, uint8_t* base);
+void fn_80343A60_impl(PPCContext& ctx, uint8_t* base);
 }
 extern "C" void ovr_OSSaveContext(PPCContext& ctx, uint8_t* base);
 extern "C" void ovr_OSLoadContext(PPCContext& ctx, uint8_t* base);
@@ -610,6 +612,108 @@ PPC_OVERRIDE(OSSleepThread)
     Perf_OnOsSleepEnter(ctx.lr);
     PPC_ORIGINAL(OSSleepThread);
     Perf_OnOsSleepExit();
+}
+
+// A153: GX worker (fn_80607EB0) Suspends itself after each slice (LR 80608038).
+// Resume is VI-tied → heavy needs ~3 fields/XFB. Skipping Suspend alone busy-
+// loops the worker and starves idle/VI (~5 unique XFB/s, hist 4+). Instead:
+// skip the blocking Suspend, YieldGuestThreads once so peers (incl. VI/main)
+// run, then continue the worker loop. Progress gate: after 3 host fields with
+// no new XFB, one real Suspend. SCR_A153_GX_SUSPEND_SKIP=0 disables.
+// Default off until a matched a5q run proves unique XFB/s moves.
+static bool GxSuspendSkipEnabled()
+{
+    static int s = -1;
+    if (s < 0)
+    {
+        const char* e = std::getenv("SCR_A153_GX_SUSPEND_SKIP");
+        s = (e && e[0] && e[0] != '0') ? 1 : 0;
+    }
+    return s != 0;
+}
+
+static bool IsGxWorkerSelfSuspendLr(uint32_t lr)
+{
+    return lr == 0x80608038u;
+}
+
+PPC_OVERRIDE(OSSuspendThread)
+{
+    if (GxSuspendSkipEnabled() && IsGxWorkerSelfSuspendLr(ctx.lr) &&
+        Perf_LastXfbDraws() >= 800)
+    {
+        static uint64_t s_armXfb = ~0ull;
+        static uint32_t s_hostViAtArm = 0;
+        const uint64_t xfb = Perf_XfbFrameIndex();
+        const uint32_t vi = g_viFieldCount;
+        if (xfb != s_armXfb)
+        {
+            s_armXfb = xfb;
+            s_hostViAtArm = vi;
+        }
+        if ((uint32_t)(vi - s_hostViAtArm) >= 3u)
+        {
+            PPC_ORIGINAL(OSSuspendThread);
+            s_hostViAtArm = g_viFieldCount;
+            return;
+        }
+        YieldGuestThreads(ctx, base);
+        ctx.r[3] = 0;
+        return;
+    }
+    PPC_ORIGINAL(OSSuspendThread);
+}
+
+// A153 resume-burst: after a dense GX Resume, Yield and re-Resume while the
+// worker's suspend count is still >0 (it self-suspended again). Up to two
+// extra kicks per host Resume so three slices can finish in one field.
+// SCR_A153_GX_RESUME_BURST=1 enables. Default off.
+static bool GxResumeBurstEnabled()
+{
+    static int s = -1;
+    if (s < 0)
+    {
+        const char* e = std::getenv("SCR_A153_GX_RESUME_BURST");
+        s = (e && e[0] && e[0] != '0') ? 1 : 0;
+    }
+    return s != 0;
+}
+
+static bool IsGxWorkerResumeKickLr(uint32_t lr)
+{
+    // Measured A153-resume heavy: these are the non-1/field kicks. Render
+    // VI loop Resume at 8063a480 is once/field on a different thread.
+    return lr == 0x801269C0u || lr == 0x803441ECu;
+}
+
+PPC_OVERRIDE(OSResumeThread)
+{
+    const uint32_t lr = ctx.lr;
+    Perf_OnOsResumeEnter(lr);
+    const uint32_t thread = ctx.r[3];
+    const bool burst = GxResumeBurstEnabled() && IsGxWorkerResumeKickLr(lr) &&
+                       Perf_LastXfbDraws() >= 800 &&
+                       thread >= 0x80000000u && thread < 0x81800000u;
+    PPC_ORIGINAL(OSResumeThread);
+    if (!burst) return;
+    // Let the worker run until it self-Suspends, then kick again (up to 2
+    // extras) so three slices can finish inside one host field.
+    for (int i = 0; i < 2; i++)
+    {
+        for (int y = 0; y < 8; y++)
+        {
+            if ((int32_t)ld32n(base, thread + 0x2CCu) > 0) break;
+            YieldGuestThreads(ctx, base);
+        }
+        if ((int32_t)ld32n(base, thread + 0x2CCu) <= 0) break;
+        const uint32_t save3 = ctx.r[3];
+        const uint32_t saveLr = ctx.lr;
+        ctx.r[3] = thread;
+        ctx.lr = lr;
+        PPC_ORIGINAL(OSResumeThread);
+        ctx.r[3] = save3;
+        ctx.lr = saveLr;
+    }
 }
 
 // A145: same decision, queues and OSSave/OSLoad as fn_80343140.

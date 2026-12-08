@@ -581,6 +581,7 @@ static thread_local int t_viDepth = 0;
 static thread_local WaitFrame t_sleepStack[kWaitDepth];
 static thread_local int t_sleepDepth = 0;
 static ViWaitLrSlot s_osSleepLr[kViWaitLrSlots];
+static ViWaitLrSlot s_osResumeLr[kViWaitLrSlots];
 
 void Perf_OnViWaitEnter(uint32_t lr)
 {
@@ -610,6 +611,14 @@ void Perf_OnOsSleepExit()
     // Skip VIWait's own sleep (lr 80353388) — already in A152-viwait.
     if (f.lr == 0x80353388u) return;
     NoteLrSlot(s_osSleepLr, kViWaitLrSlots, f.lr, Now() - f.t0, f.inGap);
+}
+
+void Perf_OnOsResumeEnter(uint32_t lr)
+{
+    if (!A151Trace()) return;
+    // Instant sample (Resume itself is short); gap bit only.
+    NoteLrSlot(s_osResumeLr, kViWaitLrSlots, lr, 0,
+               g_inGuestGap.load(std::memory_order_relaxed));
 }
 
 void Perf_OnViField()
@@ -823,6 +832,7 @@ void Perf_LogStatus(double secs)
                 };
                 dump("A152-viwait", s_viWaitLr);
                 dump("A152-sleep", s_osSleepLr);
+                dump("A153-resume", s_osResumeLr);
             }
             std::memset(s_fieldHist, 0, sizeof(s_fieldHist));
             s_viPcIdle = s_viPcOther = 0;

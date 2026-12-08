@@ -42,9 +42,11 @@ PPC_EXTERN_FUNC(ovr_OSInitContext);
 PPC_EXTERN_FUNC(ovr_OSLoadContext);
 PPC_EXTERN_FUNC(ovr_OSPanic);
 PPC_EXTERN_FUNC(ovr_OSReport);
+PPC_EXTERN_FUNC(ovr_OSResumeThread);
 PPC_EXTERN_FUNC(ovr_OSSaveContext);
 PPC_EXTERN_FUNC(ovr_OSSetThreadPriority);
 PPC_EXTERN_FUNC(ovr_OSSleepThread);
+PPC_EXTERN_FUNC(ovr_OSSuspendThread);
 PPC_EXTERN_FUNC(ovr_OSWakeupThread);
 PPC_EXTERN_FUNC(ovr_ObjSpringActivate);
 PPC_EXTERN_FUNC(ovr_ObjSpringCollide);
@@ -22454,8 +22456,8 @@ PPC_GEN_FUNC(fn_803433D0);
 PPC_GEN_FUNC(fn_80343640);
 PPC_GEN_FUNC(fn_80343730);
 PPC_GEN_FUNC(fn_80343910);
-PPC_GEN_FUNC(fn_80343A60);
-PPC_GEN_FUNC(fn_80343D00);
+PPC_GEN_FUNC(fn_80343A60_impl); PPC_FORCEINLINE PPC_GEN_FUNC(fn_80343A60) { ovr_OSResumeThread(ctx, base); }
+PPC_GEN_FUNC(fn_80343D00_impl); PPC_FORCEINLINE PPC_GEN_FUNC(fn_80343D00) { ovr_OSSuspendThread(ctx, base); }
 PPC_GEN_FUNC(fn_80343E90_impl); PPC_FORCEINLINE PPC_GEN_FUNC(fn_80343E90) { ovr_OSSleepThread(ctx, base); }
 PPC_GEN_FUNC(fn_80343F80_impl); PPC_FORCEINLINE PPC_GEN_FUNC(fn_80343F80) { ovr_OSWakeupThread(ctx, base); }
 PPC_GEN_FUNC(fn_80344080_impl); PPC_FORCEINLINE PPC_GEN_FUNC(fn_80344080) { ovr_OSSetThreadPriority(ctx, base); }
