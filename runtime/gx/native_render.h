@@ -56,6 +56,7 @@ struct NativeRenderStats
     uint64_t thinMiss = 0;
     uint64_t thinSealNs = 0; // exclusive SealGeom/Xf/Cmd + in-place patch/retain
     uint64_t thinExecNs = 0; // exclusive VkGx_DrawPacket on thin path
+    uint64_t directDrawPacket = 0; // A169: full-path Seal→Assemble→DrawPacket (skip Record)
     uint64_t sealXfNs = 0;        // A110: exclusive SealXf
     uint64_t sealGeomNs = 0;
     uint64_t sealCmdNs = 0;  // A115: SealDrawCommand exclusive
@@ -373,6 +374,10 @@ bool NativeRender_DrawPacketIsComplete(const NativeDrawPacket& packet);
 const NativeDrawPacket& NativeRender_LastDrawPacket();
 
 bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error);
+
+// A169: SCR_A169_DIRECT_DRAW_PACKET — full-path Seal→Assemble calls VkGx_DrawPacket
+// directly (skip FrameCommand Record/Execute). Default ON; =0 legacy Record path.
+bool NativeRender_DirectDrawPacketEnabled();
 
 // ---------------------------------------------------------------------------
 // A7e — Clear / EFB / XFB (types in render/native_operations.h)

@@ -1,5 +1,11 @@
 # Progress log
 
+## 2026-12-08 — A169: full-path SubmitDraw → direct VkGx_DrawPacket
+
+**Direct `main`.** `SCR_A169_DIRECT_DRAW_PACKET` default ON: after Assemble into
+`LastDrawPacket`, call `VkGx_DrawPacket` (skip FrameCommand Record/Execute for
+draws — DX11-like). Clear/EFB/XFB unchanged. Docs `A169_DIRECT_DRAW_PACKET.md`.
+
 ## 2026-12-08 — A168: thin id gate drops tex-gen (ThinTexKeyMatches only)
 
 **Direct `main`.** A167 required `thinTexGen` match; TX_INVAL bumps forced full

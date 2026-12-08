@@ -2925,6 +2925,23 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A169: full-path Seal→Assemble→VkGx_DrawPacket (skip FrameCommand Record).
+    foreach(a169_t scr_a169_direct_draw_packet_test
+                   scr_a169_defaults_on_test)
+        string(REPLACE "scr_" "" a169_dir "${a169_t}")
+        add_executable(${a169_t} EXCLUDE_FROM_ALL tools/${a169_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a169_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a169_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a169_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A167: thin Flush without sticky prep; mat/pipe/tex gens gate sealed reuse.
     foreach(a167_t scr_a167_thin_id_gate_test
                    scr_a167_defaults_on_test)

@@ -1177,6 +1177,10 @@ void GfxNative_LogStats(const char* tag)
                      nr.thinSealNs / 1e6, nr.thinExecNs / 1e6, nr.submitSealNs / 1e6,
                      nr.submitAssembleNs / 1e6, nr.submitRecordNs / 1e6, nr.submitExecNs / 1e6,
                      nr.drawsSubmitted);
+            LOG_INFO("A169-{}: opt={} directDraw={} recordMs={:.1f} execMs={:.1f} draws={}",
+                     tag ? tag : "stats", NativeRender_DirectDrawPacketEnabled() ? 1 : 0,
+                     nr.directDrawPacket, nr.submitRecordNs / 1e6, nr.submitExecNs / 1e6,
+                     nr.drawsSubmitted);
         }
         {
             const uint64_t vsOps = s.a165StickyVsSkip + s.a165StickyVsFill;

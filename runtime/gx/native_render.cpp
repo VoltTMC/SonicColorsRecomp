@@ -45,6 +45,7 @@ int s_sealOpt = -1;      // SCR_A115_SEAL_OPT (default on)
 int s_packetCopyOpt = -1; // SCR_A117_PACKET_COPY_OPT (default on)
 int s_matSealOpt = -1;    // SCR_A118_MATERIAL_SEAL_OPT (default on)
 int s_thinFlush = -1;     // SCR_A162_THIN_FLUSH (default on)
+int s_directDrawPacket = -1; // A169 SCR_A169_DIRECT_DRAW_PACKET (default on)
 // A167: last successful SubmitDraw mat/pipe/tex gens (thin may reuse sealed resources).
 bool s_thinIdValid = false;
 uint64_t s_thinIdMatGen = 0;
@@ -161,6 +162,23 @@ bool ThinFlushEnabled()
     }
     return s_thinFlush != 0;
 }
+
+bool DirectDrawPacketEnabled()
+{
+    if (s_directDrawPacket < 0)
+    {
+        const char* e = std::getenv("SCR_A169_DIRECT_DRAW_PACKET");
+        s_directDrawPacket = (e && e[0] == '0') ? 0 : 1;
+        // Logged via A169-present; avoid pulling logger into this TU's hot path.
+    }
+    return s_directDrawPacket != 0;
+}
+} // namespace — reopen below for export
+
+bool NativeRender_DirectDrawPacketEnabled() { return DirectDrawPacketEnabled(); }
+
+namespace
+{
 
 // A162: usedMaps + tex key/contentHash identity (sticky Flush already validated cache).
 bool ThinTexKeyMatches(const NativeDrawPacket& pkt, const GfxDrawBatch& batch)
@@ -2433,8 +2451,24 @@ bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
     s_stats.drawsSubmitted++;
     s_stats.packetSubmits++;
 
-    // A7r: record into ordered frame stream, then execute immediately (Sync).
-    // A109: deferred Execute is unsafe — packets borrow the single s_xfSnap + 2 geom slots.
+    // A169: DX11-like — sealed packet → VkGx_DrawPacket directly (same as thin hit).
+    // FrameCommand Record/Execute remains for Clear/EFB/XFB. A109 Sync: packet borrows
+    // s_xfSnap + geom slots only until DrawPacket returns.
+    if (DirectDrawPacketEnabled())
+    {
+        const uint64_t tExec0 = MonoNsPacket();
+        if (!VkGx_DrawPacket(s_lastPacket, error))
+        {
+            s_stats.drawFails++;
+            s_stats.frameExecFails++;
+            return false;
+        }
+        s_stats.submitExecNs += MonoNsPacket() - tExec0;
+        s_stats.directDrawPacket++;
+        return true;
+    }
+
+    // Legacy: record into ordered frame stream, then execute immediately (Sync).
     const uint64_t tRec0 = MonoNsPacket();
     NativeRender::FrameCommand cmd{};
     if (!NativeRender::RecordDraw(s_lastPacket, cmd, &error))
@@ -2452,12 +2486,9 @@ bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
     {
         s_stats.drawFails++;
         s_stats.frameExecFails++;
-        // Sync path does not replay the log. Keeping the slot would fill the
-        // frame and then reject the XFB that closes it.
         NativeRender::ReleaseExecutedCommand(cmd.ordinal);
         return false;
     }
-    // Slot is only the not-yet-executed queue. XFB still closes the frame.
     NativeRender::ReleaseExecutedCommand(cmd.ordinal);
     s_stats.submitExecNs += MonoNsPacket() - tExec0;
     return true;
