@@ -1,6 +1,7 @@
 #include "native_bp.h"
 
 #include "../gx/gx_state.h"
+#include "../gx/gfx_native.h"
 
 #include <chrono>
 #include <cstdio>
@@ -487,17 +488,26 @@ void CommitReg(uint32_t reg, uint32_t value24)
         s_live.generation++;
         s_live.stats.generation = s_live.generation;
         s_live.regStats[reg].genBumps++;
-        if (delta.material)
+        // A188: under GX-immediate, Flush builds keys from live BP — skip mat/pipe gen
+        // bumps (A140 sticky still uses gens when A187=0).
+        if (GfxNative_BpGenSkipEnabled())
         {
-            s_live.materialGeneration++;
-            s_live.stats.materialGeneration = s_live.materialGeneration;
-            s_live.regStats[reg].materialGenBumps++;
+            if (delta.material || delta.pipeline) GfxNative_NoteA188BpGenSkip();
         }
-        if (delta.pipeline)
+        else
         {
-            s_live.pipelineGeneration++;
-            s_live.stats.pipelineGeneration = s_live.pipelineGeneration;
-            s_live.regStats[reg].pipelineGenBumps++;
+            if (delta.material)
+            {
+                s_live.materialGeneration++;
+                s_live.stats.materialGeneration = s_live.materialGeneration;
+                s_live.regStats[reg].materialGenBumps++;
+            }
+            if (delta.pipeline)
+            {
+                s_live.pipelineGeneration++;
+                s_live.stats.pipelineGeneration = s_live.pipelineGeneration;
+                s_live.regStats[reg].pipelineGenBumps++;
+            }
         }
         if (ProfileEnabled())
             s_live.stats.generationNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - tg).count();

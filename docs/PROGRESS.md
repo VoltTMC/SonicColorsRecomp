@@ -1,5 +1,14 @@
 # Progress log
 
+## 2026-12-08 — A187–A189: GX-immediate Vulkan (DX11 A4A shape)
+
+**Direct `main`.** Opt-in `SCR_A187_GX_IMMEDIATE` → `VkGx_DrawIndexedLive` (bypass
+Seal/Assemble/retain). A188 skips NativeBP mat/pipe gen bumps (Flush rebuilds
+mat/pipe live; tex sticky OK). A189: sealed SubmitDraw stays production default;
+live redirect only when A187=1. **Gate mid unique ≥60 not met** (a2g pooled med
+**~50**, max 57.7 vs A181 ~57–58) → default **OFF** per stop rule. Evidence
+`out/a154_phase/s3_a187*`. Docs `A187`–`A189`. Tests `scr_a187_*` + a7u stubs.
+
 ## 2026-12-08 — A182–A186: DX11 full parity phases
 
 **Direct `main`.** A182 per-XFB budget ledger (`tools/a182_dx11_budget.py`,

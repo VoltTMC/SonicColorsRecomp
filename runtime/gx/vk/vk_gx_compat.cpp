@@ -20,6 +20,11 @@ bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error)
     return VkGx_DrawPacket(packet, error);
 }
 
+bool VkGx_DrawIndexedLive(GfxDrawBatch& batch, std::string& error)
+{
+    VkGx_NoteGxCompatDraw();
+    return NativeRender_SubmitDrawLive(batch, error);
+}
 bool VkGx_CopyEfbToTexture(const GfxEfbCopyRequest& req, std::string& error)
 {
     NativeEfbCopyRequest native{};

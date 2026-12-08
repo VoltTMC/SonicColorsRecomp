@@ -375,6 +375,10 @@ const NativeDrawPacket& NativeRender_LastDrawPacket();
 
 bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error);
 
+// A187: DX11-shaped live draw — minimal SealGeom/Xf/Cmd (+ Mat/Pipe only on miss),
+// skip retain Assemble, VkGx_DrawIndexedImmediate. Used when SCR_A187_GX_IMMEDIATE=1.
+bool NativeRender_SubmitDrawLive(GfxDrawBatch& batch, std::string& error);
+
 // A169: SCR_A169_DIRECT_DRAW_PACKET — full-path Seal→Assemble calls VkGx_DrawPacket
 // directly (skip FrameCommand Record/Execute). Default ON; =0 legacy Record path.
 bool NativeRender_DirectDrawPacketEnabled();

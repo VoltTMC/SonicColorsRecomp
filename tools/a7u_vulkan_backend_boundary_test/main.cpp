@@ -37,10 +37,21 @@ bool VkGx_ExecuteFrameCommand(const NativeRender::FrameCommand& cmd, std::string
 }
 bool VkGx_ExecuteFrame(const NativeRender::Frame&, std::string&) { return true; }
 bool VkGx_Draw(const GfxDrawBatch&, std::string&) { return true; }
+bool VkGx_DrawIndexedLive(GfxDrawBatch&, std::string&) { return true; }
+bool VkGx_DrawIndexedImmediate(const NativeDrawPacket&, std::string&) { return true; }
 bool VkGx_ClearEfb(int, int, int, int, float, float, float, float, float, bool, bool, std::string&)
 {
     return true;
 }
+
+// GfxNative flags/stats — unit test does not link gfx_direct.cpp.
+bool GfxNative_ImmediateFlushEnabled() { return false; }
+void GfxNative_NoteA181ImmediateHit() {}
+void GfxNative_NoteA181ImmediateMiss() {}
+bool GfxNative_PipeThinRefreshEnabled() { return false; }
+void GfxNative_NoteA183PipeThinRefresh() {}
+bool GfxNative_GxImmediateEnabled() { return false; }
+void GfxNative_NoteA187LiveDraw() {}
 bool VkGx_PresentXfb(int, int, int, int, std::string&) { return true; }
 bool VkGx_CopyEfbToTexture(const NativeEfbCopyRequest&, std::string&) { return true; }
 

@@ -8,5 +8,8 @@
 // Compatibility: assemble packet from an already-sealed GfxDrawBatch, then DrawPacket.
 bool VkGx_Draw(const GfxDrawBatch& batch, std::string& error);
 
+// A187: DX11 A4A-shaped — live GfxDrawBatch → draw without Seal/Assemble/retain tax.
+bool VkGx_DrawIndexedLive(GfxDrawBatch& batch, std::string& error);
+
 // Legacy GfxEfbCopyRequest adapter → NativeEfbCopyRequest.
 bool VkGx_CopyEfbToTexture(const GfxEfbCopyRequest& req, std::string& error);

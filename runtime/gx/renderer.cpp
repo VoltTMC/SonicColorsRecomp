@@ -956,17 +956,21 @@ static bool FlushVulkan()
     batch.pixelFormat = (uint8_t)NativeBP::PixelFormat();
     bool a140PrepHit = false;
     bool a160TexPartial = false; // reuse mat/pipe; rebuild tex maps only
+    bool a188TexReuse = false;   // A188: gens frozen — reuse tex only; rebuild mat/pipe live
 
     // A140: reuse last Flush prep when material/pipe/tex gens + scissor/offset BP match.
     // A160 (default): do not require XF *mem* gen — matrix churn is common between draws;
     // always FillVS + live viewport after a hit. Require xfRegGen so materialSnap XF regs stay valid.
     // TEV 0xE0–0xE7 do not bump NativeBP material gen — FillPSConstants still runs below.
     // Tex sticky requires VkGx_TexCacheValid for each RAM map (EFB maps force full prep).
+    // A188: NativeBP mat/pipe gens frozen — skip gen compare; reuse tex binds only and rebuild
+    // mat/pipe/keys from live BP (stale snap reuse would be incorrect).
     const uint64_t liveXfRegGen = NativeTransform::RegGeneration();
     const bool a160Flush = GfxNative_NestedFlushOptEnabled();
+    const bool a188 = GfxNative_BpGenSkipEnabled();
     if (GfxNative_NestedCpuOptEnabled() && s_a140FlushSticky.valid && !g_dbgNoDepth &&
-        s_a140FlushSticky.matGen == NativeBP::MaterialGeneration() &&
-        s_a140FlushSticky.pipeGen == NativeBP::PipelineGeneration() &&
+        (a188 || s_a140FlushSticky.matGen == NativeBP::MaterialGeneration()) &&
+        (a188 || s_a140FlushSticky.pipeGen == NativeBP::PipelineGeneration()) &&
         s_a140FlushSticky.bp20 == tl && s_a140FlushSticky.bp21 == br && s_a140FlushSticky.bp59 == so &&
         s_a140FlushSticky.components == s_batchComponents && s_a140FlushSticky.cullKey == cullKey &&
         (!a160Flush || s_a140FlushSticky.xfRegGen == liveXfRegGen) &&
@@ -993,7 +997,19 @@ static bool FlushVulkan()
                 }
             }
         }
-        if (texOk)
+        if (texOk && a188)
+        {
+            // Tex reuse only — mat/pipe rebuilt below from live BP.
+            usedMaps = s_a140FlushSticky.usedMaps;
+            batch.usedMaps = usedMaps;
+            std::memcpy(batch.tex, s_a140FlushSticky.tex, sizeof(batch.tex));
+            std::memcpy(texW, s_a140FlushSticky.texW, sizeof(texW));
+            std::memcpy(texH, s_a140FlushSticky.texH, sizeof(texH));
+            a188TexReuse = true;
+            GfxNative_NoteA140FlushPrepHit();
+            if (a160Flush) GfxNative_NoteA160FlushPrepFull();
+        }
+        else if (texOk)
         {
             // Keep live viewport/scissor/flip from XF+BP above; A160 always refills VS below.
             if (!a160Flush)
@@ -1024,7 +1040,7 @@ static bool FlushVulkan()
             GfxNative_NoteA140FlushPrepHit();
             if (a160Flush) GfxNative_NoteA160FlushPrepFull();
         }
-        else if (a160Flush)
+        else if (a160Flush && !a188)
         {
             // Tex gen churn or cache/EFB miss: keep sealed mat/pipe/keys; rebuild tex maps.
             batch.pipelineSnap = s_a140FlushSticky.pipelineSnap;
@@ -1047,8 +1063,9 @@ static bool FlushVulkan()
 
     if (!a140PrepHit)
     {
-        if (GfxNative_NestedCpuOptEnabled() && !a160TexPartial) GfxNative_NoteA140FlushPrepMiss();
-        if (a160Flush && !a160TexPartial && GfxNative_NestedCpuOptEnabled())
+        if (GfxNative_NestedCpuOptEnabled() && !a160TexPartial && !a188TexReuse)
+            GfxNative_NoteA140FlushPrepMiss();
+        if (a160Flush && !a160TexPartial && !a188TexReuse && GfxNative_NestedCpuOptEnabled())
             GfxNative_NoteA160FlushPrepMiss();
         FillVSConstants(batch.vs, &flipX, &flipY);
 
@@ -1059,6 +1076,7 @@ static bool FlushVulkan()
     // A91/A97: typed pipeline from NativeBP semantic state (no live g_gx.bp decode).
     // A111: reuse last Flush StateSnapshot when PipelineGeneration is unchanged
     // (NativeBP already rebuilds s_live.pipe only on pipeline-semantic BP deltas).
+    // A188: gens frozen — always take live PipelineSnap (A111 gen reuse would stale).
     static uint64_t s_flushPipeGen = 0;
     static NativePipeline::StateSnapshot s_flushPipeSnap{};
     static int s_pipeSnapReuse = -1;
@@ -1074,7 +1092,7 @@ static bool FlushVulkan()
         s_flushPipeSnap = batch.pipelineSnap;
         s_flushPipeGen = NativeBP::PipelineGeneration();
     }
-    else if (s_pipeSnapReuse && s_flushPipeSnap.sealed &&
+    else if (!a188 && s_pipeSnapReuse && s_flushPipeSnap.sealed &&
              NativeBP::PipelineGeneration() == s_flushPipeGen)
     {
         batch.pipelineSnap = s_flushPipeSnap;
@@ -1135,9 +1153,12 @@ static bool FlushVulkan()
         usedMaps |= 1u << ((batch.materialSnap.indOrder >> (6 * is)) & 7);
     if (batch.materialSnap.psNumTexGens == 0) usedMaps = 0;
     batch.usedMaps = usedMaps;
+    // A188 tex reuse only valid while TEV still references the same maps.
+    if (a188TexReuse && usedMaps != s_a140FlushSticky.usedMaps)
+        a188TexReuse = false;
     } // !a160TexPartial — mat/pipe already sealed from sticky
 
-    for (int m = 0; m < 8; m++)
+    for (int m = 0; !a188TexReuse && m < 8; m++)
     {
         if (!(usedMaps & (1u << m))) continue;
         uint32_t img0 = TexReg(m, 0x88, 0xA8);
@@ -1458,22 +1479,20 @@ static bool FlushVulkan()
     // Preserve A3x topology invalidation principle on the Vulkan path too.
     s_boundTopo = Topo::Invalid;
 
-    // A167: DX11-like — attempt thin whenever tex is not mid-rebuild. SubmitDraw rejects
-    // when mat/pipe/tex gens or shader/tex keys diverge from the last sealed packet.
-    // Tex-partial still needs SealTex on the full path.
-    // A181 (default): immediate Flush — SubmitDraw drops matGen thin gate, skips retain
-    // rebuild on thin hits, draws via VkGx_DrawIndexedImmediate. SCR_A181_IMMEDIATE_FLUSH=0
-    // restores A162 matGen+pipeGen + retain + VkGx_DrawPacket.
+    // A167/A181/A187: DX11-like Flush. A187 (default): live batch → VkGx_DrawIndexedLive
+    // (bypass sealed SubmitDraw). =0 restores A181/A162 SubmitDraw.
     batch.thinFlushCandidate = !a160TexPartial;
     batch.thinMatGen = NativeBP::MaterialGeneration();
     batch.thinPipeGen = NativeBP::PipelineGeneration();
     batch.thinTexGen = s_a140TexGen;
-    (void)GfxNative_ImmediateFlushEnabled(); // ensure A181 flag logged once with other EnsureFlags
+    (void)GfxNative_ImmediateFlushEnabled();
+    const bool a187 = GfxNative_GxImmediateEnabled();
 
     std::string err;
     const uint64_t tSubmit0 = freq ? Platform_PerfCounter() : 0;
-    // A7a: seal XF into host snapshot, then Vulkan records without reading g_gx.
-    if (!NativeRender_SubmitDraw(batch, err))
+    const bool drewOk =
+        a187 ? VkGx_DrawIndexedLive(batch, err) : NativeRender_SubmitDraw(batch, err);
+    if (!drewOk)
     {
         // A4d: device-lost latches; avoid flooding the log every draw.
         static bool s_loggedVkDrawFail = false;

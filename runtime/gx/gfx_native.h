@@ -153,6 +153,17 @@ void GfxNative_NoteA181ImmediateMiss();
 bool GfxNative_PipeThinRefreshEnabled();
 void GfxNative_NoteA183PipeThinRefresh();
 
+// A187: SCR_A187_GX_IMMEDIATE — DX11 A4A-shaped Flush: live batch → VkGx_DrawIndexedLive,
+// bypass sealed SubmitDraw Seal/Assemble/retain. Default OFF (mid≥60 gate not held);
+// =1 forces live path; sealed SubmitDraw remains the production default.
+bool GfxNative_GxImmediateEnabled();
+void GfxNative_NoteA187LiveDraw();
+
+// A188: when A187 on (or SCR_A188_BP_GEN_SKIP=1), NativeBP skips material/pipe generation
+// bumps; Flush rebuilds mat/pipe from live BP and may reuse tex sticky.
+bool GfxNative_BpGenSkipEnabled();
+void GfxNative_NoteA188BpGenSkip();
+
 // A165: SCR_A165_STICKY_VS_SKIP — on A160 full sticky prep, skip FillVSConstants when
 // XF mem generation matches the last FillVS (reuse prior vs/flip). Live viewport/scissor
 // still run; A166 may skip FillPS. Raises desc stickyFull via stable paramGeneration.
@@ -393,6 +404,8 @@ struct GfxNativeStats
     uint64_t a181ImmediateHit = 0;    // A181: immediate thin-shell reuse
     uint64_t a181ImmediateMiss = 0;   // A181: fell through to full seal
     uint64_t a183PipeThinRefresh = 0; // A183: pipeGen-only thin refresh
+    uint64_t a187LiveDraw = 0;        // A187: GX-immediate live draws
+    uint64_t a188BpGenSkip = 0;       // A188: skipped mat/pipe gen bumps
     uint64_t a173BpBurstRuns = 0;     // A173: GX_ApplyBpBurst invocations
     uint64_t a173BpBurstCmds = 0;     // A173: BP words applied in bursts
     uint64_t a173BpBurstPending = 0;  // A173: bursts that started with pending draw
