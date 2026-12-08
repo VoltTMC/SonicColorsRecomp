@@ -38,6 +38,8 @@ void Perf_OnOsSleepExit();
 void Perf_OnOsResumeEnter(uint32_t lr);
 // A155: OSWakeupThread enter (non-idle) — LR histogram under SCR_A151_TRACE.
 void Perf_OnOsWakeEnter(uint32_t lr);
+// A155: EventSet (fn_805393B8) enter — caller LR histogram under SCR_A151_TRACE.
+void Perf_OnEventSetEnter(uint32_t lr);
 void Perf_OnGxSyncBegin();
 void Perf_OnGxSyncEnd();
 // A142: SCR_A142_GUEST_FIFO_PROF=1 — exclusive time in GPFifo_Write* and typed enqueue.

@@ -1,11 +1,11 @@
 # Progress log
 
-## 2026-12-08 — A155: wake LR hist; Set Signal ~2/XFB in heavy
+## 2026-12-08 — A155: EventSet sites fire once per unique XFB
 
-**Direct `main`.** `A155-wake` under `SCR_A151_TRACE`: heavy shows
-`805393f0` (Event Set→Signal) and `8036a2fc` at **~2/XFB**; light omits
-`805393f0` from the top. A154 demote-drain / cond wake / `--fps 0` still
-**~20**. Next: outer `fn_805393B8` callers. Docs `A155_WAKE_LR.md`.
+**Direct `main`.** `A155-set`: heavy `80524360` / `80524c9c` / `80524f8c` /
+`805180cc` each **~1/XFB** (`fn_80524278` cluster). Wake `805393f0` ~2/XFB.
+A154 still **~20**. Next: what paces those Sets to three host fields. Docs
+`A155_WAKE_LR.md`.
 
 ## 2026-12-08 — A154: Thread-B phase burst + C demote-drain still ~20
 

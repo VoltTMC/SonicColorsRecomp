@@ -815,6 +815,18 @@ PPC_OVERRIDE(OSResumeThread)
     }
 }
 
+// A155: Event Set/Wait — caller LR hist under SCR_A151_TRACE (picture-complete).
+PPC_OVERRIDE(EventSet)
+{
+    Perf_OnEventSetEnter(ctx.lr);
+    PPC_ORIGINAL(EventSet);
+}
+
+PPC_OVERRIDE(EventWait)
+{
+    PPC_ORIGINAL(EventWait);
+}
+
 // A145: same decision, queues and OSSave/OSLoad as fn_80343140.
 // SCR_A145_SELECT_THREAD_OPT=0 uses that body.
 // A148: fn_80344080. Interrupts bracket the queue update. SelectThread runs

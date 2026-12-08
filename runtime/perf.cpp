@@ -583,6 +583,7 @@ static thread_local int t_sleepDepth = 0;
 static ViWaitLrSlot s_osSleepLr[kViWaitLrSlots];
 static ViWaitLrSlot s_osResumeLr[kViWaitLrSlots];
 static ViWaitLrSlot s_osWakeLr[kViWaitLrSlots];
+static ViWaitLrSlot s_eventSetLr[kViWaitLrSlots];
 
 void Perf_OnViWaitEnter(uint32_t lr)
 {
@@ -628,6 +629,13 @@ void Perf_OnOsWakeEnter(uint32_t lr)
     // Idle wakeup storm is counted elsewhere; only non-idle Signal/Wake LRs.
     if (lr >= 0x803EBF3Cu && lr < 0x803EBF54u) return;
     NoteLrSlot(s_osWakeLr, kViWaitLrSlots, lr, 0,
+               g_inGuestGap.load(std::memory_order_relaxed));
+}
+
+void Perf_OnEventSetEnter(uint32_t lr)
+{
+    if (!A151Trace()) return;
+    NoteLrSlot(s_eventSetLr, kViWaitLrSlots, lr, 0,
                g_inGuestGap.load(std::memory_order_relaxed));
 }
 
@@ -844,7 +852,9 @@ void Perf_LogStatus(double secs)
                 dump("A152-sleep", s_osSleepLr);
                 dump("A153-resume", s_osResumeLr);
                 dump("A155-wake", s_osWakeLr);
+                dump("A155-set", s_eventSetLr);
                 std::memset(s_osWakeLr, 0, sizeof(s_osWakeLr));
+                std::memset(s_eventSetLr, 0, sizeof(s_eventSetLr));
             }
             std::memset(s_fieldHist, 0, sizeof(s_fieldHist));
             s_viPcIdle = s_viPcOther = 0;

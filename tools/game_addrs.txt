@@ -21,6 +21,9 @@ OSWakeupThread               func 80343F80  # was fn_80343F80; wakes OSSleepThre
 # A153: GX worker self-suspend (fn_80607EB0 → 80608038). Resume is VI-tied.
 OSSuspendThread              func 80343D00
 OSResumeThread               func 80343A60
+# A155: event Set (flag + optional SignalCond). Heavy ~2 Signals/XFB at LR 805393f0.
+EventSet                     func 805393B8
+EventWait                    func 80539414
 OSExceptionTable             data 808F38EC
 # Frame pacing (fn_800126EC): steady-state addi r0,2 before VIGetRetraceCount wait loop
 FrameRateWait                code 80012774

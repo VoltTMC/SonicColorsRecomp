@@ -17,9 +17,24 @@ wakeups excluded). Evidence: `out/a154_phase/s3_wake_lr.log`.
 Light windows (~70 draws, unique ≈ 60) keep `80555e90` / `803412c4` high but
 do **not** show `805393f0` in the top slots.
 
+## EventSet caller LRs (`A155-set`)
+
+Heavy windows show four Set sites at **~1 per unique XFB** each
+(~61/window with hist 3≈62):
+
+| Caller LR | In function | Event offset |
+|---|---|---|
+| `80524360` | `fn_80524278` | `obj+0x3B8` (if `+0x568 & 4` clear) |
+| `80524c9c` | near `fn_80524B4C` path | `obj+0x390` |
+| `80524f8c` | same cluster | — |
+| `805180cc` | near `fn_80517xxx` | `obj+0x6C` |
+
+Light windows log `A155-set: none` in the top dump (Sets may be absent or
+below the slot cap). `8036a2fc` is GX PE-finish wake (`fn_8036A290`, SDA−0xA8F0),
+~2/XFB — matches `GXDrawDone`, not the three-field gate.
+
 ## Prior A154/A155 attempts (still ~20 unique)
 
 Demote-drain of Thread C, GX kick burst, cond-queue wake after C, and
-`--fps 0` FrameLoopWait skip all left hist **3**. Next: outer callers of
-`fn_805393B8` (Set) that produce `805393f0`, and whether that Set can fire
-once per host field when C’s three slices already fit.
+`--fps 0` FrameLoopWait skip all left hist **3**. Next: what paces
+`fn_80524278` / peers to once per three host fields.
