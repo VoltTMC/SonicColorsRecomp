@@ -486,6 +486,11 @@ bool SealXf(GfxDrawBatch& batch)
         batch.xfGeneration == s_xfSnapGen)
     {
         batch.xfmem = s_xfSnap;
+        // A164: snap already holds this gen — clear dirty so DrawPacket can skip XF upload
+        // when the GPU slot already recorded the same generation (Imm re-flush under same XF).
+        batch.xfDirty = false;
+        batch.xfDirtyBegin = 0;
+        batch.xfDirtyEnd = 0;
         s_stats.xfSealReuse++;
         return true;
     }

@@ -139,6 +139,8 @@ struct VkGxStats
     // A163: geom-only early entry (skip sh/tex/pipe resolve when CB sticky hot).
     uint64_t geomOnlyHit = 0;
     uint64_t geomOnlyMiss = 0;
+    // A164: skipped XF ring uploads when xfGeneration already matches last GPU slot.
+    uint64_t xfGenSkip = 0;
     uint64_t bindPipeSkip = 0;
     uint64_t bindVpSkip = 0;
     uint64_t bindScissorSkip = 0;
@@ -244,6 +246,11 @@ void VkGx_ResetStats();
 // is already hot for the same sealed Program*/Pipeline*. Default ON.
 bool VkGx_GeomOnlyDrawEnabled();
 void VkGx_LogA163Stats(const char* tag);
+
+// A164: SCR_A164_XF_GEN_SKIP — skip XF ring upload when xfGeneration matches last GPU slot.
+// Default ON. SealXf reuse also clears xfDirty for the same gen.
+bool VkGx_XfGenSkipEnabled();
+void VkGx_LogA164Stats(const char* tag);
 
 // A119: SCR_A119_VK_EXEC_OPT — skip FNV IR hashing when interned Program* unchanged. Default ON.
 bool VkGx_VkExecOptEnabled();

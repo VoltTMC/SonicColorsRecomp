@@ -2925,6 +2925,40 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A165: skip FillVS on A160 sticky when XF mem gen unchanged.
+    foreach(a165_t scr_a165_sticky_vs_skip_test
+                   scr_a165_defaults_on_test)
+        string(REPLACE "scr_" "" a165_dir "${a165_t}")
+        add_executable(${a165_t} EXCLUDE_FROM_ALL tools/${a165_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a165_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a165_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a165_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
+    # A164: skip XF ring upload when xfGeneration already on GPU.
+    foreach(a164_t scr_a164_xf_gen_skip_test
+                   scr_a164_defaults_on_test)
+        string(REPLACE "scr_" "" a164_dir "${a164_t}")
+        add_executable(${a164_t} EXCLUDE_FROM_ALL tools/${a164_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a164_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a164_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a164_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A163: VkGx geom-only early entry (skip sh/tex/pipe when sticky hot).
     foreach(a163_t scr_a163_geom_only_draw_test
                    scr_a163_defaults_on_test)

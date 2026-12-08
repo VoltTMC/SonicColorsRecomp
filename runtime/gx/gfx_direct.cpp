@@ -73,6 +73,7 @@ int s_nestedCpuOpt = -1;     // A140 SCR_A140_NESTED_CPU_OPT
 int s_nestedFlushOpt = -1;   // A160 SCR_A160_NESTED_FLUSH_OPT
 int s_decodeOpt = -1;        // A161 SCR_A161_DECODE_OPT
 int s_thinFlush = -1;        // A162 SCR_A162_THIN_FLUSH
+int s_stickyVsSkip = -1;     // A165 SCR_A165_STICKY_VS_SKIP
 int s_xfImmIdenticalSkip = -1;
 int s_xfImmFifoBeFuse = -1;
 int s_xfSealReuse = -1; // A109 SCR_A109_XF_SEAL_REUSE
@@ -299,6 +300,16 @@ void EnsureFlags()
                      "full Seal→Assemble→Record→Execute)");
         else
             LOG_INFO("A162: THIN_FLUSH=0 — full Seal→Assemble→Record→Execute SubmitDraw");
+    }
+    if (s_stickyVsSkip < 0)
+    {
+        const char* e = std::getenv("SCR_A165_STICKY_VS_SKIP");
+        s_stickyVsSkip = (e && e[0] == '0') ? 0 : 1;
+        if (s_stickyVsSkip)
+            LOG_INFO("A165: STICKY_VS_SKIP=1 (default) — on A160 sticky prep skip FillVS when XF "
+                     "mem gen unchanged (set SCR_A165_STICKY_VS_SKIP=0 to always FillVS)");
+        else
+            LOG_INFO("A165: STICKY_VS_SKIP=0 — always FillVS on A160 sticky hits");
     }
     if (s_xfImmIdenticalSkip < 0)
     {
@@ -907,6 +918,12 @@ bool GfxNative_ThinFlushEnabled()
     return s_thinFlush != 0;
 }
 
+bool GfxNative_StickyVsSkipEnabled()
+{
+    EnsureFlags();
+    return s_stickyVsSkip != 0;
+}
+
 bool GfxNative_XfImmIdenticalSkipEnabled()
 {
     EnsureFlags();
@@ -1143,6 +1160,13 @@ void GfxNative_LogStats(const char* tag)
                      nr.thinSealNs / 1e6, nr.thinExecNs / 1e6, nr.submitSealNs / 1e6,
                      nr.submitAssembleNs / 1e6, nr.submitRecordNs / 1e6, nr.submitExecNs / 1e6,
                      nr.drawsSubmitted);
+        }
+        {
+            const uint64_t vsOps = s.a165StickyVsSkip + s.a165StickyVsFill;
+            LOG_INFO("A165-{}: opt={} vsSkip={} vsFill={} vsSkipPct={:.1f}%",
+                     tag ? tag : "stats", GfxNative_StickyVsSkipEnabled() ? 1 : 0, s.a165StickyVsSkip,
+                     s.a165StickyVsFill,
+                     vsOps ? (100.0 * (double)s.a165StickyVsSkip / (double)vsOps) : 0.0);
         }
     }
     LOG_INFO("A104-{}: xfImmFlushCall={} xfImmFlushSkip={} xfImmInclusiveMs={:.1f}",
@@ -1528,6 +1552,20 @@ void GfxNative_NoteA161DecodeSlow(uint32_t vertCount)
     std::lock_guard lk(s_statsMu);
     s_stats.a161DecodeSlowDraws++;
     s_stats.a161DecodeSlowVerts += vertCount;
+}
+
+void GfxNative_NoteA165StickyVsSkip()
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a165StickyVsSkip++;
+}
+
+void GfxNative_NoteA165StickyVsFill()
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a165StickyVsFill++;
 }
 
 void GfxNative_NoteBpEmptyFlush(bool skipped)

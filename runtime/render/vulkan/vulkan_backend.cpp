@@ -395,6 +395,7 @@ int s_descParamGenSticky = -1; // SCR_A128_DESC_PARAM_GEN_STICKY
 int s_a136EarlySubmit = -1;    // SCR_A136_EARLY_DRAW_SUBMIT
 int s_a139NestedDrawOpt = -1;  // SCR_A139_NESTED_DRAW_OPT — default early chunk 128
 int s_geomOnlyDraw = -1;       // SCR_A163_GEOM_ONLY_DRAW
+int s_xfGenSkip = -1;          // SCR_A164_XF_GEN_SKIP
 uint32_t s_a136EarlyChunk = 512;
 uint32_t s_drawsInCb = 0;
 // A163: last successful draw's sealed IR pointers (CB-local; cleared with sticky).
@@ -815,6 +816,19 @@ static bool GeomOnlyDrawEnabled()
                      "hot for same Program*/Pipeline* (set SCR_A163_GEOM_ONLY_DRAW=0 to disable)");
     }
     return s_geomOnlyDraw != 0;
+}
+
+static bool XfGenSkipEnabled()
+{
+    if (s_xfGenSkip < 0)
+    {
+        const char* e = std::getenv("SCR_A164_XF_GEN_SKIP");
+        s_xfGenSkip = (e && e[0] == '0') ? 0 : 1;
+        if (s_xfGenSkip)
+            LOG_INFO("A164: XF_GEN_SKIP=1 (default) — skip XF ring upload when xfGeneration "
+                     "already matches last GPU slot (set SCR_A164_XF_GEN_SKIP=0 to disable)");
+    }
+    return s_xfGenSkip != 0;
 }
 
 static bool VkExecOptEnabled()
@@ -4540,7 +4554,14 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
 
     const uint64_t tXf0 = MonoNs();
     s_stats.xfStateLookups++;
-    if (packet.xfDirty || !s_xfUploaded)
+    // A164: skip forced re-upload when xfDirty but this generation is already on the GPU
+    // ring. SealXf reuse clears dirty for the common Imm re-flush case; gen-match covers
+    // dirty packets that still share s_xfLastGen (pointer rebound / partial seal).
+    const bool xfGenHit = XfGenSkipEnabled() && s_xfUploaded && packet.xfDirty &&
+                          packet.xfGeneration != 0 && packet.xfGeneration == s_xfLastGen;
+    if (xfGenHit)
+        s_stats.xfGenSkip++;
+    else if (packet.xfDirty || !s_xfUploaded)
     {
         std::string xfErr;
         if (!uploadXfSlot(packet, xfErr))
@@ -5634,6 +5655,7 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
         VkGx_LogA125Stats("present");
         VkGx_LogA128Stats("present");
         VkGx_LogA163Stats("present");
+        VkGx_LogA164Stats("present");
     }
     ResetFrameDescriptors();
     s_dynUboPos = 0;
@@ -5818,6 +5840,19 @@ void VkGx_LogA163Stats(const char* tag)
              s_stats.drawShaderNs / 1e6, s_stats.drawTexNs / 1e6, s_stats.drawPipeNs / 1e6,
              s_stats.drawXfNs / 1e6, s_stats.drawDescNs / 1e6, s_stats.drawCopyNs / 1e6,
              s_stats.drawRecordNsEx / 1e6, s_stats.drawEntryNs / 1e6, s_stats.draws);
+}
+
+bool VkGx_XfGenSkipEnabled() { return XfGenSkipEnabled(); }
+
+void VkGx_LogA164Stats(const char* tag)
+{
+    const uint64_t xfOps = s_stats.xfUploads + s_stats.xfGenSkip + s_stats.xfCleanSkips;
+    LOG_INFO("A164-{}: opt={} xfGenSkip={} xfUp={} xfClean={} xfGenSkipPct={:.1f}% "
+             "xfMemcpyMs={:.1f} xfMs={:.1f} draws={}",
+             tag ? tag : "stats", XfGenSkipEnabled() ? 1 : 0, s_stats.xfGenSkip, s_stats.xfUploads,
+             s_stats.xfCleanSkips,
+             xfOps ? (100.0 * (double)s_stats.xfGenSkip / (double)xfOps) : 0.0,
+             s_stats.xfMemcpyNs / 1e6, s_stats.drawXfNs / 1e6, s_stats.draws);
 }
 
 bool VkGx_VkExecOptEnabled() { return VkExecOptEnabled(); }

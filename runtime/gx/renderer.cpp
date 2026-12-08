@@ -1365,8 +1365,32 @@ static bool FlushVulkan()
     } // !a140PrepHit
 
     // A160: full sticky hit kept live viewport; refill VS (proj/materials) from current XF.
+    // A165: when XF mem generation is unchanged since the last FillVS, reuse prior vs/flip
+    // (paramGeneration stays stable → more A128 desc stickyFull). FillPS still always runs.
     if (a140PrepHit && a160Flush)
-        FillVSConstants(batch.vs, &flipX, &flipY);
+    {
+        static uint64_t s_a165LastVsXfGen = 0;
+        static VSConstants s_a165LastVs{};
+        static float s_a165FlipX = 1.0f, s_a165FlipY = 1.0f;
+        static bool s_a165VsValid = false;
+        if (GfxNative_StickyVsSkipEnabled() && s_a165VsValid && s_a165LastVsXfGen == s_xfGeneration)
+        {
+            batch.vs = s_a165LastVs;
+            flipX = s_a165FlipX;
+            flipY = s_a165FlipY;
+            GfxNative_NoteA165StickyVsSkip();
+        }
+        else
+        {
+            FillVSConstants(batch.vs, &flipX, &flipY);
+            s_a165LastVs = batch.vs;
+            s_a165FlipX = flipX;
+            s_a165FlipY = flipY;
+            s_a165LastVsXfGen = s_xfGeneration;
+            s_a165VsValid = true;
+            GfxNative_NoteA165StickyVsFill();
+        }
+    }
 
     s_xfDirty = false;
     s_xfDirtyBegin = 0;

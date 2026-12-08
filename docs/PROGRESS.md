@@ -1,5 +1,17 @@
 # Progress log
 
+## 2026-12-08 — A164+A165: XF gen skip + sticky FillVS skip
+
+**Direct `main`.** `SCR_A164_XF_GEN_SKIP`: SealXf reuse clears `xfDirty`;
+DrawPacket skips XF upload when dirty but `xfGeneration == s_xfLastGen`.
+`SCR_A165_STICKY_VS_SKIP`: on A160 sticky prep, skip `FillVSConstants` when XF
+mem gen matches last FillVS. Matched a5q/scale3 RTX: vsSkipPct **23.1%**;
+xfGenSkipPct **0.0%**; stickyFullPct **37.9%**;
+drawMs **10307.7** descMs **1334.1** xfMs **2197.2**;
+heavy `unique_xfb` ~19 — no 60 claim. Docs `A164_XF_GEN_SKIP.md`,
+`A165_STICKY_VS_SKIP.md`. Tests `scr_a164_*`/`scr_a165_*` (Linux+Wine).
+Evidence `out/a154_phase/s3_a164_*`. **Next:** `copyMs`/`recMs` if still gated.
+
 ## 2026-12-08 — A163: VkGx geom-only early entry (skip sh/tex/pipe when sticky)
 
 **Direct `main`.** `SCR_A163_GEOM_ONLY_DRAW` default ON: when CB sticky shader /

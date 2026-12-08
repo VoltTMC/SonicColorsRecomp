@@ -118,6 +118,14 @@ void GfxNative_NoteA161DecodeSlow(uint32_t vertCount);
 // =0 restores full Seal→Assemble→Record→Execute. Clear/EFB/XFB stay on FrameCommand.
 bool GfxNative_ThinFlushEnabled();
 
+// A165: SCR_A165_STICKY_VS_SKIP — on A160 full sticky prep, skip FillVSConstants when
+// XF mem generation matches the last FillVS (reuse prior vs/flip). Live viewport/scissor
+// and FillPSConstants still run. Raises desc stickyFull via stable paramGeneration.
+// Default ON; =0 always FillVS on A160 sticky hits.
+bool GfxNative_StickyVsSkipEnabled();
+void GfxNative_NoteA165StickyVsSkip();
+void GfxNative_NoteA165StickyVsFill();
+
 // A107: SCR_A107_XF_IMM_IDENTICAL_SKIP — Imm XF (FIFO 0x10 + typed ApplyXf) early-outs when
 // NativeTransform already holds the payload (memcmp): no Flush, no WriteWords, no OnXF
 // (A5i parity). Also aligns typed ApplyXf empty Flush with A104. Default ON; =0 restores
@@ -332,6 +340,8 @@ struct GfxNativeStats
     uint64_t a160FlushPrepMiss = 0;   // A160: full Flush prep under A160 accounting
     uint64_t a161DecodeFastVerts = 0; // A161: specialised packed decode verts
     uint64_t a161DecodeFastDraws = 0;
+    uint64_t a165StickyVsSkip = 0; // A165: FillVS skipped (XF gen stable)
+    uint64_t a165StickyVsFill = 0; // A165: FillVS ran on A160 sticky hit
     uint64_t a161DecodeSlowVerts = 0; // A161: general DecodeInto packed path
     uint64_t a161DecodeSlowDraws = 0;
     uint64_t bpEmptyFlushCall = 0;    // A122: Render_Flush entered from GX_ApplyBpWord
