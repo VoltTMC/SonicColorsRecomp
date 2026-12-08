@@ -29,6 +29,11 @@ int Perf_HostFpsCap();
 void Perf_OnViSpinSample(bool spinning);   // called from VIGetRetraceCount override
 // FrameLoopWait post-EQ VI barriers (flush / next-retrace); skipped=true when uncapped bypasses.
 void Perf_OnViPostWaitSample(bool skipped);
+// A152: VIWaitNextRetrace / OSSleepThread enter/exit — LR histograms (gap vs in-wait).
+void Perf_OnViWaitEnter(uint32_t lr);
+void Perf_OnViWaitExit();
+void Perf_OnOsSleepEnter(uint32_t lr);
+void Perf_OnOsSleepExit();
 void Perf_OnGxSyncBegin();
 void Perf_OnGxSyncEnd();
 // A142: SCR_A142_GUEST_FIFO_PROF=1 — exclusive time in GPFifo_Write* and typed enqueue.

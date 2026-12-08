@@ -478,6 +478,81 @@ PPC_OVERRIDE(VIFlushAndWait)
 
 // Keep SDK OSSleepThread path (SelectThread + ISR callbacks). Host-backed VIWait
 // repeatedly wedged boot at xfb=0. Uncapped FrameLoopWait still skips.
+//
+// A152 (opt-in SCR_A152_RENDER_VI_BURST=1): dense render VIWaits
+// (LR 8063A4E8 / 8063A218, last XFB ≥800 draws) may take up to two synthetic
+// retraces (SDA count + callbacks + VI-queue wake) per unique XFB, then one
+// real sleep. Measured: still three host fields per heavy XFB (~20 unique/s).
+// Default off. FrameLoopWait (LR 800127d0) and g_viFieldCount stay real 60 Hz.
+static bool RenderViBurstEnabled()
+{
+    static int s = -1;
+    if (s < 0)
+    {
+        // Default off: synthetic retrace + progress budget still leaves heavy
+        // Tropical Resort on 3 fields/XFB (~20 unique). Opt-in for experiments.
+        const char* e = std::getenv("SCR_A152_RENDER_VI_BURST");
+        s = (e && e[0] && e[0] != '0') ? 1 : 0;
+    }
+    return s != 0;
+}
+
+// Only the gap-dominating render wait (fn_8063A4C8). 8063A450 already returns
+// cheaply every field; sharing one phase counter with it desynchronized sleeps.
+static bool IsRenderViWaitLr(uint32_t lr)
+{
+    return lr == 0x8063A4E8u || lr == 0x8063A218u;
+}
+
+// Synthetic retrace side-effects for a skipped render VIWait: bump the guest
+// SDA field count (what render phases read), run pre/post callbacks, and wake
+// other VI-queue waiters. Host g_viFieldCount / VI timer stay untouched so
+// FrameLoopWait and guest_vi_hz remain real 60 Hz.
+static void SyntheticRetraceForRenderSkip(PPCContext& ctx, uint8_t* base, uint32_t sda)
+{
+    if (!SdaOk(sda)) return;
+    const uint32_t countEa = sda - 22868u; // SDA−0xA6AC
+    const uint32_t count = ld32n(base, countEa) + 1u;
+    st32n(base, countEa, count);
+    const uint32_t pre = ld32n(base, sda - 22912u);  // SDA−0xA680
+    const uint32_t post = ld32n(base, sda - 22916u); // SDA−0xA67C
+    const uint32_t save3 = ctx.r[3];
+    const uint32_t saveLr = ctx.lr;
+    if (pre)
+    {
+        ctx.r[3] = count;
+        ctx.lr = 0x8035239Cu;
+        ppc_call_indirect(ctx, base, pre);
+    }
+    if (post)
+    {
+        ctx.r[3] = count;
+        ctx.lr = 0x80352784u;
+        ppc_call_indirect(ctx, base, post);
+    }
+    const uint32_t queue = sda - 22904u; // VI wait queue (A100)
+    if (SchedOptEnabled())
+    {
+        const uint32_t enabled = PrioOptEnabled() ? DisableEe(ctx, base)
+                                                  : (ppc::fn_8033FE10(ctx, base), ctx.r[3]);
+        GuestOs_WakeupQueue(base, queue, sda, kGuestRunQueueBase);
+        if (PrioOptEnabled())
+            RestoreEe(ctx, base, enabled);
+        else
+        {
+            ctx.r[3] = enabled;
+            ppc::fn_8033FE50(ctx, base);
+        }
+    }
+    else
+    {
+        ctx.r[3] = queue;
+        PPC_ORIGINAL(OSWakeupThread);
+    }
+    ctx.r[3] = save3;
+    ctx.lr = saveLr;
+}
+
 PPC_OVERRIDE(VIWaitNextRetrace)
 {
     if (ctx.r[13])
@@ -491,8 +566,50 @@ PPC_OVERRIDE(VIWaitNextRetrace)
     }
     A100_OnViWaitEnter(/*hostBacked=*/false, /*uncappedSkip=*/false);
     Perf_OnViPostWaitSample(false);
+    const uint32_t lr = ctx.lr;
+    if (RenderViBurstEnabled() && IsRenderViWaitLr(lr) && Perf_LastXfbDraws() >= 800)
+    {
+        // Up to two synthetic retraces (SDA count + callbacks + VI-queue wake)
+        // per unique XFB so three render stages can finish inside one host
+        // field. A third wait is a real sleep. Always-skip softlocked at the
+        // first ≥800-draw window; the XFB counter re-arms the budget.
+        static uint64_t s_armXfb = ~0ull;
+        static uint32_t s_synthLeft = 0;
+        const uint64_t xfb = Perf_XfbFrameIndex();
+        if (xfb != s_armXfb)
+        {
+            s_armXfb = xfb;
+            s_synthLeft = 2;
+        }
+        if (s_synthLeft > 0)
+        {
+            --s_synthLeft;
+            SyntheticRetraceForRenderSkip(ctx, base, ctx.r[13] ? ctx.r[13] : g_viGuestSda);
+            YieldGuestThreads(ctx, base);
+            Perf_OnViWaitEnter(lr);
+            Perf_OnViWaitExit();
+            A100_OnViWaitExit();
+            return;
+        }
+        Perf_OnViWaitEnter(lr);
+        PPC_ORIGINAL(VIWaitNextRetrace);
+        Perf_OnViWaitExit();
+        // Real field passed with no new XFB yet — allow two more synthetics.
+        s_synthLeft = 2;
+        A100_OnViWaitExit();
+        return;
+    }
+    Perf_OnViWaitEnter(lr);
     PPC_ORIGINAL(VIWaitNextRetrace);
+    Perf_OnViWaitExit();
     A100_OnViWaitExit();
+}
+
+PPC_OVERRIDE(OSSleepThread)
+{
+    Perf_OnOsSleepEnter(ctx.lr);
+    PPC_ORIGINAL(OSSleepThread);
+    Perf_OnOsSleepExit();
 }
 
 // A145: same decision, queues and OSSave/OSLoad as fn_80343140.

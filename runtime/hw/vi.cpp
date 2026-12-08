@@ -115,8 +115,13 @@ static void OnEvent(uint64_t absHl, int64_t)
     UpdateInterrupts();
     // A100: mirror host field into guest SDA retrace (r13−22868) so VIWaitNextRetrace's
     // post-wake compare and any direct SDA readers stay coherent when the guest ISR lags.
+    // A152 may bump this count on skipped render VIWaits; never move it backwards.
     if (field && g_viGuestSda >= 0x80000000u && g_viGuestSda < 0x81800000u)
-        Write32(g_viGuestSda - 22868, g_viFieldCount);
+    {
+        const uint32_t cur = Read32(g_viGuestSda - 22868);
+        if (g_viFieldCount > cur)
+            Write32(g_viGuestSda - 22868, g_viFieldCount);
+    }
     if (field || di)
         A100_OnViRetrace(g_viFieldCount, di);
     ScheduleNext();

@@ -538,6 +538,80 @@ static uint32_t s_viSinceXfb = 0;
 static uint32_t s_fieldHist[9]{};
 static uint32_t s_viPcIdle = 0, s_viPcOther = 0;
 
+// A152: VIWaitNextRetrace / OSSleepThread by return address (gap vs in-FrameLoopWait).
+struct ViWaitLrSlot
+{
+    uint32_t lr = 0;
+    uint64_t n = 0;
+    uint64_t ns = 0;
+    uint64_t gapN = 0;
+    uint64_t gapNs = 0;
+};
+static constexpr int kViWaitLrSlots = 12;
+static ViWaitLrSlot s_viWaitLr[kViWaitLrSlots];
+
+static void NoteLrSlot(ViWaitLrSlot* slots, int nslots, uint32_t lr, uint64_t dt, int inGap)
+{
+    int free = -1;
+    for (int i = 0; i < nslots; i++)
+    {
+        if (slots[i].lr == lr)
+        {
+            slots[i].n++;
+            slots[i].ns += dt;
+            if (inGap) { slots[i].gapN++; slots[i].gapNs += dt; }
+            return;
+        }
+        if (free < 0 && slots[i].lr == 0) free = i;
+    }
+    if (free >= 0)
+    {
+        slots[free].lr = lr;
+        slots[free].n = 1;
+        slots[free].ns = dt;
+        if (inGap) { slots[free].gapN = 1; slots[free].gapNs = dt; }
+    }
+}
+
+// Nested enter/exit so VIWait → OSSleepThread does not clobber peer fibers' timing.
+static constexpr int kWaitDepth = 4;
+struct WaitFrame { uint32_t lr; uint64_t t0; int inGap; };
+static thread_local WaitFrame t_viStack[kWaitDepth];
+static thread_local int t_viDepth = 0;
+static thread_local WaitFrame t_sleepStack[kWaitDepth];
+static thread_local int t_sleepDepth = 0;
+static ViWaitLrSlot s_osSleepLr[kViWaitLrSlots];
+
+void Perf_OnViWaitEnter(uint32_t lr)
+{
+    if (!A151Trace()) return;
+    if (t_viDepth >= kWaitDepth) return;
+    t_viStack[t_viDepth++] = { lr, Now(), g_inGuestGap.load(std::memory_order_relaxed) };
+}
+
+void Perf_OnViWaitExit()
+{
+    if (!A151Trace() || t_viDepth <= 0) return;
+    const WaitFrame f = t_viStack[--t_viDepth];
+    NoteLrSlot(s_viWaitLr, kViWaitLrSlots, f.lr, Now() - f.t0, f.inGap);
+}
+
+void Perf_OnOsSleepEnter(uint32_t lr)
+{
+    if (!A151Trace()) return;
+    if (t_sleepDepth >= kWaitDepth) return;
+    t_sleepStack[t_sleepDepth++] = { lr, Now(), g_inGuestGap.load(std::memory_order_relaxed) };
+}
+
+void Perf_OnOsSleepExit()
+{
+    if (!A151Trace() || t_sleepDepth <= 0) return;
+    const WaitFrame f = t_sleepStack[--t_sleepDepth];
+    // Skip VIWait's own sleep (lr 80353388) — already in A152-viwait.
+    if (f.lr == 0x80353388u) return;
+    NoteLrSlot(s_osSleepLr, kViWaitLrSlots, f.lr, Now() - f.t0, f.inGap);
+}
+
 void Perf_OnViField()
 {
     if (!A151Trace() || !g_base) return;
@@ -726,6 +800,30 @@ void Perf_LogStatus(double secs)
                      nd ? (dDraw / 1e6) / xfb : 0.0, nd,
                      ne ? (dEfb / 1e6) / xfb : 0.0, ne,
                      np ? (dPres / 1e6) / xfb : 0.0, np);
+            {
+                const double invFreq = Freq() ? (1000.0 / (double)Freq()) : 0.0;
+                auto dump = [&](const char* tag, ViWaitLrSlot* src) {
+                    ViWaitLrSlot top[kViWaitLrSlots];
+                    std::memcpy(top, src, sizeof(top));
+                    std::memset(src, 0, sizeof(ViWaitLrSlot) * kViWaitLrSlots);
+                    for (int a = 0; a < kViWaitLrSlots; a++)
+                        for (int b = a + 1; b < kViWaitLrSlots; b++)
+                            if (top[b].gapNs > top[a].gapNs ||
+                                (top[b].gapNs == top[a].gapNs && top[b].ns > top[a].ns))
+                                std::swap(top[a], top[b]);
+                    std::string line;
+                    for (int i = 0; i < 6; i++)
+                    {
+                        if (!top[i].lr) continue;
+                        line += std::format(" lr={:08x} n={} {:.1f}ms gapN={} gapMs={:.1f}",
+                                            top[i].lr, top[i].n, top[i].ns * invFreq,
+                                            top[i].gapN, top[i].gapNs * invFreq);
+                    }
+                    LOG_INFO("{}:{}", tag, line.empty() ? " none" : line);
+                };
+                dump("A152-viwait", s_viWaitLr);
+                dump("A152-sleep", s_osSleepLr);
+            }
             std::memset(s_fieldHist, 0, sizeof(s_fieldHist));
             s_viPcIdle = s_viPcOther = 0;
         }

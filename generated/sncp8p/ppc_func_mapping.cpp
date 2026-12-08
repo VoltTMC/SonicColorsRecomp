@@ -38529,7 +38529,7 @@ static const PPCFunc Originals[] = {
 	fn_80354530_impl,   // VIGetRetraceCount
 	fn_80354320_impl,   // VIFlushAndWait
 	fn_80353360_impl,   // VIWaitNextRetrace
-	nullptr,   // OSSleepThread
+	fn_80343E90_impl,   // OSSleepThread
 	fn_80343F80_impl,   // OSWakeupThread
 	nullptr,   // OSExceptionTable
 	nullptr,   // FrameRateWait
@@ -38601,9 +38601,9 @@ static const PPCFunc Originals[] = {
 	fn_8036C5C0_impl,   // GXLoadTexObjPreLoaded
 	fn_8036C730_impl,   // GXLoadTexObj
 	fn_8036C7C0_impl,   // GXLoadTlut
-	nullptr,   // SelectThread (host calls fn_80343140_impl directly)
-	nullptr,   // OSSetThreadPriority (host calls fn_80344080_impl directly)
-	nullptr,   // OSChangeThreadPriority (host calls fn_80342F40_impl directly)
+	fn_80343140_impl,   // SelectThread
+	fn_80344080_impl,   // OSSetThreadPriority
+	fn_80342F40_impl,   // OSChangeThreadPriority
 };
 
 // this release's g_ppcDelta

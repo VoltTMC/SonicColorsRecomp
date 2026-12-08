@@ -1,5 +1,16 @@
 # Progress log
 
+## 2026-12-08 — A152: render VIWait burst does not move unique XFB/s
+
+**Direct `main`.** A152 LR traces: heavy gap is render `VIWait` (`8063a4e8`)
+plus main in `fn_80341430` (`803414e0`). Tried tight/phase burst, VI callbacks,
+soft `g_viFieldCount`, always-skip (softlock), and XFB-budgeted synthetic
+retrace (SDA bump + callbacks + VI-queue wake). Unique XFB/s stays **~20**;
+fields/XFB hist stays **3**. Soft count only inflates `guest_vi_hz`. Not a
+software-retrace gate. `SCR_A152_RENDER_VI_BURST` defaults **off**. Trace
+hooks stay under `SCR_A151_TRACE`. Next lead: cond signal at `803414e0`.
+Docs `A152_RENDER_VI_BURST.md`.
+
 ## 2026-12-07 — A151: heavy pictures land on the third VI field
 
 **Direct `main`.** `a5q` heavy windows (about 2300 draws/XFB) count exactly
