@@ -1380,6 +1380,9 @@ static bool FlushVulkan()
     // Preserve A3x topology invalidation principle on the Vulkan path too.
     s_boundTopo = Topo::Invalid;
 
+    // A162: full sticky prep only (tex-partial stays on full Seal→Assemble path).
+    batch.thinFlushCandidate = a140PrepHit && !a160TexPartial;
+
     std::string err;
     const uint64_t tSubmit0 = freq ? Platform_PerfCounter() : 0;
     // A7a: seal XF into host snapshot, then Vulkan records without reading g_gx.

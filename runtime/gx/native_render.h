@@ -51,6 +51,11 @@ struct NativeRenderStats
     uint64_t submitAssembleNs = 0;
     uint64_t submitRecordNs = 0;
     uint64_t submitExecNs = 0;    // VkGx_ExecuteFrameCommand wall (incl. recording)
+    // A162: thin SubmitDraw (geom/xf/cmd seal + packet patch + direct VkGx_DrawPacket)
+    uint64_t thinHit = 0;
+    uint64_t thinMiss = 0;
+    uint64_t thinSealNs = 0; // exclusive SealGeom/Xf/Cmd + in-place patch/retain
+    uint64_t thinExecNs = 0; // exclusive VkGx_DrawPacket on thin path
     uint64_t sealXfNs = 0;        // A110: exclusive SealXf
     uint64_t sealGeomNs = 0;
     uint64_t sealCmdNs = 0;  // A115: SealDrawCommand exclusive

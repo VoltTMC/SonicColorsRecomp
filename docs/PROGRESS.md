@@ -1,5 +1,18 @@
 # Progress log
 
+## 2026-12-08 — A162: thin Vulkan Flush (sticky SubmitDraw → direct DrawPacket)
+
+**Direct `main`.** `SCR_A162_THIN_FLUSH` default ON: when A140 full sticky prep
+(not A160 tex-partial) and LastDrawPacket identity still matches, SealGeom/Xf/Cmd
+only, in-place packet patch + A116 retain, `VkGx_DrawPacket` direct (skip
+Assemble/Record/ExecuteFrameCommand). Matched a5q/scale3 RTX: **thinPct 100%** on
+candidates (`thinHit` ≈ A160 full); sticky host seal/assemble/record cut into
+`thinSealMs` (~0.5 µs/draw) vs full path; `thinExecMs` still dominates. Heavy
+`unique_xfb` still **~20–22** (A161 ~20–23); heavy `GXDrawDone` still **~21–24 ms**
+class — no 60 unique claim. Docs `A162_THIN_VULKAN_FLUSH.md`. Tests `scr_a162_*`
+(Linux+Wine). Evidence `out/a154_phase/s3_a162_*`. **Next:** VkGx geom-only early
+entry inside `VkGx_DrawPacket` (`thinExecMs` / `execMs` bucket).
+
 ## 2026-12-08 — A161: vertex decode memset skip + specialised simple packed path
 
 **Direct `main`.** `SCR_A161_DECODE_OPT` default ON: skip redundant PackedSink

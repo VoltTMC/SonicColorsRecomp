@@ -72,6 +72,7 @@ int s_tevOnBpFast = -1;      // A137 SCR_A137_TEV_ONBP_FAST
 int s_nestedCpuOpt = -1;     // A140 SCR_A140_NESTED_CPU_OPT
 int s_nestedFlushOpt = -1;   // A160 SCR_A160_NESTED_FLUSH_OPT
 int s_decodeOpt = -1;        // A161 SCR_A161_DECODE_OPT
+int s_thinFlush = -1;        // A162 SCR_A162_THIN_FLUSH
 int s_xfImmIdenticalSkip = -1;
 int s_xfImmFifoBeFuse = -1;
 int s_xfSealReuse = -1; // A109 SCR_A109_XF_SEAL_REUSE
@@ -287,6 +288,17 @@ void EnsureFlags()
                      "to disable)");
         else
             LOG_INFO("A161: DECODE_OPT=0 — general DecodeInto + per-vert memset");
+    }
+    if (s_thinFlush < 0)
+    {
+        const char* e = std::getenv("SCR_A162_THIN_FLUSH");
+        s_thinFlush = (e && e[0] == '0') ? 0 : 1;
+        if (s_thinFlush)
+            LOG_INFO("A162: THIN_FLUSH=1 (default) — sticky Flush prep → SealGeom/Xf/Cmd + in-place "
+                     "LastDrawPacket patch + direct VkGx_DrawPacket (set SCR_A162_THIN_FLUSH=0 for "
+                     "full Seal→Assemble→Record→Execute)");
+        else
+            LOG_INFO("A162: THIN_FLUSH=0 — full Seal→Assemble→Record→Execute SubmitDraw");
     }
     if (s_xfImmIdenticalSkip < 0)
     {
@@ -889,6 +901,12 @@ bool GfxNative_DecodeOptEnabled()
     return s_decodeOpt != 0;
 }
 
+bool GfxNative_ThinFlushEnabled()
+{
+    EnsureFlags();
+    return s_thinFlush != 0;
+}
+
 bool GfxNative_XfImmIdenticalSkipEnabled()
 {
     EnsureFlags();
@@ -1114,6 +1132,18 @@ void GfxNative_LogStats(const char* tag)
                  s.a161DecodeFastVerts, s.a161DecodeSlowDraws, s.a161DecodeSlowVerts,
                  a161Verts ? (100.0 * (double)s.a161DecodeFastVerts / (double)a161Verts) : 0.0,
                  s.catNs[(size_t)GfxDecodeCat::Draw] / 1e6);
+        {
+            const NativeRenderStats& nr = NativeRender_Stats();
+            const uint64_t thinOps = nr.thinHit + nr.thinMiss;
+            LOG_INFO("A162-{}: opt={} thinHit={} thinMiss={} thinPct={:.1f}% thinSealMs={:.1f} "
+                     "thinExecMs={:.1f} submitSealMs={:.1f} assembleMs={:.1f} recordMs={:.1f} "
+                     "execMs={:.1f} draws={}",
+                     tag ? tag : "stats", GfxNative_ThinFlushEnabled() ? 1 : 0, nr.thinHit, nr.thinMiss,
+                     thinOps ? (100.0 * (double)nr.thinHit / (double)thinOps) : 0.0,
+                     nr.thinSealNs / 1e6, nr.thinExecNs / 1e6, nr.submitSealNs / 1e6,
+                     nr.submitAssembleNs / 1e6, nr.submitRecordNs / 1e6, nr.submitExecNs / 1e6,
+                     nr.drawsSubmitted);
+        }
     }
     LOG_INFO("A104-{}: xfImmFlushCall={} xfImmFlushSkip={} xfImmInclusiveMs={:.1f}",
              tag ? tag : "stats", s.xfImmFlushCall, s.xfImmFlushSkip,

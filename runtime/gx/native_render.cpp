@@ -44,6 +44,7 @@ int s_matSlotFast = -1;  // SCR_A114_MAT_SLOT_FAST (default on)
 int s_sealOpt = -1;      // SCR_A115_SEAL_OPT (default on)
 int s_packetCopyOpt = -1; // SCR_A117_PACKET_COPY_OPT (default on)
 int s_matSealOpt = -1;    // SCR_A118_MATERIAL_SEAL_OPT (default on)
+int s_thinFlush = -1;     // SCR_A162_THIN_FLUSH (default on)
 
 bool XfSealReuseEnabled()
 {
@@ -144,6 +145,30 @@ bool MatSealOptEnabled()
         s_matSealOpt = (e && e[0] == '0') ? 0 : 1;
     }
     return s_matSealOpt != 0;
+}
+
+bool ThinFlushEnabled()
+{
+    if (s_thinFlush < 0)
+    {
+        const char* e = std::getenv("SCR_A162_THIN_FLUSH");
+        s_thinFlush = (e && e[0] == '0') ? 0 : 1;
+    }
+    return s_thinFlush != 0;
+}
+
+// A162: usedMaps + tex key/contentHash identity (sticky Flush already validated cache).
+bool ThinTexKeyMatches(const NativeDrawPacket& pkt, const GfxDrawBatch& batch)
+{
+    if (pkt.usedMaps != batch.usedMaps) return false;
+    for (int i = 0; i < 8; i++)
+    {
+        if (!(batch.usedMaps & (1u << i))) continue;
+        if (pkt.tex[i].use != batch.tex[i].use || pkt.tex[i].key != batch.tex[i].key ||
+            pkt.tex[i].contentHash != batch.tex[i].contentHash)
+            return false;
+    }
+    return true;
 }
 
 // A117: cheap tex identity for LastDrawPacket payload skip (not full GfxTexBind memcmp).
@@ -2162,10 +2187,207 @@ bool NativeRender_DrawPacketIsComplete(const NativeDrawPacket& packet)
 
 const NativeDrawPacket& NativeRender_LastDrawPacket() { return s_lastPacket; }
 
+namespace
+{
+bool ThinPacketStableValid(const NativeDrawPacket& pkt)
+{
+    if (!pkt.sealed || pkt.indexCount == 0) return false;
+    if (!pkt.pipeline || !pkt.shader || !pkt.resourceLayout || !pkt.renderTarget ||
+        !pkt.renderTarget->sealed || !pkt.resourceBindings.sealed || !pkt.resourceRetains.sealed)
+        return false;
+    if (pkt.resourceBindings.layout != pkt.resourceLayout) return false;
+    const NativeRenderTarget::Target* live = NativeRenderTarget::CurrentPrimary();
+    if (!live || live->generation != pkt.renderTarget->generation) return false;
+    return true;
+}
+
+// A162: refresh shaderParams from live vs/ps using A112/A118 sticky reuse.
+void ThinRefreshShaderParams(GfxDrawBatch& batch, NativeDrawPacket& pkt)
+{
+    const bool matOpt = MatSealOptEnabled();
+    bool reused = false;
+    if (MatMissReuseEnabled())
+    {
+        if (matOpt)
+        {
+            const MaterialSlot& prev = s_matSlots[(s_matWrite + 1u) % 2u];
+            if (prev.hasShaderParams &&
+                std::memcmp(&batch.vs, &prev.vs, sizeof(VSConstants)) == 0 &&
+                std::memcmp(&batch.ps, &prev.ps, sizeof(PSConstants)) == 0)
+            {
+                pkt.shaderParams = prev.shaderParams;
+                pkt.paramGeneration = prev.paramGeneration;
+                reused = true;
+            }
+        }
+        else if (s_stickyMatParams.valid &&
+                 std::memcmp(&batch.vs, &s_stickyMatParams.vs, sizeof(VSConstants)) == 0 &&
+                 std::memcmp(&batch.ps, &s_stickyMatParams.ps, sizeof(PSConstants)) == 0)
+        {
+            pkt.shaderParams = s_stickyMatParams.params;
+            pkt.paramGeneration = s_stickyMatParams.paramGeneration;
+            reused = true;
+        }
+    }
+    if (!reused)
+    {
+        NativeShader::FromLegacyConstantsInto(batch.vs, batch.ps, pkt.shaderParams, matOpt);
+        pkt.paramGeneration = ++s_paramContentGen;
+        if (matOpt) s_stats.matParamBulkCopy++;
+        else
+        {
+            s_stickyMatParams.vs = batch.vs;
+            s_stickyMatParams.ps = batch.ps;
+            s_stickyMatParams.params = pkt.shaderParams;
+            s_stickyMatParams.paramGeneration = pkt.paramGeneration;
+            s_stickyMatParams.valid = true;
+        }
+        s_stats.paramSeals++;
+        s_stats.paramSealBytes += sizeof(NativeShader::Parameters);
+    }
+    else
+        s_stats.matParamReuse++;
+    pkt.hasShaderParams = 1;
+    batch.shaderParams = pkt.shaderParams;
+    batch.hasShaderParams = true;
+    batch.paramGeneration = pkt.paramGeneration;
+    batch.nativeShader = pkt.shader;
+    batch.nativePipeline = pkt.pipeline;
+}
+
+// A162 thin outcome for SubmitDraw.
+enum class ThinTry : uint8_t
+{
+    NotAttempted = 0, // fall through to full SealDrawBatch
+    PartialSealed = 1 // geom/xf/cmd sealed; finish SealTex/Mat/Pipe then Assemble
+};
+} // namespace
+
 bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
 {
+    ThinTry thin = ThinTry::NotAttempted;
+    if (ThinFlushEnabled() && batch.thinFlushCandidate && batch.indexCount != 0)
+    {
+        if (!batch.hasShaderKeys || !(batch.vsKey == s_lastPacket.vsKey) ||
+            !(batch.psKey == s_lastPacket.psKey) || !ThinTexKeyMatches(s_lastPacket, batch) ||
+            !ThinPacketStableValid(s_lastPacket))
+        {
+            s_stats.thinMiss++;
+        }
+        else
+        {
+            const uint64_t tThin0 = MonoNsPacket();
+            {
+                const uint64_t tXf0 = MonoNsPacket();
+                SealXf(batch);
+                s_stats.sealXfNs += MonoNsPacket() - tXf0;
+            }
+            {
+                const uint64_t tG0 = MonoNsPacket();
+                if (!SealGeom(batch))
+                {
+                    error = "NativeRender: thin seal geom failed";
+                    s_stats.drawFails++;
+                    s_stats.thinMiss++;
+                    return false;
+                }
+                s_stats.sealGeomNs += MonoNsPacket() - tG0;
+            }
+            {
+                const uint64_t tCmd0 = MonoNsPacket();
+                if (!SealDrawCommand(batch))
+                {
+                    error = "NativeRender: thin seal draw command failed";
+                    s_stats.drawFails++;
+                    s_stats.thinMiss++;
+                    return false;
+                }
+                s_stats.sealCmdNs += MonoNsPacket() - tCmd0;
+            }
+
+            // Layout must match sealed packet (Intern pointer identity).
+            if (!batch.nativeVertexLayout || batch.nativeVertexLayout != s_lastPacket.layout ||
+                !batch.nativeDraw || !batch.verts || !batch.indices)
+            {
+                s_stats.thinMiss++;
+                thin = ThinTry::PartialSealed;
+                s_stats.submitSealNs += MonoNsPacket() - tThin0; // partial so far; rest below
+            }
+            else
+            {
+                NativeDrawPacket& pkt = s_lastPacket;
+                pkt.verts = batch.verts;
+                pkt.indices = batch.indices;
+                pkt.vertCount = batch.vertCount;
+                pkt.vertStride =
+                    batch.vertStride ? batch.vertStride : batch.nativeVertexLayout->stride;
+                pkt.indexCount = batch.indexCount;
+                pkt.layout = batch.nativeVertexLayout;
+                pkt.draw = batch.nativeDraw;
+                pkt.xfmem = batch.xfmem;
+                pkt.xfFloatCount = batch.xfFloatCount;
+                pkt.xfDirty = batch.xfDirty ? 1 : 0;
+                pkt.xfDirtyBegin = batch.xfDirtyBegin;
+                pkt.xfDirtyEnd = batch.xfDirtyEnd;
+                pkt.xfGeneration = batch.xfGeneration;
+                pkt.viewport = batch.viewport;
+                pkt.scissor = batch.scissor;
+                ThinRefreshShaderParams(batch, pkt);
+
+                {
+                    std::string retainErr;
+                    const uint64_t beforeInPlace = NativeLifetime::GetStats().retainInPlacePatch;
+                    if (!NativeLifetime::BuildPacketRetains(pkt, pkt.resourceRetains, &retainErr))
+                    {
+                        error = retainErr.empty() ? "NativeRender: thin retain failed" : retainErr;
+                        s_stats.resRetainFails++;
+                        s_stats.drawFails++;
+                        s_stats.thinMiss++;
+                        return false;
+                    }
+                    s_stats.resRetains++;
+                    if (NativeLifetime::GetStats().retainInPlacePatch > beforeInPlace)
+                        s_stats.asmRetainInPlace +=
+                            NativeLifetime::GetStats().retainInPlacePatch - beforeInPlace;
+                }
+
+                if (!NativeRender_DrawPacketIsComplete(pkt))
+                {
+                    error = "NativeRender: thin packet incomplete";
+                    s_stats.drawFails++;
+                    s_stats.thinMiss++;
+                    return false;
+                }
+
+                s_stats.thinSealNs += MonoNsPacket() - tThin0;
+                s_stats.drawsSubmitted++;
+                s_stats.packetSubmits++;
+
+                const uint64_t tExec0 = MonoNsPacket();
+                if (!VkGx_DrawPacket(pkt, error))
+                {
+                    s_stats.drawFails++;
+                    s_stats.thinMiss++;
+                    return false;
+                }
+                s_stats.thinExecNs += MonoNsPacket() - tExec0;
+                s_stats.thinHit++;
+                return true;
+            }
+        }
+    }
+
     const uint64_t tSeal0 = MonoNsPacket();
-    if (!NativeRender_SealDrawBatch(batch))
+    if (thin == ThinTry::PartialSealed)
+    {
+        if (!SealTex(batch) || !SealMaterial(batch) || !SealPipeline(batch))
+        {
+            error = "NativeRender: seal failed";
+            s_stats.drawFails++;
+            return false;
+        }
+    }
+    else if (!NativeRender_SealDrawBatch(batch))
     {
         error = "NativeRender: seal failed";
         s_stats.drawFails++;

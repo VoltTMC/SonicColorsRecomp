@@ -111,6 +111,13 @@ bool GfxNative_DecodeOptEnabled();
 void GfxNative_NoteA161DecodeFast(uint32_t vertCount);
 void GfxNative_NoteA161DecodeSlow(uint32_t vertCount);
 
+// A162: SCR_A162_THIN_FLUSH — when Flush prep is fully sticky (A140 hit, not A160
+// tex-partial) and LastDrawPacket identity still matches (vs/ps keys, tex, pipe/shader/
+// layout/RT), SealGeom+SealXf+SealDrawCommand only, in-place patch LastDrawPacket, and
+// call VkGx_DrawPacket directly (skip Assemble/Record/ExecuteFrameCommand). Default ON;
+// =0 restores full Seal→Assemble→Record→Execute. Clear/EFB/XFB stay on FrameCommand.
+bool GfxNative_ThinFlushEnabled();
+
 // A107: SCR_A107_XF_IMM_IDENTICAL_SKIP — Imm XF (FIFO 0x10 + typed ApplyXf) early-outs when
 // NativeTransform already holds the payload (memcmp): no Flush, no WriteWords, no OnXF
 // (A5i parity). Also aligns typed ApplyXf empty Flush with A104. Default ON; =0 restores

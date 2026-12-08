@@ -1,0 +1,18 @@
+A162 thin Vulkan Flush — matched a5q (SCR_VK_DEVICE=3080, scale 3, vsync off)
+
+Logs (local, gitignored under /out/): s3_a162_after.log, s3_a162_prof.log
+A161 baseline: s3_a161_after2.log / s3_a161_prof2.log
+
+End-window A162-present (240s run):
+  thinHit=5721426 thinMiss=0 thinPct=100.0%
+  thinSealMs=2849.3 thinExecMs=10335.6
+  submitSealMs=4506.1 assembleMs=2020.9 recordMs=493.6 execMs=6512.6
+  draws=7841294 (non-thin = A160 prep misses)
+
+Heavy window (draws/xfb>=500):
+  A162 unique_xfb mean ~21.1 (min 15.2 max 48.0)
+  A161 unique_xfb mean ~23.3 (min 19.1 max 59.4)
+Heavy GXDrawDone (draws>=900):
+  A162 mean ~24.3 ms
+  A161 mean ~20.5 ms
+No DEVICE_LOST. No 60 unique claim.
