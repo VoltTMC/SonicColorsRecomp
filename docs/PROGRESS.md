@@ -1,11 +1,11 @@
 # Progress log
 
-## 2026-12-08 — A155: EventSet sites fire once per unique XFB
+## 2026-12-08 — A155: picture cadence = game Event handshake ~1/XFB
 
-**Direct `main`.** `A155-set`: heavy `80524360` / `80524c9c` / `80524f8c` /
-`805180cc` each **~1/XFB** (`fn_80524278` cluster). Wake `805393f0` ~2/XFB.
-A154 still **~20**. Next: what paces those Sets to three host fields. Docs
-`A155_WAKE_LR.md`.
+**Direct `main`.** `A155-set` + `A155-ewait`: `80524404`/`8052f568` Waits and
+four Sets each **~1/XFB**. Gap `803414e0` is the high-rate `80555E*` path, not
+these. A154 still **~20**. Next: what ticks the `80524404`↔`80524360` object
+only every three host fields. Docs `A155_WAKE_LR.md`.
 
 ## 2026-12-08 — A154: Thread-B phase burst + C demote-drain still ~20
 

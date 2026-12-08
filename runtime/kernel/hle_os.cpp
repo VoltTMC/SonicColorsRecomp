@@ -824,6 +824,7 @@ PPC_OVERRIDE(EventSet)
 
 PPC_OVERRIDE(EventWait)
 {
+    Perf_OnEventWaitEnter(ctx.lr);
     PPC_ORIGINAL(EventWait);
 }
 

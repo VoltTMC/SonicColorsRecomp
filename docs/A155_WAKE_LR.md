@@ -33,8 +33,17 @@ Light windows log `A155-set: none` in the top dump (Sets may be absent or
 below the slot cap). `8036a2fc` is GX PE-finish wake (`fn_8036A290`, SDA−0xA8F0),
 ~2/XFB — matches `GXDrawDone`, not the three-field gate.
 
+## EventWait caller LRs (`A155-ewait`)
+
+Heavy: `80524404` and `8052f568` at **~1/XFB** (same n as the Set sites).
+The gap-dominating `803414e0` sleeps are **not** these EventWaits — they
+come from the `fn_80555E1C` / `80555e90` cond path (high-rate wakes).
+
+So the picture cadence matches a game-object Event handshake
+(`80524404` ↔ `80524360` cluster), not render VIWait / Thread-C / GX kick
+rate. Next: what ticks that object only once per three host fields.
+
 ## Prior A154/A155 attempts (still ~20 unique)
 
 Demote-drain of Thread C, GX kick burst, cond-queue wake after C, and
-`--fps 0` FrameLoopWait skip all left hist **3**. Next: what paces
-`fn_80524278` / peers to once per three host fields.
+`--fps 0` FrameLoopWait skip all left hist **3**.
