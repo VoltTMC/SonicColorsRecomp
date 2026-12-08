@@ -2,11 +2,11 @@
 
 ## 2026-12-08 — A153: GX Suspend skip / Resume burst do not move FPS
 
-**Direct `main`.** Skip dense GX self-Suspend (`80608038`) → **~5** unique
-XFB/s (scheduler starve). Resume-burst after dense `OSResumeThread` (Yield +
-up to 2 re-Resumes) stays **~20**, hist **3**. Resume LRs: `8063a2a0`,
-`801269c0`, `803441ec`, `8063a480` (1/field). Both env opts default **off**.
-Next: pace of Resume kick at `801269c0`. Docs `A153_GX_WORKER_SUSPEND.md`.
+**Direct `main`.** Skip dense self-Suspend `80608038` → **~5** unique XFB/s
+(starve). Skip `8063A5C8` (`fn_8063A520`) and Resume-burst stay **~20**,
+hist **3**. Resume LRs: `8063a2a0`, `801269c0`, `803441ec`, `8063a480`
+(1/field). Opts default **off**. Next: what Thread A (`8063A4C8`) still
+needs across three VI wakes. Docs `A153_GX_WORKER_SUSPEND.md`.
 
 ## 2026-12-08 — A152: render VIWait burst does not move unique XFB/s
 

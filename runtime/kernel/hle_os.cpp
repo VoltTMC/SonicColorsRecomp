@@ -634,7 +634,10 @@ static bool GxSuspendSkipEnabled()
 
 static bool IsGxWorkerSelfSuspendLr(uint32_t lr)
 {
-    return lr == 0x80608038u;
+    // 80608038: fn_80607EB0 slice end (skipping this starves the scheduler).
+    // 8063A5C8: fn_8063A520 (thread at manager+0x398) slice end — Resume is
+    // once/field from the VIWait loop at 8063A480. That is the A153 target.
+    return lr == 0x8063A5C8u;
 }
 
 PPC_OVERRIDE(OSSuspendThread)

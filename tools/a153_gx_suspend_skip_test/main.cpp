@@ -9,7 +9,7 @@ static int Fail(const char* m)
 // Default off; only explicit non-zero enables (matches hle_os.cpp).
 static int ParseOptIn(const char* e) { return (e && e[0] && e[0] != '0') ? 1 : 0; }
 
-static bool IsGxWorkerSelfSuspendLr(uint32_t lr) { return lr == 0x80608038u; }
+static bool IsGxWorkerSelfSuspendLr(uint32_t lr) { return lr == 0x8063A5C8u; }
 
 static bool ShouldSkip(uint32_t draws, uint32_t lr)
 {
@@ -33,14 +33,15 @@ int main()
     if (ParseOptIn("0") != 0) return Fail("a153=0");
     if (ParseOptIn("1") != 1) return Fail("a153=1");
 
-    if (!IsGxWorkerSelfSuspendLr(0x80608038u)) return Fail("worker lr");
+    if (!IsGxWorkerSelfSuspendLr(0x8063A5C8u)) return Fail("worker lr");
+    if (IsGxWorkerSelfSuspendLr(0x80608038u)) return Fail("gx07eb0 not this skip");
     if (IsGxWorkerSelfSuspendLr(0x8063A310u)) return Fail("refcount suspend not worker");
     if (IsGxWorkerSelfSuspendLr(0x803414E0u)) return Fail("cond sleep not suspend");
 
-    if (!ShouldSkip(800, 0x80608038u)) return Fail("skip@800");
-    if (!ShouldSkip(2500, 0x80608038u)) return Fail("skip@2500");
-    if (ShouldSkip(799, 0x80608038u)) return Fail("no skip light");
-    if (ShouldSkip(2500, 0x8063A310u)) return Fail("no skip other lr");
+    if (!ShouldSkip(800, 0x8063A5C8u)) return Fail("skip@800");
+    if (!ShouldSkip(2500, 0x8063A5C8u)) return Fail("skip@2500");
+    if (ShouldSkip(799, 0x8063A5C8u)) return Fail("no skip light");
+    if (ShouldSkip(2500, 0x80608038u)) return Fail("no skip other lr");
 
     uint64_t arm = ~0ull;
     uint32_t viArm = 0;

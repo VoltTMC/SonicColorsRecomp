@@ -17,14 +17,19 @@ sleep.
 
 ## What was tried
 
-1. **Skip dense self-Suspend** (LR `80608038`, draws ≥800) with a 3-field
-   XFB progress gate. Unique XFB/s **~5**, hist all **4+**, worker
-   busy-loop starved idle/VI (`SelectThread` ~1.8M/window).
+1. **Skip dense self-Suspend** LR `80608038` (`fn_80607EB0`) with a
+   3-field XFB progress gate. Unique XFB/s **~5**, hist all **4+**,
+   worker busy-loop starved idle/VI (`SelectThread` ~1.8M/window).
 2. **Same skip + one `YieldGuestThreads`.** Same regression.
-3. **Resume burst** (`SCR_A153_GX_RESUME_BURST=1`): after dense Resume,
+3. **Skip dense self-Suspend** LR `8063A5C8` (`fn_8063A520`, thread at
+   `manager+0x398`, Resumed once/field from `8063a480`). Unique XFB/s
+   stayed **~20**, hist **3** (idle VI-PC share drops; no FPS win).
+4. **Resume burst** (`SCR_A153_GX_RESUME_BURST=1`): after dense Resume,
    Yield/re-Resume up to twice while `thread+0x2CC > 0`. Tried on all
    Resumes and restricted to kick LRs `801269c0` / `803441ec`. Unique
    XFB/s stayed **~20**, hist **3**. No softlock.
+
+Current opt-in skip LR is `8063A5C8` (the less harmful of the two).
 
 ### A153-resume LRs (heavy, ~3 s window)
 
