@@ -357,29 +357,18 @@ void EnsureFlags()
     }
     if (s_a187Immediate < 0)
     {
-        // Default OFF: matched mid unique did not hold ≥60 (A181 ~57–58 band; A187 opt-in
-        // measured ~50–58). Set SCR_A187_GX_IMMEDIATE=1 to force live Flush.
-        const char* e = std::getenv("SCR_A187_GX_IMMEDIATE");
-        s_a187Immediate = (e && e[0] && e[0] != '0') ? 1 : 0;
-        if (s_a187Immediate)
-            LOG_INFO("A187: GX_IMMEDIATE=1 — DX11-shaped live Flush→VkGx_DrawIndexedLive "
-                     "(set SCR_A187_GX_IMMEDIATE=0 for sealed SubmitDraw)");
-        else
-            LOG_INFO("A187: GX_IMMEDIATE=0 (default) — sealed NativeRender_SubmitDraw; "
-                     "set SCR_A187_GX_IMMEDIATE=1 for live path (mid≥60 gate not held)");
+        // A190: DX11 A4A is mandatory on Flush — always on (SCR_A187_GX_IMMEDIATE ignored).
+        s_a187Immediate = 1;
+        LOG_INFO("A190: DX11_A4A=1 — Flush→VkGx_DrawIndexedA4A only (no sealed SubmitDraw; "
+                 "A187 superseded)");
     }
     if (s_a188BpGenSkip < 0)
     {
-        // Default ON whenever A187 is on; explicit SCR_A188_BP_GEN_SKIP=0 disables.
+        // A190: always skip mat/pipe gen bumps (live Flush). SCR_A188_BP_GEN_SKIP=0 opt-out.
         const char* e = std::getenv("SCR_A188_BP_GEN_SKIP");
-        if (e && e[0] == '0')
-            s_a188BpGenSkip = 0;
-        else if (e && e[0] && e[0] != '0')
-            s_a188BpGenSkip = 1;
-        else
-            s_a188BpGenSkip = s_a187Immediate; // follow A187
+        s_a188BpGenSkip = (e && e[0] == '0') ? 0 : 1;
         if (s_a188BpGenSkip)
-            LOG_INFO("A188: BP_GEN_SKIP=1 — NativeBP skips mat/pipe generation bumps under A187");
+            LOG_INFO("A188: BP_GEN_SKIP=1 (A190) — NativeBP skips mat/pipe generation bumps");
         else
             LOG_INFO("A188: BP_GEN_SKIP=0 — NativeBP always bumps mat/pipe gens");
     }
@@ -1338,6 +1327,7 @@ void GfxNative_LogStats(const char* tag)
                      GfxNative_GxImmediateEnabled() ? 1 : 0, s.a187LiveDraw);
             LOG_INFO("A188-{}: opt={} bpGenSkip={}", tag ? tag : "stats",
                      GfxNative_BpGenSkipEnabled() ? 1 : 0, s.a188BpGenSkip);
+            LOG_INFO("A190-{}: a4aDraw={}", tag ? tag : "stats", s.a190A4ADraw);
         }
         {
             const NativeRenderStats& nr = NativeRender_Stats();
@@ -1855,6 +1845,13 @@ void GfxNative_NoteA187LiveDraw()
     if (!GfxNative_ProfEnabled()) return;
     std::lock_guard lk(s_statsMu);
     s_stats.a187LiveDraw++;
+}
+
+void GfxNative_NoteA190A4ADraw()
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a190A4ADraw++;
 }
 
 void GfxNative_NoteA188BpGenSkip()

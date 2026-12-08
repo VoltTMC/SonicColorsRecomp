@@ -39,6 +39,8 @@ bool VkGx_ExecuteFrame(const NativeRender::Frame&, std::string&) { return true; 
 bool VkGx_Draw(const GfxDrawBatch&, std::string&) { return true; }
 bool VkGx_DrawIndexedLive(GfxDrawBatch&, std::string&) { return true; }
 bool VkGx_DrawIndexedImmediate(const NativeDrawPacket&, std::string&) { return true; }
+struct GxImmediateDraw;
+bool VkGx_DrawIndexedA4A(const GxImmediateDraw&, std::string&) { return true; }
 bool VkGx_ClearEfb(int, int, int, int, float, float, float, float, float, bool, bool, std::string&)
 {
     return true;
@@ -50,8 +52,9 @@ void GfxNative_NoteA181ImmediateHit() {}
 void GfxNative_NoteA181ImmediateMiss() {}
 bool GfxNative_PipeThinRefreshEnabled() { return false; }
 void GfxNative_NoteA183PipeThinRefresh() {}
-bool GfxNative_GxImmediateEnabled() { return false; }
+bool GfxNative_GxImmediateEnabled() { return true; }
 void GfxNative_NoteA187LiveDraw() {}
+void GfxNative_NoteA190A4ADraw() {}
 bool VkGx_PresentXfb(int, int, int, int, std::string&) { return true; }
 bool VkGx_CopyEfbToTexture(const NativeEfbCopyRequest&, std::string&) { return true; }
 

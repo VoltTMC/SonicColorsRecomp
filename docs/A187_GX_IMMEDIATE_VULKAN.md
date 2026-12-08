@@ -2,7 +2,9 @@
 
 ## Flag
 
-`SCR_A187_GX_IMMEDIATE` (default **OFF** — mid≥60 gate not held):
+**Superseded by A190** (mandatory A4A Flush). Historical note:
+
+`SCR_A187_GX_IMMEDIATE` (was default OFF — mid≥60 gate not held; A190 forces A4A):
 
 1. `FlushVulkan` → `VkGx_DrawIndexedLive` (not sealed `NativeRender_SubmitDraw`).
 2. Live path: SealXf/Geom/Cmd; patch LastDrawPacket when keys/tex/layout match

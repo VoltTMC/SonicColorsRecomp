@@ -1479,19 +1479,42 @@ static bool FlushVulkan()
     // Preserve A3x topology invalidation principle on the Vulkan path too.
     s_boundTopo = Topo::Invalid;
 
-    // A167/A181/A187: DX11-like Flush. A187 (default): live batch → VkGx_DrawIndexedLive
-    // (bypass sealed SubmitDraw). =0 restores A181/A162 SubmitDraw.
+    // A190: DX11 A4A only — live batch → GxImmediateDraw → VkGx_DrawIndexedA4A.
+    // No NativeRender_SubmitDraw / Seal/Assemble/retain on the production draw path.
     batch.thinFlushCandidate = !a160TexPartial;
     batch.thinMatGen = NativeBP::MaterialGeneration();
     batch.thinPipeGen = NativeBP::PipelineGeneration();
     batch.thinTexGen = s_a140TexGen;
-    (void)GfxNative_ImmediateFlushEnabled();
-    const bool a187 = GfxNative_GxImmediateEnabled();
+    GfxNative_NoteA190A4ADraw();
 
     std::string err;
     const uint64_t tSubmit0 = freq ? Platform_PerfCounter() : 0;
-    const bool drewOk =
-        a187 ? VkGx_DrawIndexedLive(batch, err) : NativeRender_SubmitDraw(batch, err);
+    GxImmediateDraw imm{};
+    imm.topo = batch.topo;
+    imm.viewport = batch.viewport;
+    imm.scissor = batch.scissor;
+    imm.verts = batch.verts;
+    imm.vertCount = batch.vertCount;
+    imm.vertStride = batch.vertStride;
+    imm.indices = batch.indices;
+    imm.indexCount = batch.indexCount;
+    imm.layout = batch.nativeVertexLayout;
+    imm.xfmem = batch.xfmem;
+    imm.xfFloatCount = batch.xfFloatCount;
+    imm.xfDirty = batch.xfDirty;
+    imm.xfDirtyBegin = batch.xfDirtyBegin;
+    imm.xfDirtyEnd = batch.xfDirtyEnd;
+    imm.xfGeneration = batch.xfGeneration;
+    imm.vs = batch.vs;
+    imm.ps = batch.ps;
+    imm.materialSnap = batch.materialSnap;
+    imm.vsKey = batch.vsKey;
+    imm.psKey = batch.psKey;
+    imm.hasShaderKeys = batch.hasShaderKeys;
+    std::memcpy(imm.tex, batch.tex, sizeof(imm.tex));
+    imm.usedMaps = batch.usedMaps;
+    imm.pipelineSnap = batch.pipelineSnap;
+    const bool drewOk = VkGx_DrawIndexedA4A(imm, err);
     if (!drewOk)
     {
         // A4d: device-lost latches; avoid flooding the log every draw.

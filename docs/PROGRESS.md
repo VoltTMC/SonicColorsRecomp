@@ -1,5 +1,12 @@
 # Progress log
 
+## 2026-12-08 — A190: DX11 A4A architecture mandatory on Vulkan
+
+**Direct `main`.** Flush always fills `GxImmediateDraw` → `VkGx_DrawIndexedA4A`
+(no Seal/Assemble/SubmitDraw on draws). A188 BP gen-skip on. Matched RTX: a2g mid
+**~53**, heavy **~19.8**, `a4aDraw` ~2.3M, no stall. Architecture does not flip
+off on mid&lt;60. Docs `A190_DX11_A4A_VULKAN.md`. Evidence `out/a154_phase/s3_a190*`.
+
 ## 2026-12-08 — A187–A189: GX-immediate Vulkan (DX11 A4A shape)
 
 **Direct `main`.** Opt-in `SCR_A187_GX_IMMEDIATE` → `VkGx_DrawIndexedLive` (bypass

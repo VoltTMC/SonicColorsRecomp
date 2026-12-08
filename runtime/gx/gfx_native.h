@@ -153,14 +153,14 @@ void GfxNative_NoteA181ImmediateMiss();
 bool GfxNative_PipeThinRefreshEnabled();
 void GfxNative_NoteA183PipeThinRefresh();
 
-// A187: SCR_A187_GX_IMMEDIATE — DX11 A4A-shaped Flush: live batch → VkGx_DrawIndexedLive,
-// bypass sealed SubmitDraw Seal/Assemble/retain. Default OFF (mid≥60 gate not held);
-// =1 forces live path; sealed SubmitDraw remains the production default.
+// A190: DX11 A4A is the only production Flush draw path (VkGx_DrawIndexedA4A).
+// A187 SCR_A187_GX_IMMEDIATE is superseded (always on). Sealed SubmitDraw is not used by Flush.
 bool GfxNative_GxImmediateEnabled();
 void GfxNative_NoteA187LiveDraw();
+void GfxNative_NoteA190A4ADraw();
 
-// A188: when A187 on (or SCR_A188_BP_GEN_SKIP=1), NativeBP skips material/pipe generation
-// bumps; Flush rebuilds mat/pipe from live BP and may reuse tex sticky.
+// A188: NativeBP skips material/pipe generation bumps (always on with A190).
+// Flush rebuilds mat/pipe from live BP and may reuse tex sticky.
 bool GfxNative_BpGenSkipEnabled();
 void GfxNative_NoteA188BpGenSkip();
 
@@ -406,6 +406,7 @@ struct GfxNativeStats
     uint64_t a183PipeThinRefresh = 0; // A183: pipeGen-only thin refresh
     uint64_t a187LiveDraw = 0;        // A187: GX-immediate live draws
     uint64_t a188BpGenSkip = 0;       // A188: skipped mat/pipe gen bumps
+    uint64_t a190A4ADraw = 0;         // A190: Flush → VkGx_DrawIndexedA4A
     uint64_t a173BpBurstRuns = 0;     // A173: GX_ApplyBpBurst invocations
     uint64_t a173BpBurstCmds = 0;     // A173: BP words applied in bursts
     uint64_t a173BpBurstPending = 0;  // A173: bursts that started with pending draw

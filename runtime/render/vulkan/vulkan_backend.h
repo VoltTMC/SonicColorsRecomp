@@ -28,10 +28,10 @@ bool VkGx_IsActive();
 void VkGx_ResetSamplers();
 
 bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error);
-// A181: DX11-parity immediate draw entry. Same sticky pipe/desc/vb/ib + XF SSBO + A136
-// early-submit as DrawPacket; used when Flush skips Assemble/Record (thin or full direct).
+// A181: sticky pipe/desc/vb/ib + XF SSBO + A136 — used by A190 A4A after building an
+// ephemeral packet from live GxImmediateDraw (no Seal/Assemble). GX POD stays in gx/vk.
 bool VkGx_DrawIndexedImmediate(const NativeDrawPacket& packet, std::string& error);
-// A187 live entry lives in gx/vk/vk_gx.h (GfxDrawBatch) — keeps GX types out of this header.
+// A190 live entry: runtime/render/gx_immediate_draw.h + gx/vk/vk_gx_compat.cpp.
 bool VkGx_ExecuteFrameCommand(const NativeRender::FrameCommand& cmd, std::string& error);
 bool VkGx_ExecuteFrame(const NativeRender::Frame& frame, std::string& error);
 
