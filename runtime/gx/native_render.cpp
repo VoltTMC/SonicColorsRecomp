@@ -2278,10 +2278,11 @@ bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
     ThinTry thin = ThinTry::NotAttempted;
     if (ThinFlushEnabled() && batch.thinFlushCandidate && batch.indexCount != 0)
     {
-        // A167: mat/pipe/tex gens must match last sealed draw — vs/ps keys omit blend/Z.
+        // A167/A168: mat/pipe gens must match last sealed draw — vs/ps keys omit blend/Z.
+        // A168: do not require thinTexGen — ThinTexKeyMatches covers tex identity; tex-gen
+        // bumps from TX_INVAL alone previously forced full Seal→Assemble for unchanged maps.
         const bool thinIdOk = s_thinIdValid && batch.thinMatGen == s_thinIdMatGen &&
-                              batch.thinPipeGen == s_thinIdPipeGen &&
-                              batch.thinTexGen == s_thinIdTexGen;
+                              batch.thinPipeGen == s_thinIdPipeGen;
         if (!thinIdOk || !batch.hasShaderKeys || !(batch.vsKey == s_lastPacket.vsKey) ||
             !(batch.psKey == s_lastPacket.psKey) || !ThinTexKeyMatches(s_lastPacket, batch) ||
             !ThinPacketStableValid(s_lastPacket))
@@ -2389,7 +2390,7 @@ bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
                 s_thinIdValid = true;
                 s_thinIdMatGen = batch.thinMatGen;
                 s_thinIdPipeGen = batch.thinPipeGen;
-                s_thinIdTexGen = batch.thinTexGen;
+                s_thinIdTexGen = batch.thinTexGen; // kept for diagnostics / future gates
                 return true;
             }
         }

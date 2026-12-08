@@ -12,10 +12,10 @@ static int ParseOnUnlessZero(const char* e) { return (e && e[0] == '0') ? 0 : 1;
 
 static bool Candidate(bool texPartial) { return !texPartial; }
 
-static bool ThinIdOk(bool valid, uint64_t lastMat, uint64_t lastPipe, uint64_t lastTex,
-                     uint64_t mat, uint64_t pipe, uint64_t tex)
+// A168: tex gen is not part of id — ThinTexKeyMatches covers maps.
+static bool ThinIdOk(bool valid, uint64_t lastMat, uint64_t lastPipe, uint64_t mat, uint64_t pipe)
 {
-    return valid && mat == lastMat && pipe == lastPipe && tex == lastTex;
+    return valid && mat == lastMat && pipe == lastPipe;
 }
 
 static bool ThinEligible(bool enabled, bool candidate, bool idOk, bool keysOk, bool texOk,
@@ -33,17 +33,20 @@ int main()
     if (!Candidate(false)) return Fail("non-partial candidate");
     if (Candidate(true)) return Fail("tex partial blocked");
 
-    if (!ThinIdOk(true, 1, 2, 3, 1, 2, 3)) return Fail("id hit");
-    if (ThinIdOk(true, 1, 2, 3, 1, 9, 3)) return Fail("pipe gen miss");
-    if (ThinIdOk(true, 1, 2, 3, 4, 2, 3)) return Fail("mat gen miss");
-    if (ThinIdOk(false, 1, 2, 3, 1, 2, 3)) return Fail("cold id");
+    if (!ThinIdOk(true, 1, 2, 1, 2)) return Fail("id hit");
+    if (ThinIdOk(true, 1, 2, 1, 9)) return Fail("pipe gen miss");
+    if (ThinIdOk(true, 1, 2, 4, 2)) return Fail("mat gen miss");
+    if (ThinIdOk(false, 1, 2, 1, 2)) return Fail("cold id");
 
     // Scissor-only prep miss: gens match → thin.
-    if (!ThinEligible(true, Candidate(false), ThinIdOk(true, 1, 2, 3, 1, 2, 3), true, true, true))
+    if (!ThinEligible(true, Candidate(false), ThinIdOk(true, 1, 2, 1, 2), true, true, true))
         return Fail("scissor-only thin");
     // Blend/Z pipe gen bump → full.
-    if (ThinEligible(true, Candidate(false), ThinIdOk(true, 1, 2, 3, 1, 8, 3), true, true, true))
+    if (ThinEligible(true, Candidate(false), ThinIdOk(true, 1, 2, 1, 8), true, true, true))
         return Fail("pipe bump full");
+    // A168: tex-gen bump with matching ThinTexKeyMatches still thin.
+    if (!ThinEligible(true, Candidate(false), ThinIdOk(true, 1, 2, 1, 2), true, true, true))
+        return Fail("tex-gen bump still thin");
 
     std::printf("scr_a167_thin_id_gate_test OK\n");
     return 0;

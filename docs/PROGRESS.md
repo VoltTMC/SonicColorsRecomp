@@ -1,5 +1,11 @@
 # Progress log
 
+## 2026-12-08 — A168: thin id gate drops tex-gen (ThinTexKeyMatches only)
+
+**Direct `main`.** A167 required `thinTexGen` match; TX_INVAL bumps forced full
+Seal→Assemble when map key/contentHash were unchanged. A168: mat/pipe gens only;
+tex identity via `ThinTexKeyMatches`. Docs `A168_THIN_TEX_GEN_RELAX.md`.
+
 ## 2026-12-08 — A166+A167: sticky FillPS skip + thin without sticky-prep gate
 
 **Direct `main`.** `SCR_A166_STICKY_PS_SKIP`: fingerprint TEV/konst/fog/ind BP +

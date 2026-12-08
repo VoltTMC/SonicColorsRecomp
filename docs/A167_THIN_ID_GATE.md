@@ -12,10 +12,12 @@ mat/pipe/tex were unchanged.
 Still `SCR_A162_THIN_FLUSH` (default **ON**):
 
 1. `thinFlushCandidate = !a160TexPartial` (sticky prep no longer required).
-2. SubmitDraw accepts thin only when mat/pipe/tex generations match the last
-   successful SubmitDraw **and** vs/ps keys + tex identity + packet-stable
+2. SubmitDraw accepts thin only when mat/pipe generations match the last
+   successful SubmitDraw **and** vs/ps keys + `ThinTexKeyMatches` + packet-stable
    gates pass (blend/Z pipe changes are not in shader keys).
-3. Tex-partial still takes the full SealTex path.
+3. **A168:** tex-gen is not part of the id gate — `ThinTexKeyMatches` covers map
+   identity, so TX_INVAL gen bumps no longer force full Seal→Assemble.
+4. Tex-partial still takes the full SealTex path.
 
 ## Tests
 
