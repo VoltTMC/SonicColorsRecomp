@@ -1,5 +1,13 @@
 # Progress log
 
+## 2026-12-08 — A182–A186: DX11 full parity phases
+
+**Direct `main`.** A182 per-XFB budget ledger (`tools/a182_dx11_budget.py`,
+`A182-present`). Ranked: nest bp/dl/bpOnBp ≫ Flush; presentWait=0 (A186).
+A183 pipeGen thin refresh. A184 DL vatCache layout pointer sticky. A185 heavy
+=~20 @2.4k draws (DX11 softlock band; no 60@2.4k claim). Mid≥60 **not met**
+(~55–58 noprof). Docs `A182`–`A186`.
+
 ## 2026-12-08 — A181: immediate Vulkan Flush (DX11-parity path)
 
 **Direct `main`.** Default-ON `SCR_A181_IMMEDIATE_FLUSH`: thin shell drops matGen

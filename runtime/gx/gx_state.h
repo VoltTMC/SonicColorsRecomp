@@ -98,6 +98,8 @@ enum
 
 // Renderer callbacks (implemented by the D3D backend)
 void Render_Draw(int primitive, int vat, uint32_t count, const uint8_t* data, const VertexLayout& layout);
+// A184: drop DL vatCache layout pointer after GxDl Replay() returns (stack frame ends).
+void Render_ClearA140DlLayoutPtr();
 void Render_OnBP(uint32_t reg, uint32_t oldValue, uint32_t newValue);
 void Render_OnXF(uint32_t addr, uint32_t count, bool indexed = false);
 // A93: apply resolved indexed-XF cmd (CP base/stride already observed). Writes via

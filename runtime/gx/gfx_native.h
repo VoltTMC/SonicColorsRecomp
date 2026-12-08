@@ -148,6 +148,11 @@ bool GfxNative_ImmediateFlushEnabled();
 void GfxNative_NoteA181ImmediateHit();
 void GfxNative_NoteA181ImmediateMiss();
 
+// A183: SCR_A183_PIPE_THIN_REFRESH — when A181 thin keys/tex match but pipeGen differs,
+// SealPipeline + thin patch instead of full Seal→Assemble (blend/Z-only changes). Default ON.
+bool GfxNative_PipeThinRefreshEnabled();
+void GfxNative_NoteA183PipeThinRefresh();
+
 // A165: SCR_A165_STICKY_VS_SKIP — on A160 full sticky prep, skip FillVSConstants when
 // XF mem generation matches the last FillVS (reuse prior vs/flip). Live viewport/scissor
 // still run; A166 may skip FillPS. Raises desc stickyFull via stable paramGeneration.
@@ -387,6 +392,7 @@ struct GfxNativeStats
     uint64_t a179BpIdentFast = 0;     // A179: BP identical before PrepareWord
     uint64_t a181ImmediateHit = 0;    // A181: immediate thin-shell reuse
     uint64_t a181ImmediateMiss = 0;   // A181: fell through to full seal
+    uint64_t a183PipeThinRefresh = 0; // A183: pipeGen-only thin refresh
     uint64_t a173BpBurstRuns = 0;     // A173: GX_ApplyBpBurst invocations
     uint64_t a173BpBurstCmds = 0;     // A173: BP words applied in bursts
     uint64_t a173BpBurstPending = 0;  // A173: bursts that started with pending draw

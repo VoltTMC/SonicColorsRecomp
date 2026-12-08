@@ -23,6 +23,8 @@ bool VkGx_DrawIndexedImmediate(const NativeDrawPacket& packet, std::string& erro
 bool GfxNative_ImmediateFlushEnabled();
 void GfxNative_NoteA181ImmediateHit();
 void GfxNative_NoteA181ImmediateMiss();
+bool GfxNative_PipeThinRefreshEnabled();
+void GfxNative_NoteA183PipeThinRefresh();
 bool VkGx_ClearEfb(int x0, int y0, int x1, int y1, float r, float g, float b, float a, float depth,
                    bool clearColor, bool clearDepth, std::string& error);
 bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error);
@@ -2306,13 +2308,18 @@ bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
         // bumps from TX_INVAL alone previously forced full Seal→Assemble for unchanged maps.
         // A181: DX11 parity — drop matGen gate (shader keys + ThinRefresh cover material);
         // keep pipeGen (blend/Z/cull not in vs/ps keys).
+        const bool keysTexOk =
+            batch.hasShaderKeys && (batch.vsKey == s_lastPacket.vsKey) &&
+            (batch.psKey == s_lastPacket.psKey) && ThinTexKeyMatches(s_lastPacket, batch) &&
+            ThinPacketStableValid(s_lastPacket);
         const bool thinIdOk =
             a181 ? (s_thinIdValid && batch.thinPipeGen == s_thinIdPipeGen)
                  : (s_thinIdValid && batch.thinMatGen == s_thinIdMatGen &&
                     batch.thinPipeGen == s_thinIdPipeGen);
-        if (!thinIdOk || !batch.hasShaderKeys || !(batch.vsKey == s_lastPacket.vsKey) ||
-            !(batch.psKey == s_lastPacket.psKey) || !ThinTexKeyMatches(s_lastPacket, batch) ||
-            !ThinPacketStableValid(s_lastPacket))
+        // A183: keys/tex stable but blend/Z pipeGen churn — SealPipeline + thin, not Assemble.
+        const bool pipeOnlyRefresh = a181 && GfxNative_PipeThinRefreshEnabled() && s_thinIdValid &&
+                                     keysTexOk && batch.thinPipeGen != s_thinIdPipeGen;
+        if ((!thinIdOk && !pipeOnlyRefresh) || !keysTexOk)
         {
             s_stats.thinMiss++;
             if (a181) GfxNative_NoteA181ImmediateMiss();
@@ -2361,6 +2368,21 @@ bool NativeRender_SubmitDraw(GfxDrawBatch& batch, std::string& error)
             }
             else
             {
+                if (pipeOnlyRefresh)
+                {
+                    batch.nativeShader = s_lastPacket.shader;
+                    batch.nativePipeline = nullptr;
+                    if (!SealPipeline(batch))
+                    {
+                        error = "NativeRender: A183 pipe thin seal failed";
+                        s_stats.drawFails++;
+                        s_stats.thinMiss++;
+                        if (a181) GfxNative_NoteA181ImmediateMiss();
+                        return false;
+                    }
+                    s_lastPacket.pipeline = batch.nativePipeline;
+                    GfxNative_NoteA183PipeThinRefresh();
+                }
                 NativeDrawPacket& pkt = s_lastPacket;
                 pkt.verts = batch.verts;
                 pkt.indices = batch.indices;

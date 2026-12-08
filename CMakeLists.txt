@@ -2959,6 +2959,32 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A182: DX11 budget ledger smoke.
+    add_executable(scr_a182_defaults_on_test EXCLUDE_FROM_ALL tools/a182_defaults_on_test/main.cpp)
+    if(LINUX)
+        target_link_options(scr_a182_defaults_on_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    if(MINGW)
+        target_link_options(scr_a182_defaults_on_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(scr_a182_defaults_on_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                               RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                               RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                               RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+
+    # A184: DL layout pointer sticky.
+    add_executable(scr_a184_dl_layout_ptr_test EXCLUDE_FROM_ALL tools/a184_dl_layout_ptr_test/main.cpp)
+    if(LINUX)
+        target_link_options(scr_a184_dl_layout_ptr_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    if(MINGW)
+        target_link_options(scr_a184_dl_layout_ptr_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(scr_a184_dl_layout_ptr_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                                 RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                                 RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                                 RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+
     # A177: display-list structured replay.
     foreach(a177_t scr_a177_dl_replay_test
                    scr_a177_defaults_on_test)

@@ -77,6 +77,7 @@ int s_decodeOpt = -1;        // A161 SCR_A161_DECODE_OPT
 int s_dlVtxCache = -1;       // A178 SCR_A178_DL_VTX_CACHE (default OFF — rejected)
 int s_a179Ident = -1;        // A179 SCR_A179_IDENT_FAST
 int s_a181Immediate = -1;    // A181 SCR_A181_IMMEDIATE_FLUSH
+int s_a183PipeThin = -1;     // A183 SCR_A183_PIPE_THIN_REFRESH
 int s_thinFlush = -1;        // A162 SCR_A162_THIN_FLUSH
 int s_stickyVsSkip = -1;     // A165 SCR_A165_STICKY_VS_SKIP
 int s_stickyPsSkip = -1;     // A166 SCR_A166_STICKY_PS_SKIP
@@ -341,6 +342,16 @@ void EnsureFlags()
                      "VkGx_DrawIndexedImmediate) (set SCR_A181_IMMEDIATE_FLUSH=0 for A162 gate)");
         else
             LOG_INFO("A181: IMMEDIATE_FLUSH=0 — A162 matGen+pipeGen thin gate + DrawPacket only");
+    }
+    if (s_a183PipeThin < 0)
+    {
+        const char* e = std::getenv("SCR_A183_PIPE_THIN_REFRESH");
+        s_a183PipeThin = (e && e[0] == '0') ? 0 : 1;
+        if (s_a183PipeThin)
+            LOG_INFO("A183: PIPE_THIN_REFRESH=1 (default) — pipeGen-only → SealPipeline+thin "
+                     "(set SCR_A183_PIPE_THIN_REFRESH=0 for full miss)");
+        else
+            LOG_INFO("A183: PIPE_THIN_REFRESH=0 — pipeGen mismatch forces full Seal→Assemble");
     }
     if (s_thinFlush < 0)
     {
@@ -1004,6 +1015,12 @@ bool GfxNative_ImmediateFlushEnabled()
     return s_a181Immediate != 0;
 }
 
+bool GfxNative_PipeThinRefreshEnabled()
+{
+    EnsureFlags();
+    return s_a183PipeThin != 0;
+}
+
 bool GfxNative_ThinFlushEnabled()
 {
     EnsureFlags();
@@ -1273,6 +1290,8 @@ void GfxNative_LogStats(const char* tag)
                      tag ? tag : "stats", GfxNative_ImmediateFlushEnabled() ? 1 : 0, s.a181ImmediateHit,
                      s.a181ImmediateMiss,
                      iops ? (100.0 * (double)s.a181ImmediateHit / (double)iops) : 0.0);
+            LOG_INFO("A183-{}: opt={} pipeThinRefresh={}", tag ? tag : "stats",
+                     GfxNative_PipeThinRefreshEnabled() ? 1 : 0, s.a183PipeThinRefresh);
         }
         {
             const NativeRenderStats& nr = NativeRender_Stats();
@@ -1289,6 +1308,26 @@ void GfxNative_LogStats(const char* tag)
                      tag ? tag : "stats", NativeRender_DirectDrawPacketEnabled() ? 1 : 0,
                      nr.directDrawPacket, nr.submitRecordNs / 1e6, nr.submitExecNs / 1e6,
                      nr.drawsSubmitted);
+            // A182: DX11 budget ledger — est ms/XFB from cumulative / (draws / last draws-per-xfb).
+            const uint32_t dpx = Perf_LastXfbDraws();
+            const double xfbEst =
+                (dpx > 0 && nr.drawsSubmitted > 0) ? ((double)nr.drawsSubmitted / (double)dpx) : 0.0;
+            const double invX = xfbEst > 0.0 ? (1.0 / xfbEst) : 0.0;
+            const double flushMs =
+                (nr.thinSealNs + nr.thinExecNs + nr.submitSealNs + nr.submitAssembleNs +
+                 nr.submitExecNs) /
+                1e6;
+            const double nestBp = s.catNs[(size_t)GfxDecodeCat::Bp] / 1e6;
+            const double nestDl = s.catNs[(size_t)GfxDecodeCat::DlCall] / 1e6;
+            const double nestDraw = s.catNs[(size_t)GfxDecodeCat::Draw] / 1e6;
+            LOG_INFO("A182-{}: dpx={} draws={} xfbEst={:.0f} thinPct={:.1f}% "
+                     "flushPerXfbMs={:.3f} nestBpPerXfbMs={:.3f} nestDlPerXfbMs={:.3f} "
+                     "nestDrawPerXfbMs={:.3f} bpOnBpPerXfbMs={:.3f} "
+                     "a4aFlushMs=2.1 a4aPresentMs=0.05 a4aMidUnique=60",
+                     tag ? tag : "stats", dpx, nr.drawsSubmitted, xfbEst,
+                     thinOps ? (100.0 * (double)nr.thinHit / (double)thinOps) : 0.0,
+                     flushMs * invX, nestBp * invX, nestDl * invX, nestDraw * invX,
+                     (s.bpOnBpNs / 1e6) * invX);
         }
         {
             const uint64_t vsOps = s.a165StickyVsSkip + s.a165StickyVsFill;
@@ -1756,6 +1795,13 @@ void GfxNative_NoteA181ImmediateMiss()
     if (!GfxNative_ProfEnabled()) return;
     std::lock_guard lk(s_statsMu);
     s_stats.a181ImmediateMiss++;
+}
+
+void GfxNative_NoteA183PipeThinRefresh()
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a183PipeThinRefresh++;
 }
 
 void GfxNative_NoteBpEmptyFlush(bool skipped)

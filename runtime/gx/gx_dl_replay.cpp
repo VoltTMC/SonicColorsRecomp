@@ -236,7 +236,8 @@ bool Compile(const uint8_t* p, size_t n, std::vector<Rec>& out)
 void Replay(uint32_t dlAddr, const uint8_t* base, const std::vector<Rec>& ir)
 {
     s_replayActiveAddr = dlAddr;
-    VertexLayout layout;
+    // A184: VAT layouts live in vatCache[] — stable addresses so Render_Draw A140 can
+    // pointer-match and skip VertexLayout memcmp; no per-draw layout value copy.
     struct Cached
     {
         uint32_t lo = 0, hi = 0, a = 0, b = 0, c = 0;
@@ -277,15 +278,20 @@ void Replay(uint32_t dlAddr, const uint8_t* base, const std::vector<Rec>& ir)
             if (!ce.valid || ce.lo != lo || ce.hi != hi || ce.a != va || ce.b != vb || ce.c != vc)
             {
                 GX_ComputeLayout(r.vat, ce.l);
-                ce = {lo, hi, va, vb, vc, true, ce.l};
+                ce.lo = lo;
+                ce.hi = hi;
+                ce.a = va;
+                ce.b = vb;
+                ce.c = vc;
+                ce.valid = true;
             }
-            layout = ce.l;
-            if (r.a) Render_Draw(r.prim, r.vat, r.a, base + r.off, layout);
+            if (r.a) Render_Draw(r.prim, r.vat, r.a, base + r.off, ce.l);
             break;
         }
         }
     }
     s_replayActiveAddr = 0;
+    Render_ClearA140DlLayoutPtr();
 }
 
 } // namespace

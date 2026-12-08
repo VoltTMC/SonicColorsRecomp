@@ -179,6 +179,8 @@ static uint64_t s_a140TexGen = 1;
 static bool s_flushFromIndexedXf = false;
 // A140: sticky InputSnapshot for consecutive draws with identical CP/VAT/XF mat inputs.
 static NativeVertex::InputSnapshot s_a140InputSnap{};
+// A184: pointer identity for layout sticky (DL vatCache slots are stable).
+static const VertexLayout* s_a140InputLayoutPtr = nullptr;
 static int s_a140InputVat = -1;
 static VertexLayout s_a140InputLayout{};
 static uint32_t s_a140InputBases[12]{};
@@ -321,6 +323,8 @@ void Render_InvalidateTextureCache()
     InvalidateHostBindCache();
     Render_A140NoteTexStateChange();
 }
+
+void Render_ClearA140DlLayoutPtr() { s_a140InputLayoutPtr = nullptr; }
 
 void Render_A140NoteTexStateChange()
 {
@@ -1721,8 +1725,16 @@ void Render_Draw(int prim, int vat, uint32_t count, const uint8_t* data, const V
     const uint32_t matA = NativeTransform::Reg(XF_MATINDEX_A);
     const uint32_t matB = NativeTransform::Reg(XF_MATINDEX_B);
     bool a140SnapHit = false;
+    // A184: during DL IR replay, vatCache layout addresses are stable for the Replay()
+    // stack frame — pointer match skips VertexLayout memcmp. Never stash &layout from FIFO
+    // (parameter dies on return); ptr cleared when replay ends.
+    const uint32_t dlReplayAddr = GxDl_ReplayActiveAddr();
+    const bool layoutSame =
+        s_a140InputValid &&
+        ((dlReplayAddr && s_a140InputLayoutPtr == &layout) ||
+         (std::memcmp(&layout, &s_a140InputLayout, sizeof(layout)) == 0));
     if (GfxNative_NestedCpuOptEnabled() && s_a140InputValid && vat == s_a140InputVat && matA == s_a140InputMatA &&
-        matB == s_a140InputMatB && std::memcmp(&layout, &s_a140InputLayout, sizeof(layout)) == 0)
+        matB == s_a140InputMatB && layoutSame)
     {
         a140SnapHit = true;
         for (int i = 0; i < 12; i++)
@@ -1748,6 +1760,7 @@ void Render_Draw(int prim, int vat, uint32_t count, const uint8_t* data, const V
             s_a140InputSnap = inputSnap;
             s_a140InputVat = vat;
             s_a140InputLayout = layout;
+            s_a140InputLayoutPtr = dlReplayAddr ? &layout : nullptr;
             s_a140InputMatA = matA;
             s_a140InputMatB = matB;
             for (int i = 0; i < 12; i++)
