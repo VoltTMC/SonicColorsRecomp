@@ -1,0 +1,25 @@
+# A155 — Non-idle OSWakeupThread LR histogram
+
+Under `SCR_A151_TRACE=1`, `--perf` logs `A155-wake` (idle `803EBF3C`
+wakeups excluded). Evidence: `out/a154_phase/s3_wake_lr.log`.
+
+## Heavy Tropical Resort (~2400 draws, unique XFB/s ≈ 20, ~185 VI/window)
+
+| Caller LR | Role | n/window |
+|---|---|---:|
+| `803412c4` | mutex unlock wake | ~16k |
+| `80555e90` | `fn_80555E70` SignalCond | ~1400 |
+| `803414d4` | `OSWaitCond` handoff wake | ~1510 |
+| `8035278c` | VI post-callback path | ~185 (1/field) |
+| `805393f0` | `fn_805393B8` Set → SignalCond | ~122 (~2/XFB) |
+| `8036a2fc` | GX-adjacent wake | ~122 (~2/XFB) |
+
+Light windows (~70 draws, unique ≈ 60) keep `80555e90` / `803412c4` high but
+do **not** show `805393f0` in the top slots.
+
+## Prior A154/A155 attempts (still ~20 unique)
+
+Demote-drain of Thread C, GX kick burst, cond-queue wake after C, and
+`--fps 0` FrameLoopWait skip all left hist **3**. Next: outer callers of
+`fn_805393B8` (Set) that produce `805393f0`, and whether that Set can fire
+once per host field when C’s three slices already fit.

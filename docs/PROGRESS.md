@@ -1,12 +1,17 @@
 # Progress log
 
+## 2026-12-08 — A155: wake LR hist; Set Signal ~2/XFB in heavy
+
+**Direct `main`.** `A155-wake` under `SCR_A151_TRACE`: heavy shows
+`805393f0` (Event Set→Signal) and `8036a2fc` at **~2/XFB**; light omits
+`805393f0` from the top. A154 demote-drain / cond wake / `--fps 0` still
+**~20**. Next: outer `fn_805393B8` callers. Docs `A155_WAKE_LR.md`.
+
 ## 2026-12-08 — A154: Thread-B phase burst + C demote-drain still ~20
 
 **Direct `main`.** Burst Thread-B `VIWait` (`8063A450`); demote-drain after
 Resume `8063A480` → C **~555**/window; GX still ~1040; unique **~20**, hist
-**3**. Cond-queue wake after C and `--fps 0` also stay **~20**. Opt default
-**off**. Next: which `805393B8` Set completes a picture. Docs
-`A154_RENDER_PHASE_BURST.md`.
+**3**. Opt default **off**. Docs `A154_RENDER_PHASE_BURST.md`.
 
 ## 2026-12-08 — A153: GX Suspend skip / Resume burst do not move FPS
 

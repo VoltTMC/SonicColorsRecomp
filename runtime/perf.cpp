@@ -582,6 +582,7 @@ static thread_local WaitFrame t_sleepStack[kWaitDepth];
 static thread_local int t_sleepDepth = 0;
 static ViWaitLrSlot s_osSleepLr[kViWaitLrSlots];
 static ViWaitLrSlot s_osResumeLr[kViWaitLrSlots];
+static ViWaitLrSlot s_osWakeLr[kViWaitLrSlots];
 
 void Perf_OnViWaitEnter(uint32_t lr)
 {
@@ -618,6 +619,15 @@ void Perf_OnOsResumeEnter(uint32_t lr)
     if (!A151Trace()) return;
     // Instant sample (Resume itself is short); gap bit only.
     NoteLrSlot(s_osResumeLr, kViWaitLrSlots, lr, 0,
+               g_inGuestGap.load(std::memory_order_relaxed));
+}
+
+void Perf_OnOsWakeEnter(uint32_t lr)
+{
+    if (!A151Trace()) return;
+    // Idle wakeup storm is counted elsewhere; only non-idle Signal/Wake LRs.
+    if (lr >= 0x803EBF3Cu && lr < 0x803EBF54u) return;
+    NoteLrSlot(s_osWakeLr, kViWaitLrSlots, lr, 0,
                g_inGuestGap.load(std::memory_order_relaxed));
 }
 
@@ -833,6 +843,8 @@ void Perf_LogStatus(double secs)
                 dump("A152-viwait", s_viWaitLr);
                 dump("A152-sleep", s_osSleepLr);
                 dump("A153-resume", s_osResumeLr);
+                dump("A155-wake", s_osWakeLr);
+                std::memset(s_osWakeLr, 0, sizeof(s_osWakeLr));
             }
             std::memset(s_fieldHist, 0, sizeof(s_fieldHist));
             s_viPcIdle = s_viPcOther = 0;

@@ -897,6 +897,8 @@ PPC_OVERRIDE(OSWakeupThread)
         s_wakeN.fetch_add(1, std::memory_order_relaxed);
         if (ctx.lr >= 0x803EBF3Cu && ctx.lr < 0x803EBF54u)
             s_wakeIdle.fetch_add(1, std::memory_order_relaxed);
+        else
+            Perf_OnOsWakeEnter(ctx.lr);
         if (!queue || !ld32n(base, queue))
             s_wakeEmpty.fetch_add(1, std::memory_order_relaxed);
     }
