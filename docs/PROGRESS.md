@@ -1,10 +1,19 @@
 # Progress log
 
+## 2026-12-08 — Thin Flush method parity (A162–A169); unique still load-bound
+
+**Status.** Vulkan Flush now matches the DX11 A4A *method*: thin sticky
+SubmitDraw + A169 direct `VkGx_DrawPacket` on misses; est Flush **~2.8 ms @670
+draws** (DX11 was **~2.1–2.5 ms**). Heavy TR still **~20–21 unique** at
+**~2400 draws/xfb** (scale 2 same) — gap ~35–50 ms is nestDecode/BP volume ×
+draw count, not missing D3D11 binds. Mid ~650 draws steady **~30 unique** (not
+60). Next cuts must shrink exclusive DL/BP/DrawDone CPU, not more sticky Fill*.
+
 ## 2026-12-08 — A172: unlock BP shadow hot path
 
 **Direct `main`.** `GX_ApplyBpWord` no longer takes `s_mu` to set `s_valid` /
 reestablish (GX-thread owned). Reset/Invalidate keep the lock. Docs
-`A172_BP_SHADOW_UNLOCK.md`. Tests `scr_a172_*`.
+`A172_BP_SHADOW_UNLOCK.md`. Tests `scr_a172_*`. Heavy unique **~21**.
 
 ## 2026-12-08 — A171: multi-UV specialised packed decode
 
