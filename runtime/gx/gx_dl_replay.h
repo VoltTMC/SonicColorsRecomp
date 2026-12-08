@@ -19,6 +19,8 @@ bool GxDl_ReplayEnabled();
 // On cache hit: replay IR and return true.
 // On miss: compile+store IR (no execute) and return false — caller RunCommands once.
 bool GxDl_TryReplay(uint32_t addr, uint32_t size);
+// Nonzero while A177 IR Replay is executing (for A178 vtx cache).
+uint32_t GxDl_ReplayActiveAddr();
 const DlReplayStats& GxDl_Stats();
 void GxDl_ResetStats();
 void GxDl_LogStats(const char* tag);

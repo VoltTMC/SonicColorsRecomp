@@ -11,6 +11,8 @@
 #include <cstring>
 #include <vector>
 
+static uint32_t s_replayActiveAddr = 0;
+
 namespace
 {
 constexpr uint32_t kCacheSlots = 4096;
@@ -231,8 +233,9 @@ bool Compile(const uint8_t* p, size_t n, std::vector<Rec>& out)
     return true;
 }
 
-void Replay(const uint8_t* base, const std::vector<Rec>& ir)
+void Replay(uint32_t dlAddr, const uint8_t* base, const std::vector<Rec>& ir)
 {
+    s_replayActiveAddr = dlAddr;
     VertexLayout layout;
     struct Cached
     {
@@ -282,8 +285,12 @@ void Replay(const uint8_t* base, const std::vector<Rec>& ir)
         }
         }
     }
+    s_replayActiveAddr = 0;
 }
+
 } // namespace
+
+uint32_t GxDl_ReplayActiveAddr() { return s_replayActiveAddr; }
 
 bool GxDl_ReplayEnabled()
 {
@@ -331,7 +338,7 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
         e->lastUse = ++s_useGen;
         s_stats.hits++;
         const uint64_t t0 = prof ? Platform_PerfCounter() : 0;
-        Replay(p, e->ir);
+        Replay(addr, p, e->ir);
         if (prof)
         {
             s_stats.replayNs += nsSince(t0);
