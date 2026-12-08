@@ -1,5 +1,18 @@
 # Progress log
 
+## 2026-12-08 — A160: Flush prep sticky + dirty SealXf (DrawDone still ~25 ms)
+
+**Direct `main`.** `SCR_A160_NESTED_FLUSH_OPT` default ON: Flush prep sticky
+ignores XF mem gen (requires `xfRegGen`); live FillVS+viewport; tex-only
+partial; dirty-range `SealXf`; ExpandGx null-skip `resize`+raw writes.
+Matched a5q/scale3: **prepPct ~19%→~73%**; almost all XF seals partial
+(`xfSealBytes` ~10×); no softlock/`DEVICE_LOST`. Heavy `GXDrawDone` still
+**~25 ms**, unique **~20**, hist **2–3** — prep/seal memcpy were not the
+remaining wall; vertex decode + SubmitDraw exec still dominate. Tests
+`scr_a160_*` + prior+2. Docs `A160_NESTED_FLUSH_PREP_OPTIMISATION.md`.
+Evidence `out/a154_phase/s3_a160_*`. **Next:** specialized vertex decode /
+DL replay reuse inside nestDecode — not more Flush-prep sticky.
+
 ## 2026-12-08 — A159: GXDrawDone / topDecode is the three-field gate
 
 **Direct `main`.** A156–A158 rejected or measure-only. A158: picture

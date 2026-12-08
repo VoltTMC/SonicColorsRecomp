@@ -95,6 +95,16 @@ void GfxNative_NoteA140InputSnapMiss();
 void GfxNative_NoteA140FlushPrepHit();
 void GfxNative_NoteA140FlushPrepMiss();
 
+// A160: SCR_A160_NESTED_FLUSH_OPT — when A140 is on, Flush prep sticky ignores XF *mem*
+// generation (matrix churn); requires NativeTransform::RegGeneration for material XF regs;
+// always FillVS + live viewport on hit; tex miss rebuilds tex maps while keeping mat/pipe;
+// SealXf dirty-range memcpy when snap mirrors source. Default ON; =0 restores A140-strict
+// xf mem gen match + sticky VS/vp copy + full SealXf. ExpandGx resize path is unconditional.
+bool GfxNative_NestedFlushOptEnabled();
+void GfxNative_NoteA160FlushPrepFull();
+void GfxNative_NoteA160FlushPrepTexPartial();
+void GfxNative_NoteA160FlushPrepMiss();
+
 // A107: SCR_A107_XF_IMM_IDENTICAL_SKIP — Imm XF (FIFO 0x10 + typed ApplyXf) early-outs when
 // NativeTransform already holds the payload (memcmp): no Flush, no WriteWords, no OnXF
 // (A5i parity). Also aligns typed ApplyXf empty Flush with A104. Default ON; =0 restores
@@ -304,6 +314,9 @@ struct GfxNativeStats
     uint64_t a140InputSnapMiss = 0;   // A140: InputSnapshot recapture
     uint64_t a140FlushPrepHit = 0;    // A140: Flush prep sticky reuse
     uint64_t a140FlushPrepMiss = 0;   // A140: full Flush prep
+    uint64_t a160FlushPrepFull = 0;   // A160: mat/pipe/tex sticky (xf mem ignored)
+    uint64_t a160FlushPrepTexPartial = 0; // A160: mat/pipe sticky, tex rebuilt
+    uint64_t a160FlushPrepMiss = 0;   // A160: full Flush prep under A160 accounting
     uint64_t bpEmptyFlushCall = 0;    // A122: Render_Flush entered from GX_ApplyBpWord
     uint64_t xfImmApply = 0;          // A107: Imm XF apply invocations (FIFO + typed)
     uint64_t xfImmIdentical = 0;      // A107: payload matched NativeTransform

@@ -70,6 +70,7 @@ int s_bpOnBpSkip = -1;       // A133 SCR_A133_BP_ONBP_SKIP
 int s_tevIdentSkip = -1;     // A134 SCR_A134_TEV_IDENT_SKIP
 int s_tevOnBpFast = -1;      // A137 SCR_A137_TEV_ONBP_FAST
 int s_nestedCpuOpt = -1;     // A140 SCR_A140_NESTED_CPU_OPT
+int s_nestedFlushOpt = -1;   // A160 SCR_A160_NESTED_FLUSH_OPT
 int s_xfImmIdenticalSkip = -1;
 int s_xfImmFifoBeFuse = -1;
 int s_xfSealReuse = -1; // A109 SCR_A109_XF_SEAL_REUSE
@@ -263,6 +264,17 @@ void EnsureFlags()
                      "(set SCR_A140_NESTED_CPU_OPT=0 to disable)");
         else
             LOG_INFO("A140: NESTED_CPU_OPT=0 — per-draw InputSnapshot + full Flush prep");
+    }
+    if (s_nestedFlushOpt < 0)
+    {
+        const char* e = std::getenv("SCR_A160_NESTED_FLUSH_OPT");
+        s_nestedFlushOpt = (e && e[0] == '0') ? 0 : 1;
+        if (s_nestedFlushOpt)
+            LOG_INFO("A160: NESTED_FLUSH_OPT=1 (default) — Flush prep sticky ignores XF mem gen "
+                     "(requires xfRegGen); live FillVS+viewport; tex-only partial rebuild; "
+                     "dirty-range SealXf (set SCR_A160_NESTED_FLUSH_OPT=0 for A140-strict)");
+        else
+            LOG_INFO("A160: NESTED_FLUSH_OPT=0 — A140-strict Flush prep + full SealXf");
     }
     if (s_xfImmIdenticalSkip < 0)
     {
@@ -853,6 +865,12 @@ bool GfxNative_NestedCpuOptEnabled()
     return s_nestedCpuOpt != 0;
 }
 
+bool GfxNative_NestedFlushOptEnabled()
+{
+    EnsureFlags();
+    return s_nestedFlushOpt != 0;
+}
+
 bool GfxNative_XfImmIdenticalSkipEnabled()
 {
     EnsureFlags();
@@ -1060,6 +1078,17 @@ void GfxNative_LogStats(const char* tag)
                  s.a140FlushPrepHit, s.a140FlushPrepMiss,
                  prepOps ? (100.0 * (double)s.a140FlushPrepHit / (double)prepOps) : 0.0,
                  s.bpFlushNs / 1e6, s.catNs[(size_t)GfxDecodeCat::Draw] / 1e6);
+        const uint64_t a160Ops =
+            s.a160FlushPrepFull + s.a160FlushPrepTexPartial + s.a160FlushPrepMiss;
+        LOG_INFO("A160-{}: opt={} full={} texPartial={} miss={} fullPct={:.1f}% reusePct={:.1f}% "
+                 "bpFlushMs={:.1f} drawCatMs={:.1f}",
+                 tag ? tag : "stats", GfxNative_NestedFlushOptEnabled() ? 1 : 0, s.a160FlushPrepFull,
+                 s.a160FlushPrepTexPartial, s.a160FlushPrepMiss,
+                 a160Ops ? (100.0 * (double)s.a160FlushPrepFull / (double)a160Ops) : 0.0,
+                 a160Ops ? (100.0 * (double)(s.a160FlushPrepFull + s.a160FlushPrepTexPartial) /
+                            (double)a160Ops)
+                         : 0.0,
+                 s.bpFlushNs / 1e6, s.catNs[(size_t)GfxDecodeCat::Draw] / 1e6);
     }
     LOG_INFO("A104-{}: xfImmFlushCall={} xfImmFlushSkip={} xfImmInclusiveMs={:.1f}",
              tag ? tag : "stats", s.xfImmFlushCall, s.xfImmFlushSkip,
@@ -1075,9 +1104,9 @@ void GfxNative_LogStats(const char* tag)
     {
         const NativeRenderStats& nr = NativeRender_Stats();
         const uint64_t xfSealOps = nr.xfSeals + nr.xfSealReuse + nr.xfAlreadySealed;
-        LOG_INFO("A109-{}: xfSeals={} xfSealReuse={} xfAlready={} reusePct={:.1f}% xfSealBytes={} "
+        LOG_INFO("A109-{}: xfSeals={} xfSealReuse={} xfAlready={} xfPartial={} reusePct={:.1f}% xfSealBytes={} "
                  "submitSealMs={:.1f} assembleMs={:.1f} recordMs={:.1f} execMs={:.1f} draws={}",
-                 tag ? tag : "stats", nr.xfSeals, nr.xfSealReuse, nr.xfAlreadySealed,
+                 tag ? tag : "stats", nr.xfSeals, nr.xfSealReuse, nr.xfAlreadySealed, nr.xfSealPartial,
                  xfSealOps ? (100.0 * (double)nr.xfSealReuse / (double)xfSealOps) : 0.0, nr.xfSealBytes,
                  nr.submitSealNs / 1e6, nr.submitAssembleNs / 1e6, nr.submitRecordNs / 1e6,
                  nr.submitExecNs / 1e6, nr.drawsSubmitted);
@@ -1407,6 +1436,27 @@ void GfxNative_NoteA140FlushPrepMiss()
     if (!GfxNative_ProfEnabled()) return;
     std::lock_guard lk(s_statsMu);
     s_stats.a140FlushPrepMiss++;
+}
+
+void GfxNative_NoteA160FlushPrepFull()
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a160FlushPrepFull++;
+}
+
+void GfxNative_NoteA160FlushPrepTexPartial()
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a160FlushPrepTexPartial++;
+}
+
+void GfxNative_NoteA160FlushPrepMiss()
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a160FlushPrepMiss++;
 }
 
 void GfxNative_NoteBpEmptyFlush(bool skipped)

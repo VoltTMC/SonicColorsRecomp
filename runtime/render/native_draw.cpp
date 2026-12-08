@@ -192,59 +192,88 @@ bool ExpandGxPrimitive(int gxPrim, uint32_t vertexBase, uint32_t vertexCount, co
     }
 
     // A140: null-skip fast path — hot outdoor draws pass skip=nullptr.
+    // A160: resize once + raw writes (avoid per-index push_back / capacity checks).
     if (!skip)
     {
         switch (gxPrim)
         {
         case 0:
         case 1:
+        {
+            const size_t old = outIndices.size();
+            const size_t add = (size_t)(vertexCount / 4) * 6;
+            outIndices.resize(old + add);
+            uint32_t* dst = outIndices.data() + old;
             for (uint32_t i = 0; i + 3 < vertexCount; i += 4)
             {
-                outIndices.push_back(vertexBase + i);
-                outIndices.push_back(vertexBase + i + 1);
-                outIndices.push_back(vertexBase + i + 2);
-                outIndices.push_back(vertexBase + i);
-                outIndices.push_back(vertexBase + i + 2);
-                outIndices.push_back(vertexBase + i + 3);
+                dst[0] = vertexBase + i;
+                dst[1] = vertexBase + i + 1;
+                dst[2] = vertexBase + i + 2;
+                dst[3] = vertexBase + i;
+                dst[4] = vertexBase + i + 2;
+                dst[5] = vertexBase + i + 3;
+                dst += 6;
             }
             s_stats.expansions++;
             return true;
+        }
         case 2:
+        {
+            const size_t old = outIndices.size();
+            const size_t add = (size_t)(vertexCount / 3) * 3;
+            outIndices.resize(old + add);
+            uint32_t* dst = outIndices.data() + old;
             for (uint32_t i = 0; i + 2 < vertexCount; i += 3)
             {
-                outIndices.push_back(vertexBase + i);
-                outIndices.push_back(vertexBase + i + 1);
-                outIndices.push_back(vertexBase + i + 2);
+                dst[0] = vertexBase + i;
+                dst[1] = vertexBase + i + 1;
+                dst[2] = vertexBase + i + 2;
+                dst += 3;
             }
             s_stats.expansions++;
             return true;
+        }
         case 3:
+        {
+            const size_t old = outIndices.size();
+            const size_t add = vertexCount >= 2 ? (size_t)(vertexCount - 2) * 3 : 0;
+            outIndices.resize(old + add);
+            uint32_t* dst = outIndices.data() + old;
             for (uint32_t i = 0; i + 2 < vertexCount; i++)
             {
                 if (i & 1)
                 {
-                    outIndices.push_back(vertexBase + i + 1);
-                    outIndices.push_back(vertexBase + i);
-                    outIndices.push_back(vertexBase + i + 2);
+                    dst[0] = vertexBase + i + 1;
+                    dst[1] = vertexBase + i;
+                    dst[2] = vertexBase + i + 2;
                 }
                 else
                 {
-                    outIndices.push_back(vertexBase + i);
-                    outIndices.push_back(vertexBase + i + 1);
-                    outIndices.push_back(vertexBase + i + 2);
+                    dst[0] = vertexBase + i;
+                    dst[1] = vertexBase + i + 1;
+                    dst[2] = vertexBase + i + 2;
                 }
+                dst += 3;
             }
             s_stats.expansions++;
             return true;
+        }
         case 4:
+        {
+            const size_t old = outIndices.size();
+            const size_t add = vertexCount >= 2 ? (size_t)(vertexCount - 2) * 3 : 0;
+            outIndices.resize(old + add);
+            uint32_t* dst = outIndices.data() + old;
             for (uint32_t i = 1; i + 1 < vertexCount; i++)
             {
-                outIndices.push_back(vertexBase);
-                outIndices.push_back(vertexBase + i);
-                outIndices.push_back(vertexBase + i + 1);
+                dst[0] = vertexBase;
+                dst[1] = vertexBase + i;
+                dst[2] = vertexBase + i + 1;
+                dst += 3;
             }
             s_stats.expansions++;
             return true;
+        }
         default:
             break;
         }

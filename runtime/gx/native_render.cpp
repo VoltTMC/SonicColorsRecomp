@@ -35,6 +35,7 @@ const float* s_xfSnapSrc = nullptr;
 uint64_t s_xfSnapGen = 0;
 bool s_xfSnapValid = false;
 int s_xfSealReuse = -1; // SCR_A109_XF_SEAL_REUSE (default on)
+int s_xfSealPartial = -1; // A160 SCR_A160_NESTED_FLUSH_OPT — dirty-range SealXf
 int s_matSealReuse = -1; // SCR_A110_MAT_SEAL_REUSE (default on)
 int s_pipeSealReuse = -1; // SCR_A111_PIPE_SEAL_REUSE (default on)
 int s_matMissReuse = -1; // SCR_A112_MAT_MISS_REUSE (default on)
@@ -52,6 +53,17 @@ bool XfSealReuseEnabled()
         s_xfSealReuse = (e && e[0] == '0') ? 0 : 1;
     }
     return s_xfSealReuse != 0;
+}
+
+bool XfSealPartialEnabled()
+{
+    if (s_xfSealPartial < 0)
+    {
+        // Same master flag as Flush prep sticky (SCR_A160_NESTED_FLUSH_OPT).
+        const char* e = std::getenv("SCR_A160_NESTED_FLUSH_OPT");
+        s_xfSealPartial = (e && e[0] == '0') ? 0 : 1;
+    }
+    return s_xfSealPartial != 0;
 }
 
 bool MatSealReuseEnabled()
@@ -459,6 +471,23 @@ bool SealXf(GfxDrawBatch& batch)
     else
         s_stats.xfSealMissGen++;
     const float* src = batch.xfmem;
+    // A160: when snap already mirrors this XF source, copy only the dirty float range
+    // (Vulkan DrawPacket already uploads partial ranges). Full copy when 0/0 or src change.
+    const bool partialOk = XfSealPartialEnabled() && s_xfSnapValid && src == s_xfSnapSrc &&
+                           batch.xfDirty && batch.xfDirtyEnd > batch.xfDirtyBegin &&
+                           batch.xfDirtyEnd <= n;
+    if (partialOk)
+    {
+        const uint32_t begin = batch.xfDirtyBegin;
+        const uint32_t count = batch.xfDirtyEnd - begin;
+        std::memcpy(s_xfSnap + begin, src + begin, (size_t)count * sizeof(float));
+        s_xfSnapGen = batch.xfGeneration;
+        batch.xfmem = s_xfSnap;
+        s_stats.xfSeals++;
+        s_stats.xfSealPartial++;
+        s_stats.xfSealBytes += (uint64_t)count * sizeof(float);
+        return true;
+    }
     std::memcpy(s_xfSnap, src, (size_t)n * sizeof(float));
     s_xfSnapSrc = src;
     s_xfSnapGen = batch.xfGeneration;

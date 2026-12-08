@@ -184,14 +184,16 @@ static uint32_t s_a140InputBases[12]{};
 static uint32_t s_a140InputStrides[12]{};
 static uint32_t s_a140InputMatA = 0, s_a140InputMatB = 0;
 static bool s_a140InputValid = false;
-// A140: last Flush prep reusable when mat/pipe/tex/xf gens + scissor/offset match.
+// A140/A160: last Flush prep reusable when mat/pipe/tex (+ xf) gens + scissor/offset match.
+// A160: xf mem gen no longer blocks mat/pipe/tex reuse — live FillVS + viewport always run.
 struct A140FlushSticky
 {
     bool valid = false;
     uint64_t matGen = 0;
     uint64_t pipeGen = 0;
     uint64_t texGen = 0;
-    uint64_t xfGen = 0;
+    uint64_t xfGen = 0;     // A140 strict / A160 sticky refresh only
+    uint64_t xfRegGen = 0;  // A160: material XF regs (chan/texmtx) identity
     uint32_t bp20 = 0, bp21 = 0, bp59 = 0;
     uint32_t components = 0;
     uint32_t cullKey = 0;
@@ -948,41 +950,55 @@ static bool FlushVulkan()
     const uint32_t bm = NativeBP::Cmode0();
     batch.pixelFormat = (uint8_t)NativeBP::PixelFormat();
     bool a140PrepHit = false;
+    bool a160TexPartial = false; // reuse mat/pipe; rebuild tex maps only
 
-    // A140: reuse last Flush prep when material/pipe/tex/xf gens + scissor/offset BP match.
+    // A140: reuse last Flush prep when material/pipe/tex gens + scissor/offset BP match.
+    // A160 (default): do not require XF *mem* gen — matrix churn is common between draws;
+    // always FillVS + live viewport after a hit. Require xfRegGen so materialSnap XF regs stay valid.
     // TEV 0xE0–0xE7 do not bump NativeBP material gen — FillPSConstants still runs below.
     // Tex sticky requires VkGx_TexCacheValid for each RAM map (EFB maps force full prep).
+    const uint64_t liveXfRegGen = NativeTransform::RegGeneration();
+    const bool a160Flush = GfxNative_NestedFlushOptEnabled();
     if (GfxNative_NestedCpuOptEnabled() && s_a140FlushSticky.valid && !g_dbgNoDepth &&
         s_a140FlushSticky.matGen == NativeBP::MaterialGeneration() &&
         s_a140FlushSticky.pipeGen == NativeBP::PipelineGeneration() &&
-        s_a140FlushSticky.texGen == s_a140TexGen && s_a140FlushSticky.xfGen == s_xfGeneration &&
         s_a140FlushSticky.bp20 == tl && s_a140FlushSticky.bp21 == br && s_a140FlushSticky.bp59 == so &&
-        s_a140FlushSticky.components == s_batchComponents && s_a140FlushSticky.cullKey == cullKey)
+        s_a140FlushSticky.components == s_batchComponents && s_a140FlushSticky.cullKey == cullKey &&
+        (!a160Flush || s_a140FlushSticky.xfRegGen == liveXfRegGen) &&
+        (!a160Flush ? s_a140FlushSticky.xfGen == s_xfGeneration : true))
     {
-        bool texOk = true;
-        for (int m = 0; m < 8; m++)
+        const bool texGenMatch = s_a140FlushSticky.texGen == s_a140TexGen;
+        bool texOk = texGenMatch;
+        if (texGenMatch)
         {
-            if (!(s_a140FlushSticky.usedMaps & (1u << m))) continue;
-            const GfxTexBind& t = s_a140FlushSticky.tex[m];
-            if (!t.use) continue;
-            if (t.efbCopyAddr)
+            for (int m = 0; m < 8; m++)
             {
-                texOk = false;
-                break;
-            }
-            if (!VkGx_TexCacheValid(t.key, t.contentHash))
-            {
-                texOk = false;
-                break;
+                if (!(s_a140FlushSticky.usedMaps & (1u << m))) continue;
+                const GfxTexBind& t = s_a140FlushSticky.tex[m];
+                if (!t.use) continue;
+                if (t.efbCopyAddr)
+                {
+                    texOk = false;
+                    break;
+                }
+                if (!VkGx_TexCacheValid(t.key, t.contentHash))
+                {
+                    texOk = false;
+                    break;
+                }
             }
         }
         if (texOk)
         {
-            batch.viewport = s_a140FlushSticky.viewport;
-            batch.scissor = s_a140FlushSticky.scissor;
-            batch.vs = s_a140FlushSticky.vs;
-            flipX = s_a140FlushSticky.flipX;
-            flipY = s_a140FlushSticky.flipY;
+            // Keep live viewport/scissor/flip from XF+BP above; A160 always refills VS below.
+            if (!a160Flush)
+            {
+                batch.viewport = s_a140FlushSticky.viewport;
+                batch.scissor = s_a140FlushSticky.scissor;
+                batch.vs = s_a140FlushSticky.vs;
+                flipX = s_a140FlushSticky.flipX;
+                flipY = s_a140FlushSticky.flipY;
+            }
             batch.pipelineSnap = s_a140FlushSticky.pipelineSnap;
             batch.materialSnap = s_a140FlushSticky.materialSnap;
             batch.vsKey = s_a140FlushSticky.vsKey;
@@ -1001,14 +1017,38 @@ static bool FlushVulkan()
             batch.colorWriteMask = batch.pipelineSnap.colorWriteMask;
             a140PrepHit = true;
             GfxNative_NoteA140FlushPrepHit();
+            if (a160Flush) GfxNative_NoteA160FlushPrepFull();
+        }
+        else if (a160Flush)
+        {
+            // Tex gen churn or cache/EFB miss: keep sealed mat/pipe/keys; rebuild tex maps.
+            batch.pipelineSnap = s_a140FlushSticky.pipelineSnap;
+            batch.materialSnap = s_a140FlushSticky.materialSnap;
+            batch.vsKey = s_a140FlushSticky.vsKey;
+            batch.psKey = s_a140FlushSticky.psKey;
+            batch.hasShaderKeys = s_a140FlushSticky.hasShaderKeys;
+            usedMaps = s_a140FlushSticky.usedMaps;
+            batch.usedMaps = usedMaps;
+            batch.depthTest = batch.pipelineSnap.depthTest != 0;
+            batch.depthWrite = batch.pipelineSnap.depthWrite != 0;
+            batch.depthCompare = static_cast<uint8_t>(batch.pipelineSnap.depthCompare);
+            batch.blendEnable = batch.pipelineSnap.blendEnable != 0;
+            batch.blendMode = (uint16_t)(bm & 0xFFFF);
+            batch.colorWriteMask = batch.pipelineSnap.colorWriteMask;
+            a160TexPartial = true;
+            GfxNative_NoteA160FlushPrepTexPartial();
         }
     }
 
     if (!a140PrepHit)
     {
-        if (GfxNative_NestedCpuOptEnabled()) GfxNative_NoteA140FlushPrepMiss();
+        if (GfxNative_NestedCpuOptEnabled() && !a160TexPartial) GfxNative_NoteA140FlushPrepMiss();
+        if (a160Flush && !a160TexPartial && GfxNative_NestedCpuOptEnabled())
+            GfxNative_NoteA160FlushPrepMiss();
         FillVSConstants(batch.vs, &flipX, &flipY);
 
+    if (!a160TexPartial)
+    {
     uint32_t zm = NativeBP::ZMode() & 0x1F;
     if (g_dbgNoDepth) zm &= ~1u;
     // A91/A97: typed pipeline from NativeBP semantic state (no live g_gx.bp decode).
@@ -1090,6 +1130,7 @@ static bool FlushVulkan()
         usedMaps |= 1u << ((batch.materialSnap.indOrder >> (6 * is)) & 7);
     if (batch.materialSnap.psNumTexGens == 0) usedMaps = 0;
     batch.usedMaps = usedMaps;
+    } // !a160TexPartial — mat/pipe already sealed from sticky
 
     for (int m = 0; m < 8; m++)
     {
@@ -1292,7 +1333,7 @@ static bool FlushVulkan()
         texDecodeNs += nsSince(tDec);
     }
 
-        // A140: seal Flush prep sticky for the next non-empty Flush (TEV-only BP flushes hit).
+        // A140/A160: seal Flush prep sticky for the next non-empty Flush (TEV-only BP flushes hit).
         if (GfxNative_NestedCpuOptEnabled())
         {
             s_a140FlushSticky.valid = true;
@@ -1300,6 +1341,7 @@ static bool FlushVulkan()
             s_a140FlushSticky.pipeGen = NativeBP::PipelineGeneration();
             s_a140FlushSticky.texGen = s_a140TexGen;
             s_a140FlushSticky.xfGen = s_xfGeneration;
+            s_a140FlushSticky.xfRegGen = liveXfRegGen;
             s_a140FlushSticky.bp20 = tl;
             s_a140FlushSticky.bp21 = br;
             s_a140FlushSticky.bp59 = so;
@@ -1321,6 +1363,10 @@ static bool FlushVulkan()
             std::memcpy(s_a140FlushSticky.texH, texH, sizeof(texH));
         }
     } // !a140PrepHit
+
+    // A160: full sticky hit kept live viewport; refill VS (proj/materials) from current XF.
+    if (a140PrepHit && a160Flush)
+        FillVSConstants(batch.vs, &flipX, &flipY);
 
     s_xfDirty = false;
     s_xfDirtyBegin = 0;

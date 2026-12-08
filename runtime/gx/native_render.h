@@ -42,6 +42,7 @@ struct NativeRenderStats
     uint64_t xfSeals = 0;
     uint64_t xfSealBytes = 0;
     uint64_t xfAlreadySealed = 0;
+    uint64_t xfSealPartial = 0;   // A160: dirty-range memcpy into s_xfSnap
     uint64_t xfSealReuse = 0;     // A109: skipped memcpy — NativeTransform gen matches s_xfSnap
     uint64_t xfSealMissGen = 0;   // A110: memcpy because xfGeneration changed
     uint64_t xfSealMissPtr = 0;   // A110: memcpy because source pointer changed
