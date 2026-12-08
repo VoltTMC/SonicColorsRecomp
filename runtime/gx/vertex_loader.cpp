@@ -559,8 +559,8 @@ void VertexLoader_Decode(const VertexLayout& l, const uint8_t* src, uint32_t cou
     VertexLoader_Decode(snap, src, count, out, skip);
 }
 
-// A161/A171: specialised packed path — POS (+ optional NRM/TEX0–7/colors),
-// direct or indexed, any GX numeric fmt, optional posMtxIdx. No NBT / texMtxIdx.
+// A161/A171/A176: specialised packed path — POS (+ optional NRM/TEX0–7/colors),
+// direct or indexed, any GX numeric fmt, optional posMtxIdx + texMtxIdx. No NBT.
 static bool DecodePackedSimplePosNrmTex0(const NativeVertex::InputSnapshot& in, const uint8_t* src,
                                          uint32_t count, const NativeVertex::Layout& native,
                                          void* outBytes, std::vector<uint8_t>& skip)
@@ -574,7 +574,6 @@ static bool DecodePackedSimplePosNrmTex0(const NativeVertex::InputSnapshot& in, 
     }
     for (int i = 0; i < 8; i++)
     {
-        if (l.texMtxIdx[i]) return false;
         if (!l.tex[i]) continue;
         if (!typeOk(l.tex[i]) || !l.texCnt[i] || l.texFmt[i] > 4) return false;
     }
@@ -647,11 +646,24 @@ static bool DecodePackedSimplePosNrmTex0(const NativeVertex::InputSnapshot& in, 
     uint8_t* base = static_cast<uint8_t*>(outBytes);
     const uint32_t stride = native.stride;
     const uint8_t* s = src;
+    const bool anyTexMtx = l.texMtxIdx[0] | l.texMtxIdx[1] | l.texMtxIdx[2] | l.texMtxIdx[3] |
+                           l.texMtxIdx[4] | l.texMtxIdx[5] | l.texMtxIdx[6] | l.texMtxIdx[7];
     for (uint32_t v = 0; v < count; v++)
     {
         uint8_t* cur = base + (size_t)v * stride;
+        if (l.posMtxIdx || anyTexMtx)
+            std::memcpy(mtxBytes, defMtx, 9);
         if (l.posMtxIdx)
             mtxBytes[0] = *s++ & 63;
+        // A176: per-vertex tex matrix indices (same order as DecodeInto).
+        if (anyTexMtx)
+        {
+            for (int i = 0; i < 8; i++)
+            {
+                if (l.texMtxIdx[i])
+                    mtxBytes[1 + i] = *s++ & 63;
+            }
+        }
         if (offMtx != 0xFFFF)
         {
             uint32_t* d = reinterpret_cast<uint32_t*>(cur + offMtx);

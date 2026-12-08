@@ -1,5 +1,10 @@
 # Progress log
 
+## 2026-12-08 — A176: specialised decode accepts texMtxIdx
+
+**Direct `main`.** A161/A171 fast path no longer rejects VATs with tex matrix
+indices (still no NBT). Docs `A176_TEXMTX_FAST_DECODE.md`.
+
 ## 2026-12-08 — A175: skip redundant descriptor binds
 
 **Direct `main`.** When A5l bind-skip is on, skip `vkCmdBindDescriptorSets` if the
