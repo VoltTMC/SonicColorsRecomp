@@ -1,5 +1,11 @@
 # Progress log
 
+## 2026-12-08 — A175: skip redundant descriptor binds
+
+**Direct `main`.** When A5l bind-skip is on, skip `vkCmdBindDescriptorSets` if the
+descriptor set and dynamic offsets match the last bind in the CB (common under
+A164 xfGenSkip + sticky desc). Stats `A175-present: descSkip=…`.
+
 ## 2026-12-08 — A173/A174: BP burst + geom-only tex sticky fix
 
 **Direct `main`.** A173: consecutive `0x61` Apply shares one `HasPendingDraw` probe;

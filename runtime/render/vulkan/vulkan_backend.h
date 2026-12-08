@@ -142,6 +142,7 @@ struct VkGxStats
     // A164: skipped XF ring uploads when xfGeneration already matches last GPU slot.
     uint64_t xfGenSkip = 0;
     uint64_t bindPipeSkip = 0;
+    uint64_t bindDescSkip = 0; // A175: skip vkCmdBindDescriptorSets when set+dyn offs match
     uint64_t bindVpSkip = 0;
     uint64_t bindScissorSkip = 0;
     uint64_t bindVbSkip = 0;   // A132: skipped BindVertexBuffers (base sticky)

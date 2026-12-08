@@ -458,6 +458,10 @@ VkPipelineCache s_pipelineCache = VK_NULL_HANDLE;
 bool s_pipelineCacheDirty = false;
 // A5l: skip redundant bind cmds within the same CB.
 VkPipeline s_boundPipe = VK_NULL_HANDLE;
+// A175: skip vkCmdBindDescriptorSets when set + dynamic offsets match last bind in CB.
+VkDescriptorSet s_boundDescSet = VK_NULL_HANDLE;
+uint32_t s_boundDynOffs[3]{};
+uint32_t s_boundDynN = 0;
 bool s_haveBoundVp = false;
 VkViewport s_boundVp{};
 bool s_haveBoundSc = false;
@@ -778,6 +782,8 @@ static void InvalidateStickyDesc()
     s_stickyDesc = {};
     InvalidateStickyTex();
     s_boundPipe = VK_NULL_HANDLE;
+    s_boundDescSet = VK_NULL_HANDLE;
+    s_boundDynN = 0;
     s_haveBoundVp = false;
     s_haveBoundSc = false;
     s_boundVbBuf = VK_NULL_HANDLE;
@@ -4749,8 +4755,31 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
     }
     {
         const uint32_t dynN = XfDynamicSsboEnabled() ? 3u : 2u;
-        pfn_vkCmdBindDescriptorSets(f->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeLayout, 0, 1, &drawSet,
-                                    dynN, s_lastDynOffs);
+        // A175: sticky desc often returns the same set + dyn offs under A164 xfGenSkip —
+        // skip the bind cmd when unchanged within the recording CB.
+        bool sameDesc = a5lBind && s_boundDescSet == drawSet && s_boundDynN == dynN;
+        if (sameDesc)
+        {
+            for (uint32_t i = 0; i < dynN; i++)
+            {
+                if (s_boundDynOffs[i] != s_lastDynOffs[i])
+                {
+                    sameDesc = false;
+                    break;
+                }
+            }
+        }
+        if (!sameDesc)
+        {
+            pfn_vkCmdBindDescriptorSets(f->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeLayout, 0, 1,
+                                        &drawSet, dynN, s_lastDynOffs);
+            s_boundDescSet = drawSet;
+            s_boundDynN = dynN;
+            for (uint32_t i = 0; i < dynN; i++)
+                s_boundDynOffs[i] = s_lastDynOffs[i];
+        }
+        else
+            s_stats.bindDescSkip++;
     }
 
     VkViewport vp{};
@@ -5574,14 +5603,22 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
         LOG_INFO("A5l-present: draws={} drawMs={:.1f} shMs={:.1f} xfMs={:.1f} texMs={:.1f} descMs={:.1f} "
                  "copyMs={:.1f} pipeMs={:.1f} recMs={:.1f} flushWaitMs={:.1f} midFlush={} "
                  "stickyFull={} stickyPart={} stickyMiss={} descUp={} "
-                 "pipeSkip={} vpSkip={} scSkip={} pipeHit={} pipeMiss={} drawOpt={}",
+                 "pipeSkip={} descSkip={} vpSkip={} scSkip={} pipeHit={} pipeMiss={} drawOpt={}",
                  s_stats.draws, s_stats.drawEntryNs / 1e6, s_stats.drawShaderNs / 1e6,
                  s_stats.drawXfNs / 1e6, s_stats.drawTexNs / 1e6, s_stats.drawDescNs / 1e6,
                  s_stats.drawCopyNs / 1e6, s_stats.drawPipeNs / 1e6, s_stats.drawRecordNsEx / 1e6,
                  s_stats.drawFlushWaitNs / 1e6, s_stats.midFrameFlushes, s_stats.descStickyFull,
                  s_stats.descStickyPartial, s_stats.descStickyMiss, s_stats.descUpdates,
-                 s_stats.bindPipeSkip, s_stats.bindVpSkip, s_stats.bindScissorSkip,
+                 s_stats.bindPipeSkip, s_stats.bindDescSkip, s_stats.bindVpSkip, s_stats.bindScissorSkip,
                  s_stats.pipelineHits, s_stats.pipelineMisses, DrawOptEnabled() ? 1 : 0);
+        {
+            const uint64_t descBindOps = s_stats.bindDescSkip + s_stats.draws;
+            LOG_INFO("A175-present: descSkip={} draws={} descSkipPct={:.1f}%", s_stats.bindDescSkip,
+                     s_stats.draws,
+                     s_stats.draws ? (100.0 * (double)s_stats.bindDescSkip / (double)s_stats.draws)
+                                   : 0.0);
+            (void)descBindOps;
+        }
         LOG_INFO("A5m-present: vbMiB={:.1f} ibMiB={:.1f} copyMs={:.1f} vbPad={} peakVbMiB={:.1f} "
                  "peakIbMiB={:.1f} arenaMiB={} flushGeom={} flushXf={} flushDesc={} "
                  "geomSoft={} geomFull={} flushWaitMs={:.1f} midFlush={} geomOpt={}",
