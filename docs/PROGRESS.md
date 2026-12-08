@@ -1,5 +1,11 @@
 # Progress log
 
+## 2026-12-08 — A172: unlock BP shadow hot path
+
+**Direct `main`.** `GX_ApplyBpWord` no longer takes `s_mu` to set `s_valid` /
+reestablish (GX-thread owned). Reset/Invalidate keep the lock. Docs
+`A172_BP_SHADOW_UNLOCK.md`. Tests `scr_a172_*`.
+
 ## 2026-12-08 — A171: multi-UV specialised packed decode
 
 **Direct `main`.** A161 fast path now accepts TEX0–TEX7 (still no NBT/texMtxIdx)

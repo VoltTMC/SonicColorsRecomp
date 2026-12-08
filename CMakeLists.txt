@@ -2925,6 +2925,23 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A172: GX-thread BP shadow valid bit without hot-path mutex.
+    foreach(a172_t scr_a172_bp_shadow_unlock_test
+                   scr_a172_defaults_on_test)
+        string(REPLACE "scr_" "" a172_dir "${a172_t}")
+        add_executable(${a172_t} EXCLUDE_FROM_ALL tools/${a172_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a172_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a172_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a172_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A171: specialised packed decode covers TEX0–TEX7 (A161 path).
     foreach(a171_t scr_a171_multi_uv_fast_decode_test
                    scr_a171_defaults_on_test)

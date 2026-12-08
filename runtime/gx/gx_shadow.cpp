@@ -272,11 +272,10 @@ void GX_ApplyBpWord(uint32_t word)
         }
     }
     NativeBP::CommitReg(reg, nv);
-    {
-        std::lock_guard lk(s_mu);
-        if (!wasValid) s_reestablish++;
-        s_valid[reg] = 1;
-    }
+    // A172: s_valid / reestablish are GX-thread owned on the Apply hot path — no mutex.
+    // Reset/Invalidate* still take s_mu for cross-thread admin.
+    if (!wasValid) s_reestablish++;
+    s_valid[reg] = 1;
     // A140: TX image/mode/tlut BP writes change Flush texture identity.
     if (nv != old && ((reg >= 0x80 && reg <= 0xBB) || (reg >= 0x30 && reg <= 0x3F)))
         Render_A140NoteTexStateChange();
