@@ -29,6 +29,10 @@ field.
    ~11 ms. Unique XFB/s still **~20**, hist **3**.
 4. **Same demote-drain + up-to-2 re-Resume on GX kicks** `801269c0` /
    `803441ec`. GX switch count unchanged. Unique XFB/s still **~20**.
+5. **After C Suspend, `OSWakeupThread` on the last `803414E0` cond-sleep
+   queue** (A155). Unique XFB/s still **~20**; GX still ~1040.
+6. **`--fps 0` uncapped `FrameLoopWait`** (no A154): heavy unique XFB/s still
+   **~20**, hist **3**, `guest_vi_hz` ~60. FrameLoopWait is not the gate.
 
 No softlock / `DEVICE_LOST` on these runs. `guest_vi_hz` stayed ~60.
 
@@ -36,9 +40,9 @@ No softlock / `DEVICE_LOST` on these runs. `guest_vi_hz` stayed ~60.
 
 Three Thread-C slices can finish inside one host field. That is not enough to
 move unique XFB. The GX worker’s slice rate and the EFB→XFB issue rate stay on
-the three-field grid. Next lead: what still issues `toXFB` only once per three
-host fields (main `803414e0` event handshake / frame-complete Set), not another
-render VIWait or C Resume pacing change.
+the three-field grid even when FrameLoopWait skips VI. Next lead: which
+`fn_805393B8` Set (or other signal) marks a picture complete and why it only
+fires every three host fields.
 
 ## Tests
 

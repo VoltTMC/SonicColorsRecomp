@@ -630,9 +630,20 @@ PPC_OVERRIDE(VIWaitNextRetrace)
     A100_OnViWaitExit();
 }
 
+// A155: last cond-wait queue from OSWaitCond (LR 803414E0). After a drained
+// Thread-C slice, wake this queue so main can submit the next phase inside the
+// same host field. 0 = unknown.
+static uint32_t s_a155CondSleepQueue = 0;
+
 PPC_OVERRIDE(OSSleepThread)
 {
     Perf_OnOsSleepEnter(ctx.lr);
+    if (ctx.lr == 0x803414E0u)
+    {
+        const uint32_t q = ctx.r[3];
+        if (q >= 0x80000000u && q < 0x81800000u)
+            s_a155CondSleepQueue = q;
+    }
     PPC_ORIGINAL(OSSleepThread);
     Perf_OnOsSleepExit();
 }
@@ -719,6 +730,8 @@ static bool IsRenderWorkerResumeLr(uint32_t lr) { return lr == 0x8063A480u; }
 // (fn_8063A420) synth-VIWaits + Resume of manager+0x398 without sleeping, so a
 // plain Yield never runs Thread C — measured 1665 Resumes vs ~185 C switches.
 // Demote the caller below C, Yield until C self-Suspends, restore.
+// A155: after C Suspends, wake the last OSWaitCond sleep queue (803414E0) and
+// Yield so main can submit the next phase before Thread B's next synth VIWait.
 static void DrainRenderWorkerSlice(PPCContext& ctx, uint8_t* base, uint32_t worker)
 {
     if (!ctx.r[13] || worker < 0x80000000u || worker >= 0x81800000u) return;
@@ -741,6 +754,21 @@ static void DrainRenderWorkerSlice(PPCContext& ctx, uint8_t* base, uint32_t work
     {
         if ((int32_t)ld32n(base, worker + 0x2CCu) > 0) break;
         YieldGuestThreads(ctx, base);
+    }
+    // Wake main's cond wait so phase 2/3 work can be queued inside this field.
+    const uint32_t q = s_a155CondSleepQueue;
+    if (q >= 0x80000000u && q < 0x81800000u &&
+        (int32_t)ld32n(base, worker + 0x2CCu) > 0)
+    {
+        const uint32_t save3b = ctx.r[3];
+        const uint32_t saveLr = ctx.lr;
+        ctx.r[3] = q;
+        ctx.lr = 0x8063A480u;
+        PPC_ORIGINAL(OSWakeupThread);
+        ctx.r[3] = save3b;
+        ctx.lr = saveLr;
+        for (int y = 0; y < 16; y++)
+            YieldGuestThreads(ctx, base);
     }
     if (demote)
     {
