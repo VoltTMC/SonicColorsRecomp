@@ -1,5 +1,12 @@
 # Progress log
 
+## 2026-12-08 — A177: display-list structured replay
+
+**Direct `main`.** Hash-keyed DL IR (4096 slots, fingerprint-before-compile,
+volatile-list bail). Matched a5q: **hitPct ~93.6%**, compiles low; heavy unique
+still **~20** (parse skip ≠ Apply/Draw cut). Docs `A177_DL_STRUCTURED_REPLAY.md`.
+Tests `scr_a177_*`. Next for DX11: cheaper in-DL BP/draw (vtx pack cache).
+
 ## 2026-12-08 — A176: specialised decode accepts texMtxIdx
 
 **Direct `main`.** A161/A171 fast path no longer rejects VATs with tex matrix

@@ -111,6 +111,11 @@ void GX_ApplyIndexedXf(int array, uint32_t index, uint32_t size, uint32_t addr);
 void Render_OnCP(uint32_t reg);
 // True while RunCommands is nested inside CallDisplayList (GPU thread).
 bool GX_InDisplayList();
+
+// A177: FIFO helpers for DL IR replay (same semantics as RunCommands opcodes).
+void GX_FifoApplyCp(uint8_t reg, uint32_t v);
+void GX_FifoApplyXfImm(uint32_t addr, uint32_t count, const uint8_t* beData);
+void GX_FifoApplyIndexedXf(int array, uint32_t word);
 void Render_EFBCopy();
 void Render_LoadTLUT();
 void Render_PreloadTMEM();

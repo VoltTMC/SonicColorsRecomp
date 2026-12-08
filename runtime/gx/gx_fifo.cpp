@@ -1,6 +1,7 @@
 // GX command processor: CP/PE registers, write-gather pipe and opcode decoding.
 #include "gx_state.h"
 #include "gx_shadow.h"
+#include "gx_dl_replay.h"
 #include "gfx_native.h"
 #include "../debug/a2b_fifo_archive.h"
 #include "../debug/a2c_scratch_replay.h"
@@ -172,6 +173,16 @@ static void LoadCPReg(uint8_t reg, uint32_t v)
     g_gx.cp[reg] = v;
     Render_OnCP(reg);
 }
+
+static void LoadXF(uint32_t addr, uint32_t count, const uint8_t* data);
+static void LoadIndexedXF(int array, uint32_t word);
+
+void GX_FifoApplyCp(uint8_t reg, uint32_t v) { LoadCPReg(reg, v); }
+void GX_FifoApplyXfImm(uint32_t addr, uint32_t count, const uint8_t* beData)
+{
+    LoadXF(addr, count, beData);
+}
+void GX_FifoApplyIndexedXf(int array, uint32_t word) { LoadIndexedXF(array, word); }
 
 void Render_Flush();
 
@@ -578,7 +589,9 @@ static void CallDisplayList(uint32_t addr, uint32_t size)
         A2b_OnDisplayList(addr, size);
     const uint8_t* p = PhysPtr(addr);
     ++s_dlDepth;
-    RunCommands(p, size, true);
+    // A177: hash-keyed IR replay — hit skips opcode parse; miss compiles then RunCommands.
+    if (!GxDl_TryReplay(addr, size))
+        RunCommands(p, size, true);
     --s_dlDepth;
 }
 

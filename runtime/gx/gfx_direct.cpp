@@ -1,6 +1,7 @@
 // A5a–A5c: opt-in direct GX SDK → typed GX-thread commands (ordered vs FIFO).
 #include "gfx_native.h"
 #include "gx_defer.h"
+#include "gx_dl_replay.h"
 #include "gx_shadow.h"
 #include "gx_state.h"
 #include "../cpu/ppc_context.h"
@@ -1151,6 +1152,7 @@ void GfxNative_LogStats(const char* tag)
                  s.a173SyncGpuMiss,
                  syncOps ? (100.0 * (double)s.a173SyncGpuHit / (double)syncOps) : 0.0);
     }
+    GxDl_LogStats(tag);
     LOG_INFO("A122-{}: bpEmptyFlushCall={} bpEmptyFlushSkip={} skipPct={:.1f}%",
              tag ? tag : "stats", s.bpEmptyFlushCall, s.bpEmptyFlushSkip,
              (s.bpEmptyFlushCall + s.bpEmptyFlushSkip)
