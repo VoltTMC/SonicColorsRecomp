@@ -74,6 +74,8 @@ int s_tevOnBpFast = -1;      // A137 SCR_A137_TEV_ONBP_FAST
 int s_nestedCpuOpt = -1;     // A140 SCR_A140_NESTED_CPU_OPT
 int s_nestedFlushOpt = -1;   // A160 SCR_A160_NESTED_FLUSH_OPT
 int s_decodeOpt = -1;        // A161 SCR_A161_DECODE_OPT
+int s_dlVtxCache = -1;       // A178 SCR_A178_DL_VTX_CACHE (default OFF — rejected)
+int s_a179Ident = -1;        // A179 SCR_A179_IDENT_FAST
 int s_thinFlush = -1;        // A162 SCR_A162_THIN_FLUSH
 int s_stickyVsSkip = -1;     // A165 SCR_A165_STICKY_VS_SKIP
 int s_stickyPsSkip = -1;     // A166 SCR_A166_STICKY_PS_SKIP
@@ -307,6 +309,27 @@ void EnsureFlags()
                      "to disable)");
         else
             LOG_INFO("A161: DECODE_OPT=0 — general DecodeInto + per-vert memset");
+    }
+    if (s_dlVtxCache < 0)
+    {
+        const char* e = std::getenv("SCR_A178_DL_VTX_CACHE");
+        // Rejected: hitPct ~4–6%, unique regression — default OFF; =1 opt-in only.
+        s_dlVtxCache = (e && e[0] == '1') ? 1 : 0;
+        if (s_dlVtxCache)
+            LOG_INFO("A178: DL_VTX_CACHE=1 (opt-in) — cache packed DecodePacked during A177 IR replay");
+        else
+            LOG_INFO("A178: DL_VTX_CACHE=0 (default) — rejected (low hit / unique regression); "
+                     "set SCR_A178_DL_VTX_CACHE=1 to force");
+    }
+    if (s_a179Ident < 0)
+    {
+        const char* e = std::getenv("SCR_A179_IDENT_FAST");
+        s_a179Ident = (e && e[0] == '0') ? 0 : 1;
+        if (s_a179Ident)
+            LOG_INFO("A179: IDENT_FAST=1 (default) — indexed XF identical-before-Flush (A107 parity) + "
+                     "BP identical skip before PrepareWord (set SCR_A179_IDENT_FAST=0 to disable)");
+        else
+            LOG_INFO("A179: IDENT_FAST=0 — indexed XF flush-then-compare; BP always PrepareWord");
     }
     if (s_thinFlush < 0)
     {
@@ -946,6 +969,24 @@ bool GfxNative_DecodeOptEnabled()
     return s_decodeOpt != 0;
 }
 
+bool GfxNative_DlVtxCacheEnabled()
+{
+    EnsureFlags();
+    return s_dlVtxCache != 0;
+}
+
+bool GfxNative_IdxXfIdentFlushSkipEnabled()
+{
+    EnsureFlags();
+    return s_a179Ident != 0;
+}
+
+bool GfxNative_BpIdentFastEnabled()
+{
+    EnsureFlags();
+    return s_a179Ident != 0;
+}
+
 bool GfxNative_ThinFlushEnabled()
 {
     EnsureFlags();
@@ -1199,6 +1240,16 @@ void GfxNative_LogStats(const char* tag)
                  s.a161DecodeFastVerts, s.a161DecodeSlowDraws, s.a161DecodeSlowVerts,
                  a161Verts ? (100.0 * (double)s.a161DecodeFastVerts / (double)a161Verts) : 0.0,
                  s.catNs[(size_t)GfxDecodeCat::Draw] / 1e6);
+        {
+            const uint64_t vops = s.a178DlVtxHit + s.a178DlVtxMiss;
+            LOG_INFO("A178-{}: opt={} vtxHit={} vtxMiss={} hitPct={:.1f}%",
+                     tag ? tag : "stats", GfxNative_DlVtxCacheEnabled() ? 1 : 0, s.a178DlVtxHit,
+                     s.a178DlVtxMiss, vops ? (100.0 * (double)s.a178DlVtxHit / (double)vops) : 0.0);
+        }
+        LOG_INFO("A179-{}: opt={} idxXfIdentSkip={} bpIdentFast={} idxXfFlushSkip={} idxXfFlushCall={} "
+                 "bpNop={}",
+                 tag ? tag : "stats", GfxNative_IdxXfIdentFlushSkipEnabled() ? 1 : 0,
+                 s.a179IdxXfIdentSkip, s.a179BpIdentFast, s.idxXfFlushSkip, s.idxXfFlushCall, s.bpNop);
         {
             const NativeRenderStats& nr = NativeRender_Stats();
             const uint64_t thinOps = nr.thinHit + nr.thinMiss;
@@ -1639,6 +1690,34 @@ void GfxNative_NoteA166StickyPsFill()
     if (!GfxNative_ProfEnabled()) return;
     std::lock_guard lk(s_statsMu);
     s_stats.a166StickyPsFill++;
+}
+
+void GfxNative_NoteA178DlVtxHit()
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a178DlVtxHit++;
+}
+
+void GfxNative_NoteA178DlVtxMiss()
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a178DlVtxMiss++;
+}
+
+void GfxNative_NoteA179IdxXfIdentSkip()
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a179IdxXfIdentSkip++;
+}
+
+void GfxNative_NoteA179BpIdentFast()
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a179BpIdentFast++;
 }
 
 void GfxNative_NoteBpEmptyFlush(bool skipped)

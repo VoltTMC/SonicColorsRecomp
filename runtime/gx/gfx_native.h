@@ -116,6 +116,20 @@ void GfxNative_NoteA160FlushPrepMiss();
 // A161: SCR_A161_DECODE_OPT — skip redundant per-vertex PackedSink memset (GeomAppend
 // resize already zeroes); specialised idx16 POS3+NRM+TEX0 packed decode. Default ON.
 bool GfxNative_DecodeOptEnabled();
+
+// A178: SCR_A178_DL_VTX_CACHE — opt-in packed DecodePacked cache during A177 IR replay.
+// Default OFF (rejected: low hitPct / unique regression).
+bool GfxNative_DlVtxCacheEnabled();
+void GfxNative_NoteA178DlVtxHit();
+void GfxNative_NoteA178DlVtxMiss();
+
+// A179: SCR_A179_IDENT_FAST — indexed XF identical-before-Flush (A107 parity) + BP
+// identical skip before PrepareWord. Default ON; =0 restores flush-then-compare / always Prepare.
+bool GfxNative_IdxXfIdentFlushSkipEnabled();
+bool GfxNative_BpIdentFastEnabled();
+void GfxNative_NoteA179IdxXfIdentSkip();
+void GfxNative_NoteA179BpIdentFast();
+
 void GfxNative_NoteA161DecodeFast(uint32_t vertCount);
 void GfxNative_NoteA161DecodeSlow(uint32_t vertCount);
 
@@ -359,6 +373,10 @@ struct GfxNativeStats
     uint64_t a165StickyVsFill = 0; // A165: FillVS ran on A160 sticky hit
     uint64_t a166StickyPsSkip = 0; // A166: FillPS skipped (BP fingerprint match)
     uint64_t a166StickyPsFill = 0;
+    uint64_t a178DlVtxHit = 0;
+    uint64_t a178DlVtxMiss = 0;
+    uint64_t a179IdxXfIdentSkip = 0;  // A179: indexed XF identical before Flush
+    uint64_t a179BpIdentFast = 0;     // A179: BP identical before PrepareWord
     uint64_t a173BpBurstRuns = 0;     // A173: GX_ApplyBpBurst invocations
     uint64_t a173BpBurstCmds = 0;     // A173: BP words applied in bursts
     uint64_t a173BpBurstPending = 0;  // A173: bursts that started with pending draw

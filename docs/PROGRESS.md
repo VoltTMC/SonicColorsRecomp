@@ -1,11 +1,22 @@
 # Progress log
 
+## 2026-12-08 — A179: identical indexed XF / BP fast path
+
+**Direct `main`.** A107 parity for indexed XF (identical-before-Flush) + BP skip
+before `PrepareWord`. A178 DL vtx cache **rejected** (default OFF). Docs
+`A179_IDENT_FAST.md`, `A178_DL_VTX_CACHE.md`. Tests `scr_a179_*`.
+
+## 2026-12-08 — A178: DL packed vertex decode cache (rejected)
+
+**Direct `main`.** Tried DecodePacked cache in DL/IR replay; hitPct ~4–6%, unique
+regression. Default **OFF**. Docs `A178_DL_VTX_CACHE.md`.
+
 ## 2026-12-08 — A177: display-list structured replay
 
 **Direct `main`.** Hash-keyed DL IR (4096 slots, fingerprint-before-compile,
 volatile-list bail). Matched a5q: **hitPct ~93.6%**, compiles low; heavy unique
 still **~20** (parse skip ≠ Apply/Draw cut). Docs `A177_DL_STRUCTURED_REPLAY.md`.
-Tests `scr_a177_*`. Next for DX11: cheaper in-DL BP/draw (vtx pack cache).
+Tests `scr_a177_*`.
 
 ## 2026-12-08 — A176: specialised decode accepts texMtxIdx
 

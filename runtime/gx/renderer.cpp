@@ -10,6 +10,7 @@
 #include "../render/vulkan/vk_device.h"
 #include "vk/vk_gx.h"
 #include "gfx_native.h"
+#include "gx_dl_replay.h"
 #include "hires.h"
 #include "../render/native_transform.h"
 #include "../render/native_bp.h"
@@ -1803,13 +1804,98 @@ void Render_Draw(int prim, int vat, uint32_t count, const uint8_t* data, const V
             return;
         }
         s_vkPackedAccum = true;
-        if (!VertexLoader_DecodePacked(inputSnap, data, count, *packedLayout, dst, s_skip))
+        // A178: only during A177 IR replay (stable DL hash) — key by dlAddr+off+count,
+        // no per-draw stream hash (content covered by DL hash).
+        bool decoded = false;
+        const uint32_t dlAddr = GxDl_ReplayActiveAddr();
+        if (dlAddr && GfxNative_DlVtxCacheEnabled() && count && data && packedLayout->stride &&
+            count < 65536u)
         {
-            NativeRender_GeomAbandonPending();
-            s_vkPackedAccum = false;
-            s_verts.clear();
-            s_indices.clear();
-            return;
+            const size_t packedBytes = (size_t)count * (size_t)packedLayout->stride;
+            if (packedBytes && packedBytes <= (256u * 1024u))
+            {
+                auto mix = [](uint64_t h, uint64_t v) {
+                    h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+                    return h;
+                };
+                const uint32_t off = (uint32_t)(uintptr_t)(data - PhysPtr(dlAddr));
+                uint64_t key = mix(mix(mix(dlAddr, off), count), packedLayout->stride);
+                key = mix(key, NativeTransform::Reg(XF_MATINDEX_A));
+                key = mix(key, NativeTransform::Reg(XF_MATINDEX_B));
+                for (int i = 0; i < 12; i++)
+                {
+                    key = mix(key, inputSnap.arrayBaseEa[i]);
+                    key = mix(key, inputSnap.arrayStride[i]);
+                }
+                struct Slot
+                {
+                    uint64_t key = 0;
+                    uint32_t count = 0;
+                    uint32_t stride = 0;
+                    uint64_t lastUse = 0;
+                    std::vector<uint8_t> packed;
+                    std::vector<uint8_t> skip;
+                    bool valid = false;
+                };
+                static Slot slots[512];
+                static uint64_t useGen = 1;
+                Slot* hit = nullptr;
+                Slot* victim = &slots[0];
+                for (Slot& s : slots)
+                {
+                    if (s.valid && s.key == key && s.count == count && s.stride == packedLayout->stride &&
+                        s.packed.size() == packedBytes)
+                    {
+                        hit = &s;
+                        break;
+                    }
+                    if (!s.valid)
+                    {
+                        victim = &s;
+                        break;
+                    }
+                    if (s.lastUse < victim->lastUse) victim = &s;
+                }
+                if (hit)
+                {
+                    std::memcpy(dst, hit->packed.data(), packedBytes);
+                    s_skip = hit->skip;
+                    hit->lastUse = ++useGen;
+                    GfxNative_NoteA178DlVtxHit();
+                    decoded = true;
+                }
+                else
+                {
+                    GfxNative_NoteA178DlVtxMiss();
+                    if (!VertexLoader_DecodePacked(inputSnap, data, count, *packedLayout, dst, s_skip))
+                    {
+                        NativeRender_GeomAbandonPending();
+                        s_vkPackedAccum = false;
+                        s_verts.clear();
+                        s_indices.clear();
+                        return;
+                    }
+                    victim->key = key;
+                    victim->count = count;
+                    victim->stride = packedLayout->stride;
+                    victim->lastUse = ++useGen;
+                    victim->packed.assign(dst, dst + packedBytes);
+                    victim->skip = s_skip;
+                    victim->valid = true;
+                    decoded = true;
+                }
+            }
+        }
+        if (!decoded)
+        {
+            if (!VertexLoader_DecodePacked(inputSnap, data, count, *packedLayout, dst, s_skip))
+            {
+                NativeRender_GeomAbandonPending();
+                s_vkPackedAccum = false;
+                s_verts.clear();
+                s_indices.clear();
+                return;
+            }
         }
         decodedVerts = dst;
         decodedStride = packedLayout->stride;

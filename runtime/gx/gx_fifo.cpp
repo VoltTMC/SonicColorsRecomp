@@ -429,14 +429,57 @@ void GX_ExecuteIndexedXfResolved(const GfxNativeIndexedXfCmd& cmd)
     const uint8_t* src = PhysPtr(guestEa);
     const bool prof = GfxNative_ProfEnabled();
     const bool applyOpt = GfxNative_IndexedXfApplyOptEnabled();
+    const bool a179Ident = GfxNative_IdxXfIdentFlushSkipEnabled();
     const uint64_t freq = prof ? Platform_PerfFrequency() : 0;
     auto nsSince = [&](uint64_t t) -> uint64_t {
         if (!freq || !t) return 0;
         return (Platform_PerfCounter() - t) * 1000000000ull / freq;
     };
 
+    if (A2b_FifoCaptureEnabled() && !Render_ReplayIsolationActive())
+        A2b_OnIndexedXf(guestEa, size * 4);
+
+    const uint64_t tApply0 = prof ? Platform_PerfCounter() : 0;
+
+    // A3n: substitute interpolated ViewPos for the live player palette only.
+    float interp[12];
+    const bool useInterp = PoseInterp_Enabled() && size >= 12 &&
+                           PoseInterp_OverrideIndexed(guestEa, index, stride, interp);
+
+    uint32_t hostWords[16];
+    uint64_t guestNs = 0;
+    if (!useInterp && src)
+    {
+        // A86/A93: guest BE → host words (before Flush so A179 can identical-skip).
+        const uint64_t tGuest0 = prof ? Platform_PerfCounter() : 0;
+        const bool aligned = ((uintptr_t)src & 3u) == 0;
+        if (aligned)
+        {
+            const uint32_t* s32 = reinterpret_cast<const uint32_t*>(src);
+            for (uint32_t i = 0; i < size; i++)
+                hostWords[i] = __builtin_bswap32(s32[i]);
+        }
+        else
+        {
+            for (uint32_t i = 0; i < size; i++)
+                hostWords[i] = BE32(src + 4 * i);
+        }
+        guestNs = nsSince(tGuest0);
+        // A179: A107 parity — identical payload ⇒ no Flush / WriteWords / OnXF even with
+        // pending geometry (sealed draws already observe the same XF bytes).
+        if (a179Ident && applyOpt && XfImmPayloadIdentical(addr, size, hostWords))
+        {
+            A3u_OnIndexedXf(guestEa, addr, size);
+            A3h_OnIndexedXf(guestEa, base, index, stride, addr, size);
+            GfxNative_NoteIndexedXfFlush(true);
+            GfxNative_NoteIndexedXfApply(size * 4u, true, false, guestNs, 0, nsSince(tApply0), 0);
+            GfxNative_NoteA179IdxXfIdentSkip();
+            return;
+        }
+    }
+
     // A5h: empty Flush skip when INDEXED_XF_PLAYBACK=1 (same rule as A5f BP defer —
-    // no pending geometry → Flush is a no-op). Default off preserves A5g path.
+    // no pending geometry → Flush is a no-op).
     // A5j: time non-empty Flush separately — it was the bulk of inclusive xfIdx vs applyMs.
     uint64_t flushNs = 0;
     if (GfxNative_IndexedXfPlaybackOptEnabled() && !Render_HasPendingDraw())
@@ -450,21 +493,11 @@ void GX_ExecuteIndexedXfResolved(const GfxNativeIndexedXfCmd& cmd)
         flushNs = nsSince(tFlush);
         GfxNative_NoteIndexedXfFlush(false);
     }
-    if (A2b_FifoCaptureEnabled() && !Render_ReplayIsolationActive())
-        A2b_OnIndexedXf(guestEa, size * 4);
-
-    const uint64_t tApply0 = prof ? Platform_PerfCounter() : 0;
-
-    // A3n: substitute interpolated ViewPos for the live player palette only.
-    float interp[12];
-    const bool useInterp = PoseInterp_Enabled() && size >= 12 &&
-                           PoseInterp_OverrideIndexed(guestEa, index, stride, interp);
 
     bool payloadChanged = true;
-    const uint64_t tGuest0 = prof ? Platform_PerfCounter() : 0;
-    uint32_t hostWords[16];
     if (useInterp)
     {
+        const uint64_t tGuest0 = prof ? Platform_PerfCounter() : 0;
         for (uint32_t i = 0; i < 12; i++)
         {
             union
@@ -480,28 +513,23 @@ void GX_ExecuteIndexedXfResolved(const GfxNativeIndexedXfCmd& cmd)
         payloadChanged = NativeTransform::WriteWords(addr, size, hostWords);
         A3u_NotePlayerXfRow(addr, size);
         payloadChanged = true;
+        guestNs = nsSince(tGuest0);
     }
     else
     {
-        // A86/A93: guest BE → host words → NativeTransform (mirrors g_gx.xfmem).
-        const bool aligned = ((uintptr_t)src & 3u) == 0;
-        if (aligned)
-        {
-            const uint32_t* s32 = reinterpret_cast<const uint32_t*>(src);
-            for (uint32_t i = 0; i < size; i++)
-                hostWords[i] = __builtin_bswap32(s32[i]);
-        }
-        else
+        // hostWords already converted above when src != nullptr; write + mirror only here.
+        const uint64_t tGuest1 = prof ? Platform_PerfCounter() : 0;
+        if (!src)
         {
             for (uint32_t i = 0; i < size; i++)
-                hostWords[i] = BE32(src + 4 * i);
+                hostWords[i] = 0;
         }
         payloadChanged = NativeTransform::WriteWords(addr, size, hostWords);
         if (!applyOpt && !prof)
             payloadChanged = true; // pre-A5i: always treat as changed for OnXF
         A3u_OnIndexedXf(guestEa, addr, size);
+        guestNs += nsSince(tGuest1);
     }
-    const uint64_t guestNs = nsSince(tGuest0);
 
     // Skip MarkXfDirty / OnXF only when APPLY opt is on and payload is unchanged.
     const bool skipOnXf = applyOpt && !payloadChanged && !useInterp;

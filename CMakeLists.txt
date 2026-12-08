@@ -2925,6 +2925,23 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # A179: identical indexed XF / BP fast path.
+    foreach(a179_t scr_a179_ident_fast_test
+                   scr_a179_defaults_on_test)
+        string(REPLACE "scr_" "" a179_dir "${a179_t}")
+        add_executable(${a179_t} EXCLUDE_FROM_ALL tools/${a179_dir}/main.cpp)
+        if(LINUX)
+            target_link_options(${a179_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        if(MINGW)
+            target_link_options(${a179_t} PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
+        set_target_properties(${a179_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+    endforeach()
+
     # A177: display-list structured replay.
     foreach(a177_t scr_a177_dl_replay_test
                    scr_a177_defaults_on_test)

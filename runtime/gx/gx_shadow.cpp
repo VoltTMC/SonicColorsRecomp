@@ -221,6 +221,40 @@ static void ApplyBpWordCore(uint32_t word, BpFlushState* flushSt)
     const auto t0 = prof ? clock::now() : clock::time_point{};
     uint64_t flushNs = 0;
     uint64_t onBpNs = 0;
+
+    // A179: identical ordinary/TEV word under full mask — skip PrepareWord entirely.
+    if (GfxNative_BpIdentFastEnabled() && NativeBP::MaskValue() == 0xFFFFFF)
+    {
+        const uint32_t regPeek = word >> 24;
+        const uint32_t valPeek = word & 0xFFFFFF;
+        if (regPeek < 0x100 && s_valid[regPeek] && NativeBP::Reg(regPeek) == valPeek)
+        {
+            const bool tev = BpIsTevSpecial(regPeek);
+            if (!BpIsSpecialReg(regPeek) || (tev && GfxNative_TevIdentSkipEnabled()))
+            {
+                GfxNative_NoteBpNop();
+                if (tev) GfxNative_NoteTevIdentNop();
+                GfxNative_NoteA179BpIdentFast();
+                EnsureProf();
+                if (s_bpProf || prof)
+                {
+                    std::lock_guard lk(s_mu);
+                    s_prof[regPeek].writes++;
+                    s_prof[regPeek].nops++;
+                    if (prof)
+                    {
+                        const uint64_t totalNs = (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                      clock::now() - t0)
+                                                      .count();
+                        GfxNative_NoteBpHandler(totalNs, 0, 0);
+                        s_prof[regPeek].cpuNs += totalNs;
+                    }
+                }
+                return;
+            }
+        }
+    }
+
     // A97/A98: NativeBP owns regs + semantics. Prepare (no store) → Flush with
     // prior state → Commit. Pre-A98 ApplyWord-before-Flush could seal/discard
     // pending draws under the *new* GEN_MODE (e.g. cull-all) and starve PE finish.
