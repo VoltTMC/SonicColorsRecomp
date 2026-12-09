@@ -168,9 +168,13 @@ bool GfxNative_A191Enabled();
 void GfxNative_NoteA191EfbEmptyFlushSkip();
 void GfxNative_NoteA191SemanticEarlyOut();
 void GfxNative_NoteA192DlBpIdentSkip(uint64_t words);
-// A195: DX11-shaped direct EFB→tex (skip Seal/Record/FrameCommand); A140 no xfRegGen gate.
+// A195: A140 no xfRegGen gate (DX11 sticky shape).
 bool GfxNative_A195Enabled();
-void GfxNative_NoteA195EfbDirect();
+void GfxNative_NoteA195EfbDirect(); // legacy alias — prefer A197 notes
+// A197: Clear / EFB→tex / XFB present call VkGx_* directly (finish A190; no Seal/Record).
+void GfxNative_NoteA197DirectClear();
+void GfxNative_NoteA197DirectEfb();
+void GfxNative_NoteA197DirectXfb();
 
 // A165: SCR_A165_STICKY_VS_SKIP — on A160 full sticky prep, skip FillVSConstants when
 // XF mem generation matches the last FillVS (reuse prior vs/flip). Live viewport/scissor
@@ -418,7 +422,10 @@ struct GfxNativeStats
     uint64_t a191EfbEmptyFlushSkip = 0; // A191: DoEFBCopy skipped empty Flush
     uint64_t a191SemanticEarlyOut = 0;  // A191: CommitReg no semantic delta
     uint64_t a192DlBpIdentSkip = 0;     // A192: IR BpRun all-identity words skipped
-    uint64_t a195EfbDirect = 0;         // A195: EFB→tex via VkGx_CopyEfbToTexture direct
+    uint64_t a195EfbDirect = 0;         // legacy; A197 bumps a197DirectEfb
+    uint64_t a197DirectClear = 0;       // A197: VkGx_ClearEfb direct
+    uint64_t a197DirectEfb = 0;         // A197: VkGx_CopyEfbToTexture direct
+    uint64_t a197DirectXfb = 0;         // A197: VkGx_PresentXfb + EndFrame direct
     uint64_t a173BpBurstRuns = 0;     // A173: GX_ApplyBpBurst invocations
     uint64_t a173BpBurstCmds = 0;     // A173: BP words applied in bursts
     uint64_t a173BpBurstPending = 0;  // A173: bursts that started with pending draw

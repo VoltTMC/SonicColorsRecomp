@@ -4,6 +4,7 @@
 #include "gfx_backend.h"
 #include "gfx_draw.h"
 #include "native_render.h"
+#include "../render/native_frame.h"
 #include "shadergen.h"
 #include "texture_decode.h"
 #include "vertex_loader.h"
@@ -2155,11 +2156,17 @@ static void ClearEFB(int x0, int y0, int x1, int y1)
         clear.depth = (float)(BP(0x51) & 0xFFFFFF) / 16777216.0f;
         clear.clearColor = colorUpd || alphaUpd;
         clear.clearDepth = zUpd;
+        // A197: DX11-shaped — live clear → VkGx_ClearEfb (no Seal/Record/FrameCommand).
         std::string err;
-        if (!NativeRender_Clear(clear, err))
+        if (!VkGx_ClearEfb(clear.x0, clear.y0, clear.x1, clear.y1, clear.color[0], clear.color[1],
+                           clear.color[2], clear.color[3], clear.depth, clear.clearColor,
+                           clear.clearDepth, err))
             LOG_ERROR("vulkan gx clear failed: {}", err);
         else
+        {
+            GfxNative_NoteA197DirectClear();
             A80_OnEfbClear(clear.clearColor);
+        }
         s_boundTopo = Topo::Invalid;
         return;
     }
@@ -2342,18 +2349,15 @@ static void DoEFBCopy()
         if (toXFB)
         {
             if (s_replayIsolation) return;
-            // A7e: XFB present is EFB→swapchain; seal rect at boundary (no guest VA to Vulkan).
-            NativeXfbPresentRequest xfb{};
-            xfb.sx = sx;
-            xfb.sy = sy;
-            xfb.sw = sw;
-            xfb.sh = sh;
+            // A197: DX11-shaped — live rect → VkGx_PresentXfb + EndFrame (no Seal/Record).
             std::string err;
             const auto txfb = clock::now();
-            if (!NativeRender_PresentXfb(xfb, err))
+            if (!VkGx_PresentXfb(sx, sy, sw, sh, err))
                 LOG_ERROR("vulkan gx present xfb failed: {}", err);
             else
             {
+                NativeRender::EndFrame(nullptr);
+                GfxNative_NoteA197DirectXfb();
                 s_a104CopyStats.xfbCalls++;
                 s_a104CopyStats.xfbNs +=
                     (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - txfb).count();
@@ -2531,12 +2535,12 @@ static void DoEFBCopy()
             }
             std::string copyErr;
             const auto te = clock::now();
-            // A195 tried direct VkGx_CopyEfbToTexture (skip Seal/Record) — raised bpOnBp;
-            // keep NativeRender_CopyEfb. A195 win is A140 xfRegGen gate removal above.
-            if (!NativeRender_CopyEfb(req, copyErr))
+            // A197: DX11-shaped — live EFB→tex → VkGx_CopyEfbToTexture (no Seal/Record).
+            if (!VkGx_CopyEfbToTexture(req, copyErr))
                 LOG_ERROR("vulkan gx efb-copy-to-texture failed: {}", copyErr);
             else
             {
+                GfxNative_NoteA197DirectEfb();
                 s_a104CopyStats.texCalls++;
                 s_a104CopyStats.texNs +=
                     (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - te).count();

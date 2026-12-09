@@ -1,11 +1,21 @@
 # Progress log
 
+## 2026-12-09 — A197: DX11-shaped Clear / EFB / XFB (finish A190)
+
+**Direct `main`.** Clear → `VkGx_ClearEfb`; EFB→tex → `VkGx_CopyEfbToTexture`;
+XFB → `VkGx_PresentXfb` + `EndFrame` (no Seal/Record/FrameCommand). Always on.
+Matched RTX scale3 noprof: a2g/a5q heavy still **~19–20** (architecture landed;
+heavy unique unchanged). Mid sanity ~57. `unsup=0`. Corrected A185: historical
+D3D11 held **~60** @ ~2400 draws. Docs `A197_DX11_CLEAR_EFB_XFB.md`. Evidence
+`out/a154_phase/s3_a197_*`.
+
 ## 2026-12-09 — A195: drop Vulkan-only leftover vs DX11 sticky
 
 **Direct `main`.** A140 no longer requires xfRegGen under A160 (FillVS covers XF
 ambient/material). Mid-window prepPct **~37→~64%**. Direct EFB→tex bypass tried
-and reverted (raised bpOnBp). Mid still **~56–59** vs DX11 ~60; heavy ~20.
-Docs `A195_DX11_LEFTOVER.md`. Evidence `out/a154_phase/s3_a195*`.
+and reverted (raised bpOnBp; later re-landed correctly as A197). Mid still
+**~56–59**; heavy ~20. Docs `A195_DX11_LEFTOVER.md`. Evidence
+`out/a154_phase/s3_a195*`.
 
 ## 2026-12-08 — A191–A194: DX11 mid-60 cost (post-A190)
 

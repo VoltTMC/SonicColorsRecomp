@@ -14,7 +14,8 @@ window showed:
 ## Landed
 
 - **A140**: under A160, do **not** require `xfRegGen` match (`SCR_A195_DX11_LEFTOVER`, default on). Mid-window prepPct **37% → ~64%**.
-- Direct EFB→tex bypass: implemented, measured **worse** bpOnBp/XFB — **not** default.
+- Direct EFB→tex bypass: first try measured worse bpOnBp (mid gate) — reverted here;
+  re-landed as **A197** with EndFrame + fingerprint kept, gated on heavy unique.
 
 ## Matched evidence (RTX 3080, scale 3, noprof)
 

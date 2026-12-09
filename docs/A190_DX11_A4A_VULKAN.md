@@ -9,7 +9,7 @@ Production draws match retired DX11 A4A host shape; only the GPU API is Vulkan:
 
 **Not** Seal → Assemble → `NativeDrawPacket` → sealed SubmitDraw.
 
-Clear / EFB / XFB remain native ops. No D3D11 restore (A7v).
+Clear / EFB / XFB: finished in **A197** (`VkGx_*` direct). No D3D11 restore (A7v).
 
 ## Flag
 

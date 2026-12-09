@@ -1335,8 +1335,9 @@ void GfxNative_LogStats(const char* tag)
                      tag ? tag : "stats", GfxNative_A191Enabled() ? 1 : 0,
                      s.a191EfbEmptyFlushSkip, s.a191SemanticEarlyOut);
             LOG_INFO("A192-{}: dlBpIdentSkip={}", tag ? tag : "stats", s.a192DlBpIdentSkip);
-            LOG_INFO("A195-{}: opt={} efbDirect={}", tag ? tag : "stats",
-                     GfxNative_A195Enabled() ? 1 : 0, s.a195EfbDirect);
+            LOG_INFO("A195-{}: opt={}", tag ? tag : "stats", GfxNative_A195Enabled() ? 1 : 0);
+            LOG_INFO("A197-{}: clear={} efb={} xfb={}", tag ? tag : "stats", s.a197DirectClear,
+                     s.a197DirectEfb, s.a197DirectXfb);
         }
         {
             const NativeRenderStats& nr = NativeRender_Stats();
@@ -1922,9 +1923,39 @@ bool GfxNative_A195Enabled()
 
 void GfxNative_NoteA195EfbDirect()
 {
+    GfxNative_NoteA197DirectEfb();
+}
+
+static void NoteA197Once()
+{
+    static std::atomic<int> s_logged{0};
+    if (s_logged.exchange(1) == 0)
+        LOG_INFO("A197: DX11-shaped Clear/EFB/XFB — VkGx_* direct (no Seal/Record/FrameCommand)");
+}
+
+void GfxNative_NoteA197DirectClear()
+{
+    NoteA197Once();
     if (!GfxNative_ProfEnabled()) return;
     std::lock_guard lk(s_statsMu);
+    s_stats.a197DirectClear++;
+}
+
+void GfxNative_NoteA197DirectEfb()
+{
+    NoteA197Once();
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a197DirectEfb++;
     s_stats.a195EfbDirect++;
+}
+
+void GfxNative_NoteA197DirectXfb()
+{
+    NoteA197Once();
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a197DirectXfb++;
 }
 
 void GfxNative_NoteBpEmptyFlush(bool skipped)
