@@ -1,5 +1,13 @@
 # Progress log
 
+## 2026-12-09 — A199: DX11-era ApplyBp port (pre-A7v thin store)
+
+**Direct `main`.** ApplyBp inline mask/CommitReg (no PrepareWord); A191 lazy
+NativeBP semantics via `EnsureSemanticsFresh` at material/pipe capture. Matched
+RTX scale3 a2g×3: heavy still **~19.1**. Profile: present drawFlush fence wait
+dominates vs D3D11 present ~0.07 ms — Apply was not the heavy cliff. Docs
+`A199_DX11_APPLY_PORT.md`. Evidence `out/a154_phase/s3_a199_*`.
+
 ## 2026-12-09 — A197: DX11-shaped Clear / EFB / XFB (finish A190)
 
 **Direct `main`.** Clear → `VkGx_ClearEfb`; EFB→tex → `VkGx_CopyEfbToTexture`;

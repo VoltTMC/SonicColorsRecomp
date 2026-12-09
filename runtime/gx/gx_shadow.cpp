@@ -255,14 +255,15 @@ static void ApplyBpWordCore(uint32_t word, BpFlushState* flushSt)
         }
     }
 
-    // A97/A98: NativeBP owns regs + semantics. Prepare (no store) → Flush with
-    // prior state → Commit. Pre-A98 ApplyWord-before-Flush could seal/discard
-    // pending draws under the *new* GEN_MODE (e.g. cull-all) and starve PE finish.
-    const NativeBP::ApplyResult ar = NativeBP::PrepareWord(word);
-    const uint32_t reg = ar.reg;
-
-    if (ar.isMask)
+    // A199: port pre-A7v DX11 ApplyBp (e004c8d) — inline mask/peek like g_gx.bp,
+    // Flush under prior state, then thin CommitReg (lazy semantics). No PrepareWord.
+    const uint32_t reg = word >> 24;
+    const uint32_t val = word & 0xFFFFFF;
+    const uint32_t mask = NativeBP::MaskValue();
+    NativeBP::SetMaskValue(0xFFFFFF);
+    if (reg == 0xFE)
     {
+        NativeBP::SetMaskValue(val);
         if (GxShadow_BpProfileEnabled())
         {
             std::lock_guard lk(s_mu);
@@ -274,8 +275,8 @@ static void ApplyBpWordCore(uint32_t word, BpFlushState* flushSt)
     }
     if (reg >= 0x100) return;
 
-    const uint32_t old = ar.oldValue;
-    const uint32_t nv = ar.newValue;
+    const uint32_t old = NativeBP::Reg(reg);
+    const uint32_t nv = (old & ~mask) | (val & mask);
     const bool special = BpIsSpecialReg(reg);
     const bool wasValid = s_valid[reg] != 0;
 

@@ -21,14 +21,16 @@ That described **Vulkan**, not historical D3D11.
 
 Vulkan heavy ~20 is a **regression vs DX11 ~60**, not parity.
 
-## After A197
+## After A197 / A199
 
-Clear/EFB/XFB are DX11-shaped (direct `VkGx_*`). Heavy unique **unchanged**
-(~19–20). Remaining gap is nest BP/DL host cost + guest gap, not Seal/Record
-ceremony. See `A197_DX11_CLEAR_EFB_XFB.md`.
+Clear/EFB/XFB are DX11-shaped (direct `VkGx_*`). ApplyBp is pre-A7v-thin under
+A199. Heavy unique **unchanged** (~19–20). Remaining gap is Present CPU
+(draw-fence join ~5–8 ms vs D3D11 present ~0.07 ms) + nest DL/OnBP, not
+Seal/Record or PrepareWord. See `A197_DX11_CLEAR_EFB_XFB.md`,
+`A199_DX11_APPLY_PORT.md`.
 
 ## Follow-up
 
-Do not chase mid-only micro-opts. Next work that can close heavy must cut
-per-command nest BP/DL cost toward the old D3D11 ApplyBp/OnBP thinness, or the
-guest gap that expands when GX is pegged. No VI / scale / drop-draws hacks.
+Do not chase mid-only micro-opts. Next: DX11-cheap Present (A200) toward
+D3D11 `Video_Present` ~0.05 ms, then remaining nest DL host cost. No VI /
+scale / drop-draws hacks.

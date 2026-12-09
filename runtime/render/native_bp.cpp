@@ -123,7 +123,8 @@ bool MaterialSemanticChanged(uint32_t reg, uint32_t old, uint32_t nv)
     switch (reg)
     {
     case 0x00: return GenModeMaterialBits(old) != GenModeMaterialBits(nv);
-    case 0x27: return s_live.numIndStages != 0 && ((old ^ nv) & 0xFFFFFF) != 0;
+    // A199: use GEN_MODE regs — derived s_live.num* may be deferred until Flush.
+    case 0x27: return ((s_live.regs[0x00] >> 16) & 7) != 0 && ((old ^ nv) & 0xFFFFFF) != 0;
     case 0x42: return ((old ^ nv) & 0x100) != 0;
     case 0x43: return ((old ^ nv) & 0x7) != 0;
     case 0xE8: return ((old ^ nv) & 0x400) != 0;
@@ -136,7 +137,8 @@ bool MaterialSemanticChanged(uint32_t reg, uint32_t old, uint32_t nv)
     if (reg >= 0x28 && reg <= 0x2F)
     {
         const uint32_t slot = reg - 0x28;
-        return (slot * 2 < s_live.numTevStages) && (((old ^ nv) & 0xFFFFFF) != 0);
+        const uint32_t numTev = ((s_live.regs[0x00] >> 10) & 15) + 1;
+        return (slot * 2 < numTev) && (((old ^ nv) & 0xFFFFFF) != 0);
     }
     if (reg >= 0xC0 && reg <= 0xDF) return ((old ^ nv) & 0xFFFFFF) != 0;
     if (reg >= 0xF6 && reg <= 0xFD) return ((old ^ nv) & 0xFFFFFF) != 0;
@@ -335,6 +337,15 @@ void RebuildAllSemantics()
     RebuildPipelineSnap();
 }
 
+// A199: DX11-era Apply stored BP words only; derived TEV/pipe rebuilt at Flush.
+static bool s_semanticsDirty = false;
+void EnsureSemanticsFresh()
+{
+    if (!s_semanticsDirty) return;
+    RebuildAllSemantics();
+    s_semanticsDirty = false;
+}
+
 } // namespace
 
 Stats& GetStats() { return s_live.stats; }
@@ -481,7 +492,11 @@ void CommitReg(uint32_t reg, uint32_t value24)
     {
         const auto ts = ProfileEnabled() ? clock::now() : clock::time_point{};
         s_live.regStats[reg].semanticCalls++;
-        UpdateSemantics(reg, nv);
+        // A199: port of pre-A7v DX11 Apply — store + gen bump only; rebuild at Flush.
+        if (GfxNative_A191Enabled())
+            s_semanticsDirty = true;
+        else
+            UpdateSemantics(reg, nv);
         if (ProfileEnabled())
         {
             const uint64_t ns =
@@ -546,6 +561,7 @@ void Reset()
     s_live.stats.materialGeneration = s_live.materialGeneration;
     s_live.stats.pipelineGeneration = s_live.pipelineGeneration;
     RebuildAllSemantics();
+    s_semanticsDirty = false;
 }
 
 void SyncFromMirror()
@@ -559,10 +575,12 @@ void SyncFromMirror()
     s_live.stats.materialGeneration = s_live.materialGeneration;
     s_live.stats.pipelineGeneration = s_live.pipelineGeneration;
     RebuildAllSemantics();
+    s_semanticsDirty = false;
 }
 
 void FillMaterialBpFields(NativeShader::MaterialSnapshot& snap)
 {
+    EnsureSemanticsFresh();
     s_live.stats.materialCaptures++;
     snap.numTexGens = s_live.numTexGens;
     snap.numColorChans = s_live.numColorChans;
@@ -585,6 +603,7 @@ void FillMaterialBpFields(NativeShader::MaterialSnapshot& snap)
 
 const NativePipeline::StateSnapshot& PipelineSnap()
 {
+    EnsureSemanticsFresh();
     s_live.stats.pipelineCaptures++;
     return s_live.pipe;
 }
@@ -592,7 +611,7 @@ const NativePipeline::StateSnapshot& PipelineSnap()
 uint32_t GenMode() { return s_live.regs[0x00]; }
 uint32_t ZMode() { return s_live.regs[0x40]; }
 uint32_t Cmode0() { return s_live.regs[0x41]; }
-uint32_t PixelFormat() { return s_live.pixelFormat; }
+uint32_t PixelFormat() { return s_live.regs[0x43] & 7; }
 uint32_t GxCullBits() { return (s_live.regs[0x00] >> 14) & 3; }
 
 void LogProfile(const char* tag)

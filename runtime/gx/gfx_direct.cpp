@@ -1881,8 +1881,11 @@ bool GfxNative_A191Enabled()
         const char* e = std::getenv("SCR_A191_NEST_BP");
         s_a191Opt = (e && e[0] == '0') ? 0 : 1;
         if (s_a191Opt)
+        {
             LOG_INFO("A191: NEST_BP=1 (default) — empty EFB Flush skip + A140 gens (A188 off) "
                      "(set SCR_A191_NEST_BP=0 to disable)");
+            LOG_INFO("A199: DX11-era ApplyBp port — inline store + lazy NativeBP semantics (pre-A7v)");
+        }
     }
     return s_a191Opt != 0;
 }
@@ -1931,6 +1934,18 @@ static void NoteA197Once()
     static std::atomic<int> s_logged{0};
     if (s_logged.exchange(1) == 0)
         LOG_INFO("A197: DX11-shaped Clear/EFB/XFB — VkGx_* direct (no Seal/Record/FrameCommand)");
+}
+
+static void NoteA199Once()
+{
+    static std::atomic<int> s_logged{0};
+    if (s_logged.exchange(1) == 0)
+        LOG_INFO("A199: DX11-era ApplyBp port — inline store + lazy NativeBP semantics (pre-A7v)");
+}
+
+void GfxNative_NoteA199Dx11Apply()
+{
+    NoteA199Once();
 }
 
 void GfxNative_NoteA197DirectClear()

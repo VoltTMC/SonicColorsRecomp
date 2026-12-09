@@ -175,6 +175,8 @@ void GfxNative_NoteA195EfbDirect(); // legacy alias — prefer A197 notes
 void GfxNative_NoteA197DirectClear();
 void GfxNative_NoteA197DirectEfb();
 void GfxNative_NoteA197DirectXfb();
+// A199: pre-A7v DX11 ApplyBp port (inline store + lazy NativeBP semantics).
+void GfxNative_NoteA199Dx11Apply();
 
 // A165: SCR_A165_STICKY_VS_SKIP — on A160 full sticky prep, skip FillVSConstants when
 // XF mem generation matches the last FillVS (reuse prior vs/flip). Live viewport/scissor
