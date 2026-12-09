@@ -5113,11 +5113,24 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
     // ("GX: running on a separate thread"); unlocking around acquire/submit let Draw
     // mutate the same command buffer / frame slot concurrently → RADV DEVICE_LOST.
     std::lock_guard lk(s_mu);
+    // A200: end Present timing before autosave/prof logs so status present ms matches
+    // D3D11 Video_Present (work only) — not LOG_INFO / NandAutosave tails.
     struct PresentPerfGuard
     {
-        ~PresentPerfGuard() { Perf_OnPresentEnd(); }
+        bool active = true;
+        ~PresentPerfGuard()
+        {
+            if (active) Perf_OnPresentEnd();
+        }
+        void End()
+        {
+            if (!active) return;
+            Perf_OnPresentEnd();
+            active = false;
+        }
     } presentPerfGuard;
     Perf_OnPresentBegin();
+    const uint64_t tPresentWall0 = MonoNs();
     static uint64_t s_drawsAtLastPresent = 0;
     if (!s_active) return true;
     if (s_deviceLost)
@@ -5176,7 +5189,21 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
     if (s_a4mProf < 0) s_a4mProf = EnvFlag("SCR_A4M_PROF") || EnvFlag("SCR_A4N_PROF");
     if (s_chainDiag < 0) s_chainDiag = EnvFlag("SCR_A4N_CHAIN_DIAG");
     static int s_asyncChain = -1;
-    if (s_asyncChain < 0) s_asyncChain = EnvFlag("SCR_A4N_PRESENT_ASYNC");
+    if (s_asyncChain < 0)
+    {
+        // A200: DX11 Video_Present shape — GPU-side draw→present join (no CPU
+        // WaitForFences). Cuts heavy present ~5.6 ms → ~0.12 ms (D3D11 ~0.07 ms).
+        // SCR_A4N_PRESENT_ASYNC=1 forces on; SCR_A200_DX11_PRESENT=0 restores A124
+        // safe-chain CPU fence join (unique unchanged; present status regresses).
+        const char* e200 = std::getenv("SCR_A200_DX11_PRESENT");
+        const bool a200 = !(e200 && e200[0] == '0');
+        s_asyncChain = (EnvFlag("SCR_A4N_PRESENT_ASYNC") || a200) ? 1 : 0;
+        if (EnvFlag("SCR_A4N_PRESENT_ASYNC"))
+            LOG_INFO("A4n: PRESENT_ASYNC=1 — full draw→present sem chain");
+        else if (s_asyncChain)
+            LOG_INFO("A200: DX11_PRESENT=1 (default) — GPU sem join, no CPU draw-fence wait "
+                     "(set SCR_A200_DX11_PRESENT=0 for A124 safe-chain CPU wait)");
+    }
     const bool asyncChain = s_asyncChain != 0;
     auto setStage = [&](const char* st) {
         s_chainStage = st;
@@ -5221,8 +5248,11 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
 
     bool drawSignaledSem = false;
     // Finish any in-progress GX draws before present (separate submit).
+    // A200: time EndEfbPass+QueueSubmit separately from fence wait — this kick is the
+    // remaining Present CPU vs D3D11 Video_Present (~0.05 ms) when async skips the wait.
     if (fr.recording)
     {
+        const uint64_t tk0 = MonoNs();
         setStage("draw_flush_end_cb");
         EndEfbPass(fr);
         CloseCbTimestamp(fr.cmd); pfn_vkEndCommandBuffer(fr.cmd);
@@ -5242,6 +5272,8 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
         setStage("draw_flush_submit");
         Vk_NoteSubmit("draw-flush", s_frameIdx, s_drawsInCb);
         VkResult sr = qsubmit(Vk_GetGraphicsQueue(), 1, &si, fr.fence);
+        s_stats.presentDrawKickNs += MonoNs() - tk0;
+        s_stats.presentDrawKickCount++;
         if (sr != VK_SUCCESS)
         {
             if (sr == VK_ERROR_DEVICE_LOST)
@@ -5281,6 +5313,8 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
             s_drawsAtLastPresent = drawsNow;
             Perf_NoteXfbDraws(delta);
             s_stats.presentCount++;
+            s_stats.presentWallNs += MonoNs() - tPresentWall0;
+            presentPerfGuard.End();
             LOG_INFO("A80: hold last-good present (skip swapchain update) xfb≈{} draws={}",
                      g_framesPresented + 1u, delta);
             // Consume efb-ready sem if the draw flush signaled it — present submit skipped.
@@ -5574,10 +5608,17 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
         s_stats.presentDeferHits++;
     }
     s_stats.presentCount++;
+    s_stats.presentWallNs += MonoNs() - tPresentWall0;
+    presentPerfGuard.End();
     NandAutosave_Tick();
     setStage("retire");
     if (s_a4mProf && (s_stats.presentCount % 64ull) == 1ull)
     {
+        const double accountedMs =
+            (s_stats.presentDrawFlushNs + s_stats.presentDrawKickNs + s_stats.presentAcquireNs +
+             s_stats.presentRecordNs + s_stats.presentSubmitNs + s_stats.presentEntryWaitNs +
+             s_stats.presentEndWaitNs) /
+            1e6;
         LOG_INFO("A4n-present: n={} chain={} async={} drawFlushMs={:.1f} presentWaitMs={:.1f} "
                  "xfUp={} xfDedup={} xfBytes={} xfMemcpyMs={:.1f} descUp={} descHit={} "
                  "gpuEfbMs={:.1f} (n={}) gpuPresentMs={:.1f}",
@@ -5586,6 +5627,9 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
                  s_stats.xfDedupHits, s_stats.xfBytesUploaded, s_stats.xfMemcpyNs / 1e6, s_stats.descUpdates,
                  s_stats.descCacheHits, s_stats.gpuEfbCopyNs / 1e6, s_stats.gpuEfbCopySamples,
                  s_stats.gpuPresentNs / 1e6);
+        LOG_INFO("A200-present: wallMs={:.1f} accountedMs={:.1f} gapMs={:.1f} kickMs={:.1f} kickN={}",
+                 s_stats.presentWallNs / 1e6, accountedMs, s_stats.presentWallNs / 1e6 - accountedMs,
+                 s_stats.presentDrawKickNs / 1e6, s_stats.presentDrawKickCount);
         LOG_INFO("A135-present: defer={} hits={} entryWaitMs={:.1f} endWaitMs={:.1f} fenceReady={} "
                  "presentWaitMs={:.1f} drawFlushMs={:.1f}",
                  s_a135Defer, s_stats.presentDeferHits, s_stats.presentEntryWaitNs / 1e6,
@@ -5602,12 +5646,13 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
                  s_stats.earlyDrawRotateWaitNs / 1e6, s_stats.presentDrawFlushNs / 1e6,
                  s_stats.presentFenceReady);
         LOG_INFO("A138-present: opt={} opaqueSkip={} opaqueRec={} acqMs={:.1f} recMs={:.1f} subMs={:.1f} "
-                 "drawFlushMs={:.1f} acqReady={}/{} syncSkip={} syncCaps={} composite=0x{:x}",
+                 "drawFlushMs={:.1f} drawKickMs={:.1f} kickN={} acqReady={}/{} syncSkip={} syncCaps={} "
+                 "composite=0x{:x}",
                  Vk_A138PresentOptEnabled() ? 1 : 0, s_stats.presentOpaqueSkip, s_stats.presentOpaqueRecord,
                  s_stats.presentAcquireNs / 1e6, s_stats.presentRecordNs / 1e6, s_stats.presentSubmitNs / 1e6,
-                 s_stats.presentDrawFlushNs / 1e6, Vk_AcquireInFlightReadyHits(), Vk_AcquireInFlightWaits(),
-                 Vk_SyncSwapchainSkipHits(), Vk_SyncSwapchainCapsQueries(),
-                 (unsigned)Vk_SwapchainCompositeAlpha());
+                 s_stats.presentDrawFlushNs / 1e6, s_stats.presentDrawKickNs / 1e6, s_stats.presentDrawKickCount,
+                 Vk_AcquireInFlightReadyHits(), Vk_AcquireInFlightWaits(), Vk_SyncSwapchainSkipHits(),
+                 Vk_SyncSwapchainCapsQueries(), (unsigned)Vk_SwapchainCompositeAlpha());
         LOG_INFO("A5l-present: draws={} drawMs={:.1f} shMs={:.1f} xfMs={:.1f} texMs={:.1f} descMs={:.1f} "
                  "copyMs={:.1f} pipeMs={:.1f} recMs={:.1f} flushWaitMs={:.1f} midFlush={} "
                  "stickyFull={} stickyPart={} stickyMiss={} descUp={} "

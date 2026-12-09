@@ -1,5 +1,12 @@
 # Progress log
 
+## 2026-12-09 — A200: DX11-cheap Present (GPU sem join)
+
+**Direct `main`.** Default skip CPU draw-fence wait at Present (D3D11
+`Video_Present` shape); present status **~8.5→~0.12 ms**. Mid **~59**. Heavy
+still **~19.8–20**. Docs `A200_DX11_PRESENT.md`. Evidence
+`out/a154_phase/s3_a200_*`.
+
 ## 2026-12-09 — A199: DX11-era ApplyBp port (pre-A7v thin store)
 
 **Direct `main`.** ApplyBp inline mask/CommitReg (no PrepareWord); A191 lazy

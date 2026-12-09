@@ -94,6 +94,9 @@ struct VkGxStats
     uint64_t xfDedupHits = 0;
     uint64_t xfBytesUploaded = 0;
     uint64_t presentDrawFlushNs = 0;
+    uint64_t presentDrawKickNs = 0;    // A200: EndEfbPass+QueueSubmit at Present (excl. fence wait)
+    uint64_t presentDrawKickCount = 0; // A200: presents that closed a live draw CB
+    uint64_t presentWallNs = 0;        // A200: full PresentXfb wall (excl. lock wait)
     uint64_t presentWaitNs = 0;
     uint64_t presentEntryWaitNs = 0;   // A135: WaitLastSubmit at next Present entry (deferred)
     uint64_t presentEndWaitNs = 0;     // A135: WaitLastSubmit still taken at Present end
