@@ -959,10 +959,11 @@ static bool FlushVulkan()
     bool a188TexReuse = false;   // A188: gens frozen — reuse tex only; rebuild mat/pipe live
 
     // A140: reuse last Flush prep when material/pipe/tex gens + scissor/offset BP match.
-    // A160 (default): do not require XF *mem* gen — matrix churn is common between draws;
-    // always FillVS + live viewport after a hit. Require xfRegGen so materialSnap XF regs stay valid.
+    // A160 (default): do not require XF mem gen — matrix churn is common; always FillVS after hit.
+    // A195: also do not require xfRegGen — ambient/material XF lands in FillVS, not materialSnap.
+    // Requiring xfRegGen was a Vulkan-only full-prep miss tax DX11 never paid.
     // TEV 0xE0–0xE7 do not bump NativeBP material gen — FillPSConstants still runs below.
-    // Tex sticky requires VkGx_TexCacheValid for each RAM map (EFB maps force full prep).
+    // Tex sticky requires VkGx_TexCacheValid for each RAM map (EFB maps force tex rebuild).
     // A188: NativeBP mat/pipe gens frozen — skip gen compare; reuse tex binds only and rebuild
     // mat/pipe/keys from live BP (stale snap reuse would be incorrect).
     const uint64_t liveXfRegGen = NativeTransform::RegGeneration();
@@ -973,7 +974,7 @@ static bool FlushVulkan()
         (a188 || s_a140FlushSticky.pipeGen == NativeBP::PipelineGeneration()) &&
         s_a140FlushSticky.bp20 == tl && s_a140FlushSticky.bp21 == br && s_a140FlushSticky.bp59 == so &&
         s_a140FlushSticky.components == s_batchComponents && s_a140FlushSticky.cullKey == cullKey &&
-        (!a160Flush || s_a140FlushSticky.xfRegGen == liveXfRegGen) &&
+        (GfxNative_A195Enabled() || !a160Flush || s_a140FlushSticky.xfRegGen == liveXfRegGen) &&
         (!a160Flush ? s_a140FlushSticky.xfGen == s_xfGeneration : true))
     {
         const bool texGenMatch = s_a140FlushSticky.texGen == s_a140TexGen;
@@ -2530,6 +2531,8 @@ static void DoEFBCopy()
             }
             std::string copyErr;
             const auto te = clock::now();
+            // A195 tried direct VkGx_CopyEfbToTexture (skip Seal/Record) — raised bpOnBp;
+            // keep NativeRender_CopyEfb. A195 win is A140 xfRegGen gate removal above.
             if (!NativeRender_CopyEfb(req, copyErr))
                 LOG_ERROR("vulkan gx efb-copy-to-texture failed: {}", copyErr);
             else

@@ -81,6 +81,7 @@ int s_a183PipeThin = -1;     // A183 SCR_A183_PIPE_THIN_REFRESH
 int s_a187Immediate = -1;    // A187 SCR_A187_GX_IMMEDIATE
 int s_a188BpGenSkip = -1;    // A188 (follows A187)
 int s_a191Opt = -1;          // A191 nest BP/OnBP DX11-cheap
+int s_a195Opt = -1;          // A195 DX11 leftover tax cut
 int s_thinFlush = -1;        // A162 SCR_A162_THIN_FLUSH
 int s_stickyVsSkip = -1;     // A165 SCR_A165_STICKY_VS_SKIP
 int s_stickyPsSkip = -1;     // A166 SCR_A166_STICKY_PS_SKIP
@@ -1334,6 +1335,8 @@ void GfxNative_LogStats(const char* tag)
                      tag ? tag : "stats", GfxNative_A191Enabled() ? 1 : 0,
                      s.a191EfbEmptyFlushSkip, s.a191SemanticEarlyOut);
             LOG_INFO("A192-{}: dlBpIdentSkip={}", tag ? tag : "stats", s.a192DlBpIdentSkip);
+            LOG_INFO("A195-{}: opt={} efbDirect={}", tag ? tag : "stats",
+                     GfxNative_A195Enabled() ? 1 : 0, s.a195EfbDirect);
         }
         {
             const NativeRenderStats& nr = NativeRender_Stats();
@@ -1902,6 +1905,26 @@ void GfxNative_NoteA192DlBpIdentSkip(uint64_t words)
     if (!GfxNative_ProfEnabled() || !words) return;
     std::lock_guard lk(s_statsMu);
     s_stats.a192DlBpIdentSkip += words;
+}
+
+bool GfxNative_A195Enabled()
+{
+    if (s_a195Opt < 0)
+    {
+        const char* e = std::getenv("SCR_A195_DX11_LEFTOVER");
+        s_a195Opt = (e && e[0] == '0') ? 0 : 1;
+        if (s_a195Opt)
+            LOG_INFO("A195: DX11_LEFTOVER=1 (default) — A140 no xfRegGen gate (DX11 sticky shape) "
+                     "(set SCR_A195_DX11_LEFTOVER=0 to disable)");
+    }
+    return s_a195Opt != 0;
+}
+
+void GfxNative_NoteA195EfbDirect()
+{
+    if (!GfxNative_ProfEnabled()) return;
+    std::lock_guard lk(s_statsMu);
+    s_stats.a195EfbDirect++;
 }
 
 void GfxNative_NoteBpEmptyFlush(bool skipped)

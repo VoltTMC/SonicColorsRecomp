@@ -1,5 +1,12 @@
 # Progress log
 
+## 2026-12-09 — A195: drop Vulkan-only leftover vs DX11 sticky
+
+**Direct `main`.** A140 no longer requires xfRegGen under A160 (FillVS covers XF
+ambient/material). Mid-window prepPct **~37→~64%**. Direct EFB→tex bypass tried
+and reverted (raised bpOnBp). Mid still **~56–59** vs DX11 ~60; heavy ~20.
+Docs `A195_DX11_LEFTOVER.md`. Evidence `out/a154_phase/s3_a195*`.
+
 ## 2026-12-08 — A191–A194: DX11 mid-60 cost (post-A190)
 
 **Direct `main`.** Nest BP/OnBP (A191: A188 default off, empty EFB Flush skip,
