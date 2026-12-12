@@ -48,22 +48,14 @@ bool Platform_IsInstalledLayout();
 // by default, the installed game data. Linux: exe dir when writable / portable, else
 // $XDG_DATA_HOME/SonicColorsRecomp. Windows: installed.txt → %APPDATA%\SonicColorsRecomp;
 // portable.txt / legacy exe data / --portable → exe dir; else %APPDATA%\SonicColorsRecomp
-// (or SCR_USER_DIR). Linux under RecompLauncher: its data folder (below).
+// (or SCR_USER_DIR). Under RecompLauncher: its data folder (below).
 std::filesystem::path Platform_UserDir();
-// Linux: RecompLauncher's data folder (RECOMPLAUNCHER_DATA), or null when not started by
-// it. The launcher's backups, cloud saves and Uninstall look after this folder, not the files
-// beside the executable, so when this is set it is the user directory, over --portable and
-// SCR_PORTABLE, once the old files have been copied into it (until then null, and the old
-// folder is kept for that start). Null on Windows.
-inline const char* Platform_LauncherDataDir()
-{
-#ifdef _WIN32
-    return nullptr;
-#else
-    const char* d = std::getenv("RECOMPLAUNCHER_DATA");
-    return d && *d && Platform_UserDir() == std::filesystem::path(d) ? d : nullptr;
-#endif
-}
+// RecompLauncher's data folder (RECOMPLAUNCHER_DATA), or null when not started by it. The
+// launcher's backups, cloud saves and Uninstall look after this folder, not the files beside
+// the executable, so when this is set it is the user directory, over --portable,
+// SCR_PORTABLE, portable.txt and installed.txt. UTF-8; on Windows read via the wide env so
+// non-ASCII paths match Platform_UserDir / IsPortable / NAND.
+const char* Platform_LauncherDataDir();
 // Writable drop-in tools for Music Library (UserDir/tools/bin). Created on demand.
 std::filesystem::path Platform_MusicToolsBinDir();
 // Dolphin's custom texture folder (Load/Textures) for this user.
