@@ -184,6 +184,12 @@ bool Platform_IsInstalledLayout()
     return fs::exists(Platform_ExeDir() / "installed.txt", ec);
 }
 
+const char* Platform_LauncherDataDir()
+{
+    const char* d = getenv("RECOMPLAUNCHER_DATA");
+    return d && *d ? d : nullptr;
+}
+
 bool Platform_IsPortable()
 {
     if (Platform_LauncherDataDir()) return false;

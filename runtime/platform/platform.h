@@ -53,12 +53,9 @@ std::filesystem::path Platform_UserDir();
 // RecompLauncher's data folder (RECOMPLAUNCHER_DATA), or null when not started by it. The
 // launcher's backups, cloud saves and Uninstall look after this folder, not the files beside
 // the executable, so when this is set it is the user directory, over --portable,
-// SCR_PORTABLE, portable.txt and installed.txt.
-inline const char* Platform_LauncherDataDir()
-{
-    const char* d = std::getenv("RECOMPLAUNCHER_DATA");
-    return d && *d ? d : nullptr;
-}
+// SCR_PORTABLE, portable.txt and installed.txt. UTF-8; on Windows read via the wide env so
+// non-ASCII paths match Platform_UserDir / IsPortable / NAND.
+const char* Platform_LauncherDataDir();
 // Writable drop-in tools for Music Library (UserDir/tools/bin). Created on demand.
 std::filesystem::path Platform_MusicToolsBinDir();
 // Dolphin's custom texture folder (Load/Textures) for this user.

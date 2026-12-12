@@ -3,6 +3,7 @@
 #include "../../log.h"
 
 #include <algorithm>
+#include <cstring>
 #include <windows.h>
 #include <psapi.h>
 #include <timeapi.h>
@@ -172,6 +173,17 @@ bool Platform_IsInstalledLayout()
     return fs::exists(Platform_ExeDir() / "installed.txt", ec);
 }
 
+const char* Platform_LauncherDataDir()
+{
+    // Wide getenv so a Unicode RECOMPLAUNCHER_DATA matches UserDir / IsPortable / NAND.
+    static const std::string utf8 = []() -> std::string {
+        const wchar_t* data = _wgetenv(L"RECOMPLAUNCHER_DATA");
+        if (!data || !*data) return {};
+        return Platform_Utf8(data);
+    }();
+    return utf8.empty() ? nullptr : utf8.c_str();
+}
+
 bool Platform_IsPortable()
 {
     if (Platform_LauncherDataDir()) return false;
@@ -189,16 +201,17 @@ bool Platform_IsPortable()
 
 fs::path Platform_UserDir()
 {
-    // RecompLauncher's data folder (wide, so any path the launcher passes works)
-    static const fs::path launcherData = [] {
-        const wchar_t* data = _wgetenv(L"RECOMPLAUNCHER_DATA");
-        if (!data || !*data) return fs::path();
-        fs::path d = data;
-        std::error_code ec;
-        fs::create_directories(d, ec);
-        return d;
-    }();
-    if (!launcherData.empty()) return launcherData;
+    if (const char* data = Platform_LauncherDataDir())
+    {
+        static const fs::path launcherData = [] {
+            const char* data = Platform_LauncherDataDir();
+            fs::path d(std::u8string((const char8_t*)data, (const char8_t*)data + std::strlen(data)));
+            std::error_code ec;
+            fs::create_directories(d, ec);
+            return d;
+        }();
+        return launcherData;
+    }
     if (s_portable) return Platform_ExeDir();
     if (const char* env = getenv("SCR_PORTABLE"))
         if (env[0] && env[0] != '0') return Platform_ExeDir();
