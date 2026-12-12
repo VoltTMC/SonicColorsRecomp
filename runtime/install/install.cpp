@@ -1,5 +1,6 @@
 #include "install.h"
 #include "releases.h"
+#include "verify.h"
 #include "../platform/sha1.h"
 
 #include <nod.h>
@@ -117,6 +118,43 @@ uint32_t CollectFst(uint32_t index, NodNodeKind kind, const char* name, uint32_t
 {
     ((std::vector<FstEntry>*)user)->push_back({ index, kind == NOD_NODE_KIND_DIRECTORY, size, name });
     return index + 1;
+}
+
+// --prepare remembers the disc image its last complete run extracted from in <dest>.prepared
+// (path, size and modification time), so the launcher's setup step can skip a second extract.
+fs::path PreparedRecord(const fs::path& dest)
+{
+    fs::path p = dest;
+    p += ".prepared";
+    return p;
+}
+
+// empty if the image cannot be read
+std::string ImageStamp(const fs::path& image)
+{
+    std::error_code ec;
+    fs::path abs = fs::absolute(image, ec);
+    if (ec) return {};
+    fs::path canon = fs::weakly_canonical(abs, ec);
+    if (!ec) abs = canon;
+    const uint64_t size = fs::file_size(image, ec);
+    if (ec) return {};
+    const auto mtime = fs::last_write_time(image, ec);
+    if (ec) return {};
+    return std::format("{}\n{}\n{}\n", (const char*)abs.u8string().c_str(), size,
+                       (long long)mtime.time_since_epoch().count());
+}
+
+std::string ReadSmallFile(const fs::path& p)
+{
+    std::string s;
+    FILE* f = _wfopen(p.c_str(), L"rb");
+    if (!f) return s;
+    char buf[4096];
+    size_t n;
+    while (s.size() < (64u << 10) && (n = fread(buf, 1, sizeof(buf), f)) > 0) s.append(buf, n);
+    fclose(f);
+    return s;
 }
 }   // namespace
 
@@ -341,6 +379,19 @@ int Install_PrepareCli(const fs::path& image, const fs::path& dest)
         std::fprintf(stderr, "prepare: disc image not found: %s\n", image.string().c_str());
         return 1;
     }
+    // same disc image as the last complete run, and the data is still all there
+    const fs::path record = PreparedRecord(dest);
+    const std::string stamp = ImageStamp(image);
+    std::string problem;
+    if (!stamp.empty() && ReadSmallFile(record) == stamp && Install_QuickCheck(dest, problem) == DataStatus::Ok)
+    {
+        std::printf("progress 1 Already built\n");
+        std::fflush(stdout);
+        return 0;
+    }
+    // a run that is cut off from here on must not look complete
+    std::error_code ec;
+    fs::remove(record, ec);
     InstallProgress progress;
     std::string error;
     std::atomic<bool> finished{ false };
@@ -378,6 +429,20 @@ int Install_PrepareCli(const fs::path& image, const fs::path& dest)
     {
         std::fprintf(stderr, "prepare failed: %s\n", error.empty() ? "(unknown)" : error.c_str());
         return 1;
+    }
+    // written last (temp file, then rename); without it the next run simply extracts again
+    fs::path recordTmp = record;
+    recordTmp += ".tmp";
+    bool recorded = !stamp.empty() && WriteFile(recordTmp, stamp.data(), stamp.size());
+    if (recorded)
+    {
+        fs::rename(recordTmp, record, ec);
+        recorded = !ec;
+    }
+    if (!recorded)
+    {
+        fs::remove(recordTmp, ec);
+        std::fprintf(stderr, "prepare: cannot record the disc image in %s\n", record.string().c_str());
     }
     std::printf("progress 1.0 Game data ready\n");
     std::fflush(stdout);
