@@ -73,6 +73,9 @@ static void GenLight(std::string& s, uint32_t chanReg, int light, bool alpha)
         W(s, "\t\tattn = 1.0;\n");
         W(s, "\t\tif (length(ldir) == 0.0) ldir = n;\n");
     }
+    // Non-finite attenuation or direction saturates the light to white.
+    W(s, "\t\tif ((asuint(attn) & 0x7FFFFFFFu) >= 0x7F800000u || isNaN(ldir.x) || isNaN(ldir.y) || isNaN(ldir.z))\n");
+    W(s, "\t\t{\n\t\t\tattn = 0.0;\n\t\t\tldir = float3(0.0, 0.0, 1.0);\n\t\t}\n");
     if (diffuse == 0)
         W(s, std::format("\t\tlacc.{0} += int{1}(round(attn * float{1}(lightColor({2}).{0})));\n", swz, cmp, light));
     else
@@ -135,6 +138,7 @@ std::string GenerateVertexShader(const VSKey& k)
     }
     else
         W(s, "\tfloat3 n = float3(0, 0, 1);\n\tfloat3 _t = float3(0, 0, 0);\n\tfloat3 _b = float3(0, 0, 0);\n");
+    W(s, "\tif (isNaN(n.x) || isNaN(n.y) || isNaN(n.z)) n = float3(0.0, 0.0, 1.0);\n");
 
     // vertex colors: color1 only used for channel 1 if both present
     bool c0 = k.components & VC_COL0, c1 = k.components & VC_COL1;

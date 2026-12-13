@@ -43,6 +43,18 @@ void VertexLoader_Decode(const NativeVertex::InputSnapshot& in, const uint8_t* s
 void VertexLoader_Decode(const VertexLayout& l, const uint8_t* src, uint32_t count, HostVertex* out,
                          std::vector<uint8_t>& skip);
 
+// Specialised HostVertex decode for common layouts. Returns false when the
+// layout stays on DecodeInto. Writes the same fields and skip flags as DecodeInto.
+bool VertexLoader_DecodeHostFast(const NativeVertex::InputSnapshot& in, const uint8_t* src, uint32_t count,
+                                 HostVertex* out, std::vector<uint8_t>& skip);
+void VertexLoader_DecodeHostSlow(const NativeVertex::InputSnapshot& in, const uint8_t* src, uint32_t count,
+                                 HostVertex* out, std::vector<uint8_t>& skip);
+
+// Frame profile: layouts that missed the s16 decoder. key0/key1 pack the VAT fields.
+// why bits: 1 no pos, 2 posFmt!=s16, 4 NBT, 8 nrmFmt!=s16, 16 some texFmt!=s16.
+void VertexLoader_SlowLayoutTake(uint64_t& s16Verts, uint64_t& slowVerts, uint64_t key0[3], uint64_t key1[3],
+                                 uint32_t why[3], uint64_t verts[3]);
+
 // A7i/A92: decode GX attributes directly into a packed NativeVertex::Layout stream
 // using a sealed InputSnapshot (no live g_gx array/mtx reads).
 // `outBytes` must hold native.stride * count bytes. No HostVertex array is built.

@@ -31,6 +31,8 @@ struct VertexLayout
 };
 
 void GX_ComputeLayout(int vat, VertexLayout& l);
+// SCR_A142_SAMPLE=1: per-window GX-thread PC samples, then reset.
+void GxCpuSample_Dump(uint32_t draws);
 // Decode VCD/VAT words into VertexLayout without reading g_gx (tests / FIFO equivalence).
 void GX_ComputeLayoutFromWords(uint32_t vcdLo, uint32_t vcdHi, uint32_t vatA, uint32_t vatB, uint32_t vatC,
                                VertexLayout& l);
@@ -153,14 +155,36 @@ void Render_SetReplayIsolation(bool on);
 bool Render_ReplayIsolationActive();
 void Render_ForceXfDirty();
 void Render_Flush();  // submit pending host draw batch
+// src 0 = XF write while a draw is pending, src 1 = BP register bpReg.
+void Render_NoteFlushSrc(int src, uint32_t bpReg);
+void Render_FlushSrcStats(uint64_t& xf, uint64_t& bp, uint32_t topReg[3], uint32_t topN[3], bool reset);
 // A102: MaterialSnapshot generation-reuse cache (SCR_A102_MAT_REUSE).
 void Render_InvalidateMaterialSnapCache();
 void Render_LogMatSnapStats(const char* tag);
 void Render_LogA104CopyStats(const char* tag);
 // A5k: mark the next Render_Flush as originating from GX_ApplyIndexedXf (profiling + opt path).
 void Render_SetFlushOriginIndexedXf(bool fromIndexedXf);
-// True if Flush would submit geometry (non-empty index buffer).
+// True if Flush would submit geometry (dynamic indices or a retained display-list run).
 bool Render_HasPendingDraw();
+// Retained D3D11 mesh for an unchanged display list. `mesh` is opaque.
+void* Render_DlMesh(uint32_t addr, uint32_t size);
+bool Render_DlReady(void* mesh, uint64_t stamp);
+// Skip the per-draw array walk when array bases and a few bytes at the position
+// array still match the mesh that was uploaded.
+bool Render_DlHasBuffers(void* mesh);
+void Render_DlDrop(uint32_t addr, uint32_t size);
+bool Render_DlQuickHit(void* mesh, const uint32_t bases[24], uint64_t head);
+void Render_DlRemember(void* mesh, const uint32_t bases[24], uint64_t head, const VertexLayout& layout, uint32_t spotOff);
+bool Render_DlSpotStored(void* mesh, const uint8_t* dlBase);
+bool Render_DlSpotCheck(void* mesh, const VertexLayout& layout, const uint8_t* data);
+void Render_DlBuildBegin(void* mesh);
+void Render_DlBuildAdd(void* mesh, const VertexLayout& layout, const uint8_t* data, uint32_t count, int prim);
+// Decode once into the mesh and copy that range into the live batch. False when the
+// player-only / attr audit path must go through Render_Draw.
+bool Render_DlBuildAndSubmit(void* mesh, const VertexLayout& layout, const uint8_t* data, uint32_t count,
+                             int prim, uint32_t comps);
+void Render_DlCommit(void* mesh, uint64_t stamp);
+bool Render_DlDraw(void* mesh, uint32_t ordinal, int prim, uint32_t comps);
 void Render_ResetHostDrawState();  // flush batches; force XF upload next draw
 // A3x: drop A3s/A3t Flush bind/CB cache after external D3D11 state changes
 // (EFB copy unbind, XFB present blit, util draws).
@@ -239,7 +263,10 @@ void Render_SubmitProfReset();
 void Render_SubmitProfGet(RenderSubmitProf* out);
 // A4a: normal-path Flush aggregates (SCR_FRAME_PROFILE=1). Reset by Get-and-clear.
 void Render_FrameProfGet(uint64_t* flushNs, uint64_t* xfUploadNs, uint64_t* flushPrepNs,
-                         uint64_t* flushCount, uint64_t* drawIndexed, bool clear);
+                         uint64_t* flushCount, uint64_t* drawIndexed, bool clear,
+                         uint64_t* decodeNs = nullptr);
+// Opt-in (SCR_DYNSCALE=1): sustained unique under 50 at high draw counts drops EFB scale by one (floor 1).
+void Render_NotePlaybackRate(float uniqueXfb, uint32_t drawsPerXfb);
 // Bracket mid scratch GPU work; resolve previous bracket asynchronously (DONOTFLUSH).
 void Render_MidGpuTimingBegin();
 void Render_MidGpuTimingEnd();

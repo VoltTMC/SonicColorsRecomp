@@ -119,6 +119,10 @@ static inline void AtomicAddU64(uint64_t& v, uint64_t n)
 
 void EnsureFlags()
 {
+    // Resolved once. After that this is called on every GX command from both
+    // the guest and the GX thread; walking the getenv chain was ~15% of heavy CPU.
+    static std::atomic<int> ready{ 0 };
+    if (ready.load(std::memory_order_acquire)) return;
     // A101: A5a–A5e SDK→typed adapters default ON (`!= '0'`), matching A5g–A5k.
     // Set env=0 to restore legacy FIFO encode/decode for that family.
     if (s_direct < 0)
@@ -535,6 +539,7 @@ void EnsureFlags()
                                                                                                       : 0;
         s_decodeProf = (e2 && e2[0] == '1') || s_prof ? 1 : 0;
     }
+    ready.store(1, std::memory_order_release);
 }
 
 bool ReserveSlot(uint32_t& outW)

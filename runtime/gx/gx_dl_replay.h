@@ -13,6 +13,14 @@ struct DlReplayStats
     uint64_t hashNs = 0;
     uint64_t compileNs = 0;
     uint64_t replayNs = 0;
+    uint64_t stampNs = 0;
+    uint64_t hashBytes = 0;
+    uint64_t reuse = 0;
+    uint64_t rebuild = 0;
+    // SCR_DL_STAB=1 only. Verts in replayed DLs whose position-array sample matched
+    // the previous replay of that list (first replay of a list counts as a miss).
+    uint64_t stabVerts = 0;
+    uint64_t stabHitVerts = 0;
 };
 
 bool GxDl_ReplayEnabled();

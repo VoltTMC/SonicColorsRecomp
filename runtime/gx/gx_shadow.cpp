@@ -340,6 +340,7 @@ static void ApplyBpWordCore(uint32_t word, BpFlushState* flushSt)
         {
             GfxNative_NoteBpEmptyFlush(false);
             const auto tf = prof ? clock::now() : clock::time_point{};
+            if (pending) Render_NoteFlushSrc(1, reg);
             Render_Flush();
             if (prof)
                 flushNs =

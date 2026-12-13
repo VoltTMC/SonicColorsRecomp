@@ -38,51 +38,6 @@
 #include <stdlib.h>
 #endif
 
-static bool OptOnUnlessZero(const char* name)
-{
-    const char* e = std::getenv(name);
-    return !(e && e[0] == '0');
-}
-
-// Identity of this executable, plus a warning when the source tree has moved on.
-static void Build_LogIdentity()
-{
-    LOG_INFO("build: version={} type={} time={} dir={}",
-             std::string(g_version), std::string(g_buildType), std::string(g_buildTime), std::string(g_buildDir));
-    LOG_INFO("build defaults: SCR_A144_GUEST_SCHED_OPT={} SCR_A145_SELECT_THREAD_OPT={} "
-             "SCR_A148_PRIO_OPT={} SCR_A147_GPU_FAULT_FIX={}",
-             OptOnUnlessZero("SCR_A144_GUEST_SCHED_OPT") ? "on" : "off",
-             OptOnUnlessZero("SCR_A145_SELECT_THREAD_OPT") ? "on" : "off",
-             OptOnUnlessZero("SCR_A148_PRIO_OPT") ? "on" : "off",
-             OptOnUnlessZero("SCR_A147_GPU_FAULT_FIX") ? "on" : "off");
-    if (!g_sourceDir[0]) return;
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    if (!fs::exists(fs::path(g_sourceDir) / ".git", ec)) return;
-    const std::string cmd = std::string("git -C \"") + g_sourceDir +
-                            "\" describe --tags --always --dirty 2>/dev/null";
-#if defined(_WIN32) && !defined(__MINGW32__)
-    FILE* pipe = _popen(cmd.c_str(), "r");
-#else
-    FILE* pipe = popen(cmd.c_str(), "r");
-#endif
-    if (!pipe) return;
-    char buf[160]{};
-    const bool got = fgets(buf, sizeof buf, pipe) != nullptr;
-#if defined(_WIN32) && !defined(__MINGW32__)
-    _pclose(pipe);
-#else
-    pclose(pipe);
-#endif
-    if (!got) return;
-    std::string live = buf;
-    while (!live.empty() && (live.back() == '\n' || live.back() == '\r')) live.pop_back();
-    if (live != g_version)
-        LOG_WARN("build: this executable is {} but {} is {}. Rebuild the manual-play binary: "
-                 "cmake --build --preset linux-clang --target SonicColorsRecomp",
-                 std::string(g_version), std::string(g_sourceDir), live);
-}
-
 void NAND_InitSystemFiles();
 void Renderer_Init();
 #include "audio/audio_out.h"
@@ -209,10 +164,10 @@ static void PrintUsage()
         "  SCR_SHADER_COLLECT_AREA=  Optional area tag (title, menu, tr1, …)\n"
         "\n"
         "Renderer (A6e — Vulkan default):\n"
-        "  --renderer vulkan         Host API (A7v: Vulkan only; other values ignored)\n"
+        "  --renderer vulkan|d3d11   Host API (default vulkan; d3d11 is explicit opt-in only)\n"
         "  --list-vulkan-devices     Enumerate Vulkan GPUs and exit\n"
         "  --vk-smoke [N]            Native Vulkan clear+present smoke (default N=60)\n"
-        "  SCR_RENDERER=             Legacy; ignored (Vulkan only)\n"
+        "  SCR_RENDERER=             Same as --renderer (overrides config.ini)\n"
         "\n"
         "Config and saves live under the user/data directory; F1 opens in-game settings,\n"
         "F11 toggles fullscreen. F12 saves a screenshot. See docs/ for music modding and compatibility notes.\n",
@@ -566,7 +521,6 @@ int main(int argc, char** argv)
     // --skip-launcher (test scripts) and restarts from the in-game settings go straight to
     // the game. --nobox only suppresses message boxes and dialogs.
     extern bool Tas_Active();
-    Build_LogIdentity();
     if (!Tas_Active() && !skipLauncher)
     {
         extern bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const std::filesystem::path& installDest);
@@ -583,7 +537,8 @@ int main(int argc, char** argv)
     // A6e: CLI already applied via Gfx_SetBackend; else SCR_RENDERER then config.ini.
     Gfx_ApplyConfigAndEnv(g_config.renderer.c_str());
     g_config.renderer = Gfx_BackendName(Gfx_SelectedBackend());
-    g_videoConfig.internalScale = scaleOverride ? scaleOverride : g_config.internalScale;
+    g_videoConfig.internalScale =
+        scaleOverride ? scaleOverride : Config_ResolveInternalScale(g_config.internalScale);
     g_videoConfig.windowWidth = g_config.windowWidth;
     g_videoConfig.windowHeight = g_config.windowHeight;
     g_videoConfig.fullscreen = g_config.fullscreen;

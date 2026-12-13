@@ -218,11 +218,14 @@ static void AIDmaEvent(uint64_t, int64_t)
 {
     if (!(s_aiDmaCtrl & 0x8000))
         return;
-    // One full buffer has been played; hand it to the mixer and restart.
+    // One full buffer has been played. If the DSP did not write a new one, the
+    // bytes are the previous block. Playing that again is the beep during a hitch.
+    // Skip the submit so the device goes quiet, and do not catch the deadline up
+    // by firing a burst of the same block. The AID interrupt still runs so the
+    // game can fill the next buffer.
     uint32_t len = (s_aiDmaCtrl & 0x7FFF) * 32;
+    bool repeat = false;
     {
-        // diagnostics: a block identical to the previous one means the DSP did not
-        // render new audio in time (the hardware would replay stale samples)
         extern int g_audioRepeats;
         static uint64_t lastHash = 0;
         const uint8_t* p = PhysPtr(s_aiCurAddr);
@@ -230,21 +233,25 @@ static void AIDmaEvent(uint64_t, int64_t)
         for (uint32_t i = 0; i < len; i += 4) h = (h ^ *(const uint32_t*)(p + i)) * 1099511628211ull;
         bool silent = true;
         for (uint32_t i = 0; i < len && silent; i++) silent = p[i] == 0;
-        if (h == lastHash && !silent) g_audioRepeats++;
+        repeat = h == lastHash && !silent;
+        if (repeat) g_audioRepeats++;
         lastHash = h;
     }
-    AudioOut_PushDSP(PhysPtr(s_aiCurAddr), len, s_aiSampleRate);
+    if (!repeat)
+        AudioOut_PushDSP(PhysPtr(s_aiCurAddr), len, s_aiSampleRate);
     s_aiCurAddr = s_aiDmaStart;
     s_aiDmaBlocksLeft = s_aiDmaCtrl & 0x7FFF;
     s_control |= CTL_AID;
     UpdateInterrupts();
     uint64_t ticks = (uint64_t)len / 4 * TB_FREQ / s_aiSampleRate;
+    if (!ticks) ticks = 1000;
     // Schedule against the previous deadline, not "now": event delivery latency
     // would otherwise accumulate and the game would produce audio ~6% slower than
-    // it is played (constant underruns = stutter). Resync after long stalls.
-    s_aiNextTb += ticks ? ticks : 1000;
+    // it is played. A repeated block, or a stall past 100 ms, snaps back to one
+    // period from now instead of replaying the gap.
+    s_aiNextTb += ticks;
     uint64_t now = Timebase_Now();
-    if (s_aiNextTb + TB_FREQ / 10 < now) s_aiNextTb = now + ticks;
+    if (repeat || s_aiNextTb + TB_FREQ / 10 < now) s_aiNextTb = now + ticks;
     Sched_ScheduleAt(s_evtAIDma, s_aiNextTb);
 }
 

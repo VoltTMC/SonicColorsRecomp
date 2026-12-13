@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -49,7 +50,7 @@ std::string Config_Text(const Config& c)
     s += std::format("frame_rate = {}\n", c.frameRate);
     s += "; when frame_rate is 0: max re-present rate (0 ≈ unlimited; sim stays 60 Hz)\n";
     s += std::format("host_fps_cap = {}\n", c.hostFpsCap);
-    s += "; internal resolution multiplier (1 = 640x528, 3 = 1920x1584)\n";
+    s += "; internal resolution: 0 = Auto (from primary display, capped at 2x for playability); 1 = 640x528, 3 = 1920x1584\n";
     s += std::format("internal_scale = {}\n", c.internalScale);
     s += std::format("window_width = {}\nwindow_height = {}\n", c.windowWidth, c.windowHeight);
     s += "; restore maximized windowed state on next launch (ignored while fullscreen)\n";
@@ -65,10 +66,10 @@ std::string Config_Text(const Config& c)
     s += std::format("anisotropy = {}\n", c.anisotropy);
     s += "; process graphics on a second CPU core (like Dolphin's dual core)\n";
     s += std::format("gpu_thread = {}\n", Bool(c.gpuThread));
-    s += "; host GPU API (A7v: vulkan only; legacy d3d11 values migrate to vulkan)\n";
-    s += std::format("renderer = {}\n", c.renderer.empty() ? "vulkan" : c.renderer);
-    s += "; optional Vulkan device-name substring (or use SCR_VK_DEVICE=). Empty = automatic.\n";
-    s += "; Legacy DXGI LUID values (luid:...) are ignored and cleared on load.\n";
+    s += "; host GPU API: d3d11 (default). vulkan only if SCR_ALLOW_VULKAN=1\n";
+    s += std::format("renderer = {}\n", c.renderer.empty() ? "d3d11" : c.renderer);
+    s += "; D3D11 adapter LUID (luid:HIGH:LOW) when renderer=d3d11. Empty = automatic / OS default.\n";
+    s += "; For Vulkan prefer SCR_VK_DEVICE= (substring of device name) instead.\n";
     s += std::format("gpu_adapter = {}\n", c.gpuAdapter);
     s += "; compile new shaders in the background: no hitches, objects may appear a frame late\n";
     s += std::format("async_shaders = {}\n", Bool(c.asyncShaders));
@@ -504,7 +505,7 @@ std::string Config_VideoProfileText(const Config& c)
     s += std::format("integer_scale = {}\n", Bool(c.integerScale));
     s += std::format("anisotropy = {}\n", c.anisotropy);
     s += std::format("gpu_thread = {}\n", Bool(c.gpuThread));
-    s += std::format("renderer = {}\n", c.renderer.empty() ? "vulkan" : c.renderer);
+    s += std::format("renderer = {}\n", c.renderer.empty() ? "d3d11" : c.renderer);
     s += std::format("gpu_adapter = {}\n", c.gpuAdapter);
     s += std::format("async_shaders = {}\n", Bool(c.asyncShaders));
     s += std::format("texture_pack = {}\n", Bool(c.texturePack));
@@ -537,7 +538,7 @@ bool Config_ApplyVideoProfileText(const std::string& text, Config& c)
             c.frameRate = (v <= 0) ? 0 : (v >= 60 ? 60 : 30);
         }
         else if (key == "host_fps_cap") c.hostFpsCap = std::clamp(atoi(val.c_str()), 0, 1000);
-        else if (key == "internal_scale") c.internalScale = std::clamp(atoi(val.c_str()), 1, 8);
+        else if (key == "internal_scale") c.internalScale = std::clamp(atoi(val.c_str()), 0, 8);
         else if (key == "window_width") c.windowWidth = std::max(320, atoi(val.c_str()));
         else if (key == "window_height") c.windowHeight = std::max(240, atoi(val.c_str()));
         else if (key == "window_maximized") c.windowMaximized = ParseBool(val);
@@ -550,15 +551,11 @@ bool Config_ApplyVideoProfileText(const std::string& text, Config& c)
         else if (key == "gpu_thread") c.gpuThread = ParseBool(val);
         else if (key == "renderer")
         {
-            // A7v: always vulkan (legacy d3d11 migrates).
-            c.renderer = "vulkan";
+            // Canonicalise; unknown → d3d11 (A202).
+            const char* n = Gfx_BackendName(Gfx_ParseBackend(val.c_str()));
+            c.renderer = n;
         }
-        else if (key == "gpu_adapter")
-        {
-            // Drop legacy DXGI LUID selections; keep free-text Vulkan name hints.
-            if (val.rfind("luid:", 0) == 0) c.gpuAdapter.clear();
-            else c.gpuAdapter = val;
-        }
+        else if (key == "gpu_adapter") c.gpuAdapter = val;
         else if (key == "async_shaders") c.asyncShaders = ParseBool(val);
         else if (key == "texture_pack") c.texturePack = ParseBool(val);
     }
@@ -700,7 +697,7 @@ void Config_Load(const std::string& path)
             }
             else if (key == "host_fps_cap")
                 c.hostFpsCap = std::clamp(atoi(val.c_str()), 0, 1000);
-            else if (key == "internal_scale") c.internalScale = std::clamp(atoi(val.c_str()), 1, 8);
+            else if (key == "internal_scale") c.internalScale = std::clamp(atoi(val.c_str()), 0, 8);
             else if (key == "window_width") c.windowWidth = std::max(320, atoi(val.c_str()));
             else if (key == "window_height") c.windowHeight = std::max(240, atoi(val.c_str()));
             else if (key == "window_maximized") c.windowMaximized = ParseBool(val);
@@ -712,12 +709,8 @@ void Config_Load(const std::string& path)
             else if (key == "texture_pack") c.texturePack = ParseBool(val);
             else if (key == "gpu_thread") c.gpuThread = ParseBool(val);
             else if (key == "renderer")
-                c.renderer = "vulkan";
-            else if (key == "gpu_adapter")
-            {
-                if (val.rfind("luid:", 0) == 0) c.gpuAdapter.clear();
-                else c.gpuAdapter = val;
-            }
+                c.renderer = Gfx_BackendName(Gfx_ParseBackend(val.c_str()));
+            else if (key == "gpu_adapter") c.gpuAdapter = val;
             else if (key == "async_shaders") c.asyncShaders = ParseBool(val);
             else if (key == "anisotropy") c.anisotropy = std::clamp(atoi(val.c_str()), 1, 16);
             else if (key == "texture_pack_dir") c.texturePackDir = val;
@@ -795,4 +788,20 @@ void Config_Load(const std::string& path)
     }
     AudioOut_ApplyVolumes(g_config.masterVolume, g_config.speakerVolume);
     // Device open happens in AudioOut_Init / ApplyLive (needs SDL audio subsystem).
+}
+
+int Config_PickInternalScaleFromDisplay(int displayW, int displayH)
+{
+    if (displayW <= 0 || displayH <= 0) return 2;
+    const int scale = (int)std::lround(std::max(displayW / 640.0, displayH / 528.0));
+    // Auto ceiling 2×: cover the panel when small, prefer playability over native 1080p/4K EFB.
+    return std::clamp(scale, 1, 2);
+}
+
+int Config_ResolveInternalScale(int configured)
+{
+    if (configured != 0) return std::clamp(configured, 1, 8);
+    int w = 0, h = 0;
+    if (!Platform_PrimaryDisplaySize(w, h)) return 2;
+    return Config_PickInternalScaleFromDisplay(w, h);
 }

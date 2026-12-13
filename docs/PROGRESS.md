@@ -1,5 +1,13 @@
 # Progress log
 
+## 2026-12-09 — A202: D3D11 product restore / drop Vulkan
+
+**Direct `main`.** Product default D3D11 (DXVK on Linux); Vulkan only with
+`SCR_ALLOW_VULKAN=1`. Restored pre-A7v D3D11 renderer; `BP()` reads NativeBP
+(A191 mirror skip). Matched RTX scale1 uncapped a2g: title/mid **~60** unique;
+heavy **~50–57** @ ~2400 draws. Docs `A202_D3D11_PRODUCT_RESTORE.md`. Evidence
+`out/a154_phase/s3_a202_d3d11_a2g.log`.
+
 ## 2026-12-09 — A200: DX11-cheap Present (GPU sem join)
 
 **Direct `main`.** Default skip CPU draw-fence wait at Present (D3D11

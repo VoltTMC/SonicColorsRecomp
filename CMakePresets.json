@@ -47,6 +47,17 @@
             "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
         },
         {
+            "name": "linux-v3",
+            "displayName": "Linux (x86-64-v3)",
+            "description": "AVX2 build for Steam Deck. Configure on glibc 2.39 (tools/build_linux_v3.sh). A CachyOS host still links its AVX-512 Scrt1.o.",
+            "inherits": "linux-clang",
+            "cacheVariables": {
+                "CMAKE_C_FLAGS": "-march=x86-64-v3",
+                "CMAKE_CXX_FLAGS": "-march=x86-64-v3",
+                "SCR_OUT_DIR": "${sourceDir}/out-deck"
+            }
+        },
+        {
             "name": "windows-mingw",
             "displayName": "Windows (MinGW-w64 cross from Linux)",
             "description": "x86_64-w64-mingw32-g++; native Win32/D3D11 runtime; output in out-windows/ (docs/windows-cross.md)",
@@ -76,6 +87,7 @@
             "targets": ["SonicColorsRecomp"]
         },
         { "name": "linux-clang", "configurePreset": "linux-clang" },
+        { "name": "linux-v3", "configurePreset": "linux-v3" },
         { "name": "windows-mingw", "configurePreset": "windows-mingw" },
         { "name": "windows-mingw-debug", "configurePreset": "windows-mingw-debug" }
     ]

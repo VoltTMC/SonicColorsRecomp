@@ -9,10 +9,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <imgui.h>
-#include <imgui_impl_sdl3.h>
 #include <imgui_impl_win32.h>
-
-#include <SDL3/SDL.h>
 
 #include <mutex>
 #include <vector>
@@ -83,26 +80,49 @@ void UiBackend_ReplayInput()
     for (auto& m : msgs) ImGui_ImplWin32_WndProcHandler(m.hwnd, m.message, m.wParam, m.lParam);
 }
 
-// ---------------------------------------------------------------- launcher window (SDL3; A7v SDL_Renderer ImGui)
+// ---------------------------------------------------------------- launcher window
 namespace
 {
-SDL_Window* s_launcher = nullptr;
+HWND s_launcher = nullptr;
 HRESULT s_co = E_FAIL;
 bool s_quit = false;
+UINT s_resizeW = 0, s_resizeH = 0;
+const wchar_t* const kLauncherClass = L"SonicColorsRecompLauncher";
 
-HWND LauncherHwnd()
+LRESULT CALLBACK LauncherProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
-    if (!s_launcher) return nullptr;
-    return (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(s_launcher),
-                                        SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
+    if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) return TRUE;
+    switch (msg)
+    {
+    case WM_GETMINMAXINFO:
+    {
+        // Keep Music Library + tabs usable; content scrolls inside pages below this.
+        auto* mmi = (MINMAXINFO*)lp;
+        mmi->ptMinTrackSize.x = 800;
+        mmi->ptMinTrackSize.y = 560;
+        return 0;
+    }
+    case WM_SIZE:
+        if (wp != SIZE_MINIMIZED) { s_resizeW = LOWORD(lp); s_resizeH = HIWORD(lp); }
+        return 0;
+    case WM_CLOSE:
+        s_quit = true;
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
 }
-} // namespace
+}   // namespace
 
 void* UiWindow_Create(const char* title, int w, int h)
 {
-    s_co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); // the file dialog
-    if (!SDL_WasInit(SDL_INIT_VIDEO) && !SDL_InitSubSystem(SDL_INIT_VIDEO))
-        return nullptr;
+    s_co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);   // the file dialog
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = LauncherProc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+    wc.hIcon = LoadIconW(nullptr, MAKEINTRESOURCEW(32512));
+    wc.lpszClassName = kLauncherClass;
+    RegisterClassW(&wc);
     if (const char* size = EnvGet("SCR_UI_SIZE", "BKR_UI_SIZE"))
     {
         int tw = 0, th = 0;
@@ -116,45 +136,43 @@ void* UiWindow_Create(const char* title, int w, int h)
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     w = std::min(w, (int)(wa.right - wa.left) * 9 / 10);
     h = std::min(h, (int)(wa.bottom - wa.top) * 9 / 10);
-    s_launcher = SDL_CreateWindow(title, w, h, SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    s_launcher = CreateWindowW(wc.lpszClassName, Widen(title).c_str(), WS_OVERLAPPEDWINDOW, wa.left + (wa.right - wa.left - w) / 2,
+                               wa.top + (wa.bottom - wa.top - h) / 2, w, h, nullptr, nullptr, wc.hInstance, nullptr);
     if (s_launcher)
-    {
-        SDL_SetWindowMinimumSize(s_launcher, 800, 560);
-        SDL_SetWindowPosition(s_launcher, wa.left + (wa.right - wa.left - w) / 2,
-                              wa.top + (wa.bottom - wa.top - h) / 2);
-    }
+        SetWindowPos(s_launcher, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+    // Min track size enforced in WM_GETMINMAXINFO below.
     s_quit = false;
+    s_resizeW = s_resizeH = 0;
     return s_launcher;
 }
 
-void UiWindow_Show() { SDL_ShowWindow(s_launcher); }
+void UiWindow_Show()
+{
+    ShowWindow(s_launcher, SW_SHOWDEFAULT);
+    UpdateWindow(s_launcher);
+}
 
 bool UiWindow_Pump(uint32_t& resizeW, uint32_t& resizeH)
 {
-    resizeW = resizeH = 0;
-    bool open = true;
-    SDL_Event e;
-    while (SDL_PollEvent(&e))
+    MSG msg;
+    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
     {
-        if (ImGui::GetCurrentContext()) ImGui_ImplSDL3_ProcessEvent(&e);
-        if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) open = false;
-        if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED)
-        {
-            resizeW = (uint32_t)std::max(1, e.window.data1);
-            resizeH = (uint32_t)std::max(1, e.window.data2);
-        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
     }
-    if (s_launcher)
+    // Prefer live client size every frame so the swapchain stays sharp after DPI/resize.
+    RECT rc{};
+    if (s_launcher && GetClientRect(s_launcher, &rc) && rc.right > 0 && rc.bottom > 0)
     {
-        int pw = 0, ph = 0;
-        SDL_GetWindowSizeInPixels(s_launcher, &pw, &ph);
-        if (pw > 0 && ph > 0)
-        {
-            resizeW = (uint32_t)pw;
-            resizeH = (uint32_t)ph;
-        }
+        resizeW = (uint32_t)rc.right;
+        resizeH = (uint32_t)rc.bottom;
     }
-    if (!open) s_quit = true;
+    else
+    {
+        resizeW = s_resizeW;
+        resizeH = s_resizeH;
+    }
+    s_resizeW = s_resizeH = 0;
     return !s_quit;
 }
 
@@ -162,26 +180,18 @@ bool UiWindow_GetPixelSize(uint32_t& outW, uint32_t& outH)
 {
     outW = outH = 0;
     if (!s_launcher) return false;
-    int pw = 0, ph = 0;
-    SDL_GetWindowSizeInPixels(s_launcher, &pw, &ph);
-    if (pw <= 0 || ph <= 0) return false;
-    outW = (uint32_t)pw;
-    outH = (uint32_t)ph;
+    RECT rc{};
+    if (!GetClientRect(s_launcher, &rc) || rc.right <= 0 || rc.bottom <= 0) return false;
+    outW = (uint32_t)rc.right;
+    outH = (uint32_t)rc.bottom;
     return true;
 }
 
 void UiWindow_Destroy()
 {
-    if (s_launcher)
-    {
-        SDL_HideWindow(s_launcher);
-        SDL_DestroyWindow(s_launcher);
-    }
+    DestroyWindow(s_launcher);
+    UnregisterClassW(kLauncherClass, GetModuleHandleW(nullptr));
     s_launcher = nullptr;
-    SDL_Event e;
-    while (SDL_PollEvent(&e))
-    {
-    }
     if (SUCCEEDED(s_co)) CoUninitialize();
     s_co = E_FAIL;
 }
@@ -253,7 +263,7 @@ bool Dialog_SaveWavFile(std::filesystem::path& out, const std::string& suggested
         dlg->SetFileName(Widen(suggestedName).c_str());
     bool ok = false;
     IShellItem* item = nullptr;
-    if (SUCCEEDED(dlg->Show(LauncherHwnd())) && SUCCEEDED(dlg->GetResult(&item)))
+    if (SUCCEEDED(dlg->Show(s_launcher)) && SUCCEEDED(dlg->GetResult(&item)))
     {
         PWSTR path = nullptr;
         if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)))

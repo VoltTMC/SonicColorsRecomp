@@ -13,6 +13,9 @@ void SdlGamepad_Shutdown();
 // Linux: from the window event loop. Windows: Input_PollHotplug pumps SDL events.
 void SdlGamepad_HandleEvent(const SDL_Event& e);
 void SdlGamepad_ProbeConnected(bool toast);
+// Open any gamepad SDL already lists that we dropped. Linux calls this from the
+// window thread because a USB re-enumerate does not always deliver GAMEPAD_ADDED.
+void SdlGamepad_Rescan();
 // Windows: SDL_PumpEvents + drain GAMEPAD_ADDED/REMOVED (and optional joystick events).
 void SdlGamepad_PumpHotplug();
 

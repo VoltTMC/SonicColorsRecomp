@@ -60,6 +60,8 @@ const char* Platform_LauncherDataDir();
 std::filesystem::path Platform_MusicToolsBinDir();
 // Dolphin's custom texture folder (Load/Textures) for this user.
 std::filesystem::path Platform_DolphinTextureDir();
+// Primary monitor size in pixels (for Auto internal resolution). False if unknown.
+bool Platform_PrimaryDisplaySize(int& width, int& height);
 // Replaces `to` with `from` in one step (config.ini is written to a temporary file first).
 bool Platform_ReplaceFile(const std::string& from, const std::string& to);
 

@@ -9,16 +9,16 @@
 # Shader cache: -c DIR, else data/shadercache, else out/shadercache (full .cso required).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-build=$root/build/linux-clang cache="" version="${SCR_VERSION:-${BKR_VERSION:-}}" stageOnly=0 appdir=""
-while getopts "b:c:v:SA:" o; do
-    case $o in b) build=$OPTARG ;; c) cache=$OPTARG ;; v) version=$OPTARG ;; S) stageOnly=1 ;; A) appdir=$OPTARG ;; *) exit 2 ;; esac
+build=$root/build/linux-clang cache="" version="${SCR_VERSION:-${BKR_VERSION:-}}" stageOnly=0 appdir="" out=$root/out
+while getopts "b:c:v:SA:o:" o; do
+    case $o in b) build=$OPTARG ;; c) cache=$OPTARG ;; v) version=$OPTARG ;; S) stageOnly=1 ;; A) appdir=$OPTARG ;; o) out=$OPTARG ;; *) exit 2 ;; esac
 done
 [ -n "$version" ] || version=$(git -C "$root" describe --tags --always --dirty 2>/dev/null || echo dev)
 
 APP=SonicColorsRecomp
 
 stage() {   # stage <AppDir>: everything except the shader cache
-    local appdir=$1 out=$root/out
+    local appdir=$1
     local exe=$out/$APP bin=$1/usr/bin lic=$1/usr/share/licenses/$APP
     [ -x "$exe" ] || { echo "build first (cmake --build --preset linux-clang)"; exit 1; }
     rm -rf "$appdir"

@@ -12,7 +12,7 @@ struct Config
     // [Video]
     int frameRate = 30;          // 30 (original), 60, or 0 (uncapped present / 60 Hz sim)
     int hostFpsCap = 0;          // when uncapped: max re-present rate (0 ≈ unlimited)
-    int internalScale = 3;       // EFB resolution multiplier (1 = 640x528)
+    int internalScale = 0;       // EFB multiplier: 0 = Auto from primary display; 1 = 640x528
     int windowWidth = 1280;
     int windowHeight = 720;
     bool windowMaximized = false; // last windowed session was maximized (ignored while fullscreen)
@@ -24,8 +24,8 @@ struct Config
     int anisotropy = 1;          // forced anisotropic filtering (1 = as the game sets it)
     bool asyncShaders = true;    // compile new shaders in the background (no hitches)
     bool gpuThread = true;       // GX processing/rendering on its own thread
-    std::string renderer = "vulkan"; // A7v: always vulkan (legacy d3d11 migrates on load)
-    std::string gpuAdapter;      // optional Vulkan device-name substring; empty = automatic
+    std::string renderer = "d3d11"; // A202: D3D11 product default (Vulkan opt-in SCR_ALLOW_VULKAN=1 only)
+    std::string gpuAdapter;      // DXGI adapter LUID ("luid:HIGH:LOW") or empty = automatic
     bool texturePack = true;     // load Dolphin-format custom textures if present
     std::string texturePackDir;  // empty: <exe>/textures, game/textures, Dolphin's Load/Textures
     // [System]
@@ -125,6 +125,10 @@ bool Config_SaveVideoProfile(const std::string& name, std::string* outPath = nul
 bool Config_LoadVideoProfile(const std::string& name);
 const std::string& Config_Path();
 std::string Config_Text(const Config& c);
+// Auto internal scale from a display size (cover display, clamped 1–4). Bad size → 2.
+int Config_PickInternalScaleFromDisplay(int displayW, int displayH);
+// configured 0 → Auto (display query); else clamp 1–8. Never returns 0.
+int Config_ResolveInternalScale(int configured);
 // Resolve an F1–F12 hotkey name to a virtual-key code (fallback if empty/invalid).
 int Config_HotkeyVk(const std::string& name, int fallbackVk);
 // Canonical F1–F12 name for a virtual-key (or fallback name).

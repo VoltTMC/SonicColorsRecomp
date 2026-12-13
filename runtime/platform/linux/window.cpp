@@ -3,6 +3,7 @@
 #include "../window.h"
 #include "../platform.h"
 #include "../keys.h"
+#include "../sdl_gamepad.h"
 #include "sdl.h"
 #include "../../audio/audio_out.h"
 #include "../../config.h"
@@ -416,8 +417,16 @@ void Window_RunEventLoop()
 {
     Input_ProbeConnectedPads();
     bool cursorShown = false;
+    Uint64 lastPadScan = 0;
     for (;;)
     {
+        // The kernel can re-enumerate a DualShock without SDL posting GAMEPAD_ADDED.
+        const Uint64 now = SDL_GetTicks();
+        if (now - lastPadScan >= 500)
+        {
+            lastPadScan = now;
+            SdlGamepad_Rescan();
+        }
         SDL_Event e;
         if (SDL_WaitEventTimeout(&e, 50))
         {

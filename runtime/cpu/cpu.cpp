@@ -422,8 +422,14 @@ extern "C" double ppc_frsqrte(double val)
     int64_t mantissa = integral & ((1LL << 52) - 1);
     const int64_t sign = integral & (1ULL << 63);
     int64_t exponent = integral & (0x7FFLL << 52);
+    // A zero length has no direction. Gekko returns ±inf here, and the
+    // Newton step the game uses (estimate * estimate * length) is then
+    // 0 * inf. That is the 0x7FC00000 / 0xFFC00000 NaN written into the
+    // character transform, which the collision index later treats as a
+    // pointer. A finite estimate makes the step 0 and leaves a loaded
+    // NaN sentinel (the UI texcoord) alone.
     if (mantissa == 0 && exponent == 0)
-        return sign ? -std::numeric_limits<double>::infinity() : std::numeric_limits<double>::infinity();
+        return 1.0;
     if (exponent == (0x7FFLL << 52))
     {
         if (mantissa == 0)
@@ -448,7 +454,16 @@ extern "C" double ppc_frsqrte(double val)
     const int i = (int)((exponent_lsb | mantissa) >> 37);
     const auto& entry = frsqrte_expected[i / 2048];
     integral |= (int64_t)(entry.m_base + entry.m_dec * (i % 2048)) << 26;
-    return std::bit_cast<double>(integral);
+    const double result = std::bit_cast<double>(integral);
+    // A float denormal length is not exact zero, but its estimate is so
+    // large that the float32 square overflows to inf and the same
+    // multiply becomes a NaN. Normal float inputs stay on the table.
+    const float squared = (float)(result * result);
+    uint32_t sqbits;
+    memcpy(&sqbits, &squared, 4);
+    if (((sqbits >> 23) & 0xFF) == 0xFF)
+        return 1.0;
+    return result;
 }
 
 extern "C" double ppc_fres(double val)

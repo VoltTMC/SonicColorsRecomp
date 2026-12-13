@@ -1,9 +1,11 @@
 // Config_Text / Config_Load roundtrip for Audio (+ a few Video) keys. No game / GUI.
 #include "../../runtime/config.h"
+#include "../../runtime/gx/gfx_backend.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -34,6 +36,23 @@ bool Platform_ReplaceFile(const std::string& from, const std::string& to)
     if (ec) return false;
     fs::remove(from, ec);
     return true;
+}
+static int g_stubDisplayW = 1920, g_stubDisplayH = 1080;
+static bool g_stubDisplayOk = true;
+bool Platform_PrimaryDisplaySize(int& width, int& height)
+{
+    width = g_stubDisplayW;
+    height = g_stubDisplayH;
+    return g_stubDisplayOk && width > 0 && height > 0;
+}
+GfxBackendKind Gfx_ParseBackend(const char* s)
+{
+    if (s && (std::strcmp(s, "vulkan") == 0 || std::strcmp(s, "Vulkan") == 0)) return GfxBackendKind::Vulkan;
+    return GfxBackendKind::D3D11;
+}
+const char* Gfx_BackendName(GfxBackendKind k)
+{
+    return k == GfxBackendKind::Vulkan ? "vulkan" : "d3d11";
 }
 float g_audioVolume = 1.0f;
 float g_speakerVolume = 0.6f;
@@ -240,6 +259,35 @@ int main()
     CHECK(g_config.vsync);
     CHECK(g_config.frameRate == 60);
     CHECK(g_config.anisotropy == 8);
+
+    // Auto (0) pick from display; explicit scales resolve as themselves
+    CHECK(Config_PickInternalScaleFromDisplay(1280, 720) == 2);
+    CHECK(Config_PickInternalScaleFromDisplay(1920, 1080) == 2);   // auto ceiling
+    CHECK(Config_PickInternalScaleFromDisplay(2560, 1440) == 2);
+    CHECK(Config_PickInternalScaleFromDisplay(3840, 2160) == 2);
+    CHECK(Config_PickInternalScaleFromDisplay(800, 600) == 1);
+    CHECK(Config_PickInternalScaleFromDisplay(0, 0) == 2);
+    g_stubDisplayW = 1920;
+    g_stubDisplayH = 1080;
+    g_stubDisplayOk = true;
+    CHECK(Config_ResolveInternalScale(0) == 2);
+    CHECK(Config_ResolveInternalScale(3) == 3);
+    CHECK(Config_ResolveInternalScale(1) == 1);
+    g_stubDisplayOk = false;
+    CHECK(Config_ResolveInternalScale(0) == 2);
+
+    g_config.internalScale = 0;
+    CHECK(Config_Save());
+    g_config = Config{};
+    g_config.internalScale = 7;   // poison before load
+    Config_Load(tmp.string());
+    CHECK(g_config.internalScale == 0);
+    g_config.internalScale = 3;
+    CHECK(Config_Save());
+    g_config = Config{};
+    Config_Load(tmp.string());
+    CHECK(g_config.internalScale == 3);
+
     fs::remove_all(g_userDir, ec);
 
     fs::remove(tmp, ec);

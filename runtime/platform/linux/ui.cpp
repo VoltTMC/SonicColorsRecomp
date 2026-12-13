@@ -24,11 +24,7 @@
 // ---------------------------------------------------------------- ImGui platform backend
 void UiBackend_Init(void* window)
 {
-    // Game overlay → Vulkan; launcher initialises ImGui_ImplSDL3 itself for SDL_Renderer.
-    if (window == Window_Handle())
-        ImGui_ImplSDL3_InitForVulkan((SDL_Window*)window);
-    else
-        ImGui_ImplSDL3_InitForOther((SDL_Window*)window);
+    ImGui_ImplSDL3_InitForD3D((SDL_Window*)window);
     // in game the event loop shows and hides the cursor (platform/linux/window.cpp)
     if (window == Window_Handle()) ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
 }
@@ -132,8 +128,7 @@ void* UiWindow_Create(const char* title, int w, int h)
         w = std::min(w, usable.w * 9 / 10);
         h = std::min(h, usable.h * 9 / 10);
     }
-    // A7v: launcher uses SDL_Renderer (no Vulkan surface on this window).
-    s_launcher = SDL_CreateWindow(title, w, h, SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    s_launcher = SDL_CreateWindow(title, w, h, SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if (!s_launcher) LOG_WARN("launcher: SDL_CreateWindow failed ({})", SDL_GetError());
     else
     {
@@ -190,34 +185,8 @@ bool UiWindow_GetPixelSize(uint32_t& outW, uint32_t& outH)
 
 void UiWindow_Destroy()
 {
-    if (s_launcher)
-    {
-        // A7w: hide before destroy so a lingering mapped surface cannot sit beside the game window.
-        SDL_HideWindow(s_launcher);
-        SDL_DestroyWindow(s_launcher);
-    }
+    if (s_launcher) SDL_DestroyWindow(s_launcher);
     s_launcher = nullptr;
-    // Drain deferred destroy/unmap events so the next game window is the only live surface.
-    SDL_Event e;
-    while (SDL_PollEvent(&e))
-    {
-    }
-    int n = 0;
-    SDL_Window** wins = SDL_GetWindows(&n);
-    if (n > 0)
-    {
-        for (int i = 0; i < n; i++)
-        {
-            int lw = 0, lh = 0, pw = 0, ph = 0;
-            SDL_GetWindowSize(wins[i], &lw, &lh);
-            SDL_GetWindowSizeInPixels(wins[i], &pw, &ph);
-            LOG_WARN("launcher handoff: leftover SDL window id={} title='{}' logical={}x{} pixel={}x{} flags=0x{:x}",
-                     (unsigned)SDL_GetWindowID(wins[i]), SDL_GetWindowTitle(wins[i]), lw, lh, pw, ph,
-                     (unsigned)SDL_GetWindowFlags(wins[i]));
-        }
-    }
-    else
-        LOG_INFO("launcher handoff: no leftover SDL windows");
 }
 
 // ---------------------------------------------------------------- the desktop

@@ -249,6 +249,13 @@ fs::path Platform_DolphinTextureDir()
     return up ? fs::path(up) / "Documents" / "Dolphin Emulator" / "Load" / "Textures" : fs::path();
 }
 
+bool Platform_PrimaryDisplaySize(int& width, int& height)
+{
+    width = GetSystemMetrics(SM_CXSCREEN);
+    height = GetSystemMetrics(SM_CYSCREEN);
+    return width > 0 && height > 0;
+}
+
 bool Platform_ReplaceFile(const std::string& from, const std::string& to)
 {
     auto widen = [](const std::string& s) {

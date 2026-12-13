@@ -2,6 +2,7 @@
 #include "gx_state.h"
 #include "gx_shadow.h"
 #include "gx_dl_replay.h"
+#include "host_vtx_cache.h"
 #include "gfx_native.h"
 #include "../debug/a2b_fifo_archive.h"
 #include "../debug/a2c_scratch_replay.h"
@@ -18,9 +19,17 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <mutex>
 #include <thread>
 #include <vector>
+#if !defined(_WIN32)
+#include <signal.h>
+#include <time.h>
+#include <ucontext.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 GXState g_gx;
 
@@ -185,6 +194,49 @@ void GX_FifoApplyXfImm(uint32_t addr, uint32_t count, const uint8_t* beData)
 void GX_FifoApplyIndexedXf(int array, uint32_t word) { LoadIndexedXF(array, word); }
 
 void Render_Flush();
+void Render_NoteFlushSrc(int src, uint32_t bpReg);
+
+// Only real float words. XF_MATERIAL0/1 (0x100c/0x100d) and the other channel
+// colors are packed RGBA; white (0xFFFFFFFF) has a float exponent of 0xFF and
+// was being discarded, which left lighting and bloom stuck.
+static bool XfAddrHoldsFloat(uint32_t addr)
+{
+    if (addr < 0x0600) return true; // pos / normal / post matrices
+    // Hardware lights: word 3 of each 16-word block is packed RGBA. The rest of
+    // the block is attenuation, position and direction. A non-finite direction
+    // becomes a full-white light in the vertex shader.
+    if (addr < 0x0680)
+        return ((addr - 0x0600) & 15u) >= 4u;
+    if (addr >= 0x1000 + XF_VIEWPORT && addr < 0x1000 + XF_VIEWPORT + 6) return true;
+    if (addr >= 0x1000 + XF_PROJECTION && addr < 0x1000 + XF_PROJECTION + 6) return true;
+    return false;
+}
+
+static bool XfWordBad(uint32_t addr, uint32_t v)
+{
+    return XfAddrHoldsFloat(addr) && ((v >> 23) & 0xFFu) == 0xFFu;
+}
+
+static uint32_t XfKeepWord(uint32_t addr)
+{
+    if (addr < 0x1000) return NativeTransform::WordMem()[addr];
+    if (addr < 0x1100) return NativeTransform::RegWordMem()[addr - 0x1000];
+    return 0;
+}
+
+static void SanitizeXfWords(uint32_t addr, uint32_t count, uint32_t* words)
+{
+    for (uint32_t i = 0; i < count && i < 16; i++)
+    {
+        if (!XfWordBad(addr + i, words[i])) continue;
+        const uint32_t bad = words[i];
+        const uint32_t kept = XfKeepWord(addr + i);
+        words[i] = kept;
+        static uint32_t logs = 0;
+        if (logs++ < 16)
+            LOG_WARN("gx: skipped NaN/Inf XF write at {:04x} word {:08x} kept {:08x}", addr + i, bad, kept);
+    }
+}
 
 static void XfImmWriteHost(uint32_t addr, uint32_t count, const uint32_t* hostWords, bool forced)
 {
@@ -241,6 +293,17 @@ static bool XfImmPayloadIdentical(uint32_t addr, uint32_t count, const uint32_t*
 void GX_ApplyXfImmHost(uint32_t addr, uint32_t count, const uint32_t* hostWords, bool fromTyped)
 {
     if (!hostWords || count == 0) return;
+    uint32_t sanitized[16];
+    bool anyBad = false;
+    const uint32_t n = count > 16 ? 16 : count;
+    for (uint32_t i = 0; i < n; i++)
+        if (XfWordBad(addr + i, hostWords[i])) anyBad = true;
+    if (anyBad)
+    {
+        std::memcpy(sanitized, hostWords, n * sizeof(uint32_t));
+        SanitizeXfWords(addr, n, sanitized);
+        hostWords = sanitized;
+    }
 
     const bool a108 = GfxNative_XfImmFifoBeFuseEnabled();
     const bool prof = GfxNative_ProfEnabled();
@@ -278,6 +341,7 @@ void GX_ApplyXfImmHost(uint32_t addr, uint32_t count, const uint32_t* hostWords,
     if (pending || !flushSkipOk)
     {
         GfxNative_NoteXfImmFlush(false);
+        if (pending) Render_NoteFlushSrc(0, 0);
         const uint64_t tFl = prof ? Platform_PerfCounter() : 0;
         Render_Flush();
         flushNs = nsSince(tFl);
@@ -354,6 +418,7 @@ static void LoadXF(uint32_t addr, uint32_t count, const uint8_t* data)
             hostWords[i] = BE32(data + 4 * i);
     }
     const uint64_t beNs = nsSince(tBe);
+    SanitizeXfWords(addr, count, hostWords);
 
     if (!a108)
     {
@@ -386,6 +451,7 @@ static void LoadXF(uint32_t addr, uint32_t count, const uint8_t* data)
     if (pending || !flushSkipOk)
     {
         GfxNative_NoteXfImmFlush(false);
+        if (pending) Render_NoteFlushSrc(0, 0);
         const uint64_t tFl = prof ? Platform_PerfCounter() : 0;
         Render_Flush();
         flushNs = nsSince(tFl);
@@ -465,6 +531,7 @@ void GX_ExecuteIndexedXfResolved(const GfxNativeIndexedXfCmd& cmd)
                 hostWords[i] = BE32(src + 4 * i);
         }
         guestNs = nsSince(tGuest0);
+        SanitizeXfWords(addr, size, hostWords);
         // A179: A107 parity — identical payload ⇒ no Flush / WriteWords / OnXF even with
         // pending geometry (sealed draws already observe the same XF bytes).
         if (a179Ident && applyOpt && XfImmPayloadIdentical(addr, size, hostWords))
@@ -487,6 +554,7 @@ void GX_ExecuteIndexedXfResolved(const GfxNativeIndexedXfCmd& cmd)
     else
     {
         const uint64_t tFlush = prof ? Platform_PerfCounter() : 0;
+        if (Render_HasPendingDraw()) Render_NoteFlushSrc(0, 0);
         Render_SetFlushOriginIndexedXf(true);
         Render_Flush();
         Render_SetFlushOriginIndexedXf(false);
@@ -510,6 +578,7 @@ void GX_ExecuteIndexedXfResolved(const GfxNativeIndexedXfCmd& cmd)
         }
         for (uint32_t i = 12; i < size; i++)
             hostWords[i] = BE32(src + 4 * i);
+        SanitizeXfWords(addr, size, hostWords);
         payloadChanged = NativeTransform::WriteWords(addr, size, hostWords);
         A3u_NotePlayerXfRow(addr, size);
         payloadChanged = true;
@@ -780,6 +849,7 @@ static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList, uint64
             pos += 1;
             continue;
         case 0x48:   // invalidate vertex cache
+            HostVtxCache_Clear();
             cases++;
             pos += 1;
             continue;
@@ -986,9 +1056,94 @@ static PlatformEvent* s_cpuWake;
 static std::mutex s_gpuLock;                    // held while the GPU executes commands
 static bool s_threadStarted = false;
 
+static constexpr uint32_t kGxSlots = 2048;
+static std::atomic<uint32_t> s_gxSampleN{ 0 };
+static std::atomic<uintptr_t> s_gxSampleIp[kGxSlots];
+static std::atomic<uint32_t> s_gxSampleCnt[kGxSlots];
+
+#if !defined(_WIN32)
+static void GxSampleSig(int, siginfo_t*, void* ucp)
+{
+    auto* uc = static_cast<ucontext_t*>(ucp);
+    uintptr_t ip = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
+    uint32_t i = (uint32_t)(ip * 0x9E3779B1u) & (kGxSlots - 1);
+    for (int n = 0; n < 16; n++)
+    {
+        uintptr_t cur = s_gxSampleIp[i].load(std::memory_order_relaxed);
+        if (cur == 0)
+        {
+            if (s_gxSampleIp[i].compare_exchange_strong(cur, ip, std::memory_order_relaxed))
+                cur = ip;
+        }
+        if (cur == ip)
+        {
+            s_gxSampleCnt[i].fetch_add(1, std::memory_order_relaxed);
+            s_gxSampleN.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        i = (i + 1) & (kGxSlots - 1);
+    }
+}
+
+static void StartGxSampler()
+{
+    static int once = 0;
+    if (once) return;
+    once = 1;
+    const char* e = std::getenv("SCR_A142_SAMPLE");
+    if (!e || !e[0] || e[0] == '0') return;
+    struct sigaction sa{};
+    sa.sa_sigaction = GxSampleSig;
+    sa.sa_flags = SA_SIGINFO;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGUSR1, &sa, nullptr);
+    struct sigevent sev{};
+    sev.sigev_notify = SIGEV_THREAD_ID;
+    sev.sigev_signo = SIGUSR1;
+    sev._sigev_un._tid = (pid_t)syscall(SYS_gettid);
+    timer_t timer{};
+    if (timer_create(CLOCK_THREAD_CPUTIME_ID, &sev, &timer) != 0) return;
+    struct itimerspec its{};
+    its.it_interval.tv_nsec = 2000000;
+    its.it_value.tv_nsec = 2000000;
+    timer_settime(timer, 0, &its, nullptr);
+}
+#else
+static void StartGxSampler() {}
+#endif
+
+void GxCpuSample_Dump(uint32_t draws)
+{
+    const uint32_t hits = s_gxSampleN.exchange(0);
+    if (!hits) return;
+    struct Row { uintptr_t ip; uint32_t n; };
+    Row top[24]{};
+    for (uint32_t i = 0; i < kGxSlots; i++)
+    {
+        const uint32_t n = s_gxSampleCnt[i].exchange(0);
+        const uintptr_t ip = s_gxSampleIp[i].exchange(0);
+        if (!n || !ip) continue;
+        for (int t = 0; t < 24; t++)
+        {
+            if (n > top[t].n)
+            {
+                for (int j = 23; j > t; j--) top[j] = top[j - 1];
+                top[t] = { ip, n };
+                break;
+            }
+        }
+    }
+    std::ofstream out("/tmp/gx_samples.txt", std::ios::app);
+    if (!out) return;
+    out << "window draws " << draws << " hits " << hits << "\n";
+    for (const auto& r : top)
+        if (r.n) out << std::hex << r.ip << std::dec << " " << r.n << "\n";
+}
+
 static void GpuThread()
 {
     Thread_SetName("GX");
+    StartGxSampler();
     { void Crash_SetGxThread(); Crash_SetGxThread(); }
     for (;;)
     {

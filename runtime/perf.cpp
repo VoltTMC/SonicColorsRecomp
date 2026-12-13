@@ -1,12 +1,14 @@
 #include "perf.h"
 #include "log.h"
 #include <ctime>
+#if !defined(_WIN32)
 #include <csignal>
 #include <ucontext.h>
 #include <time.h>
 #include <unistd.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
+#endif
 #include <fstream>
 #include "platform/platform.h"
 #include "game_addrs.h"
@@ -16,6 +18,9 @@
 #include "cpu/ppc_context.h"
 #include "gx/video.h"
 #include "gx/gx_state.h"
+#include "gx/host_vtx_cache.h"
+#include "gx/vertex_loader.h"
+#include "gx/gfx_native.h"
 #include "audio/music_mod.h"
 #include "debug/a1_xf_capture.h"
 #include "debug/a1b_pose_capture.h"
@@ -49,8 +54,16 @@ namespace ppc { PPC_GEN_FUNC(fn_803E19B0); }
 
 // Set while FrameLoopWait runs under --frame-rate 0 so VIGetRetraceCount can
 // satisfy the EQ spin immediately (see hle_os.cpp).
-static thread_local bool s_uncappedFrameWait = false;
-bool Perf_UncappedFrameWaitActive() { return s_uncappedFrameWait; }
+// Guest fibers share one host thread, so a plain thread_local bool stays set
+// after FrameLoopWait switches to another fiber. Those fibers then skip
+// VIWaitNextRetrace and spin instead of sleeping, and the frame thread
+// never runs again. Under Wine that switch happens; the native build
+// usually leaves the frame thread on the CPU for the whole wait.
+static thread_local GuestThread* s_uncappedThread = nullptr;
+bool Perf_UncappedFrameWaitActive()
+{
+    return s_uncappedThread && s_uncappedThread == g_curThread;
+}
 
 static std::atomic<int> s_hostFpsCap{ 0 };
 static uint64_t s_nextSimDeadline = 0;
@@ -206,9 +219,9 @@ PPC_OVERRIDE(FrameLoopWait)
         ctx.r[0] = s0; ctx.r[3] = s3; ctx.r[4] = s4; ctx.r[5] = s5; ctx.r[6] = s6;
     }
     Perf_OnGuestFrameBegin();
-    s_uncappedFrameWait = (w == 0);
+    s_uncappedThread = (w == 0) ? g_curThread : nullptr;
     PPC_ORIGINAL(FrameLoopWait);
-    s_uncappedFrameWait = false;
+    s_uncappedThread = nullptr;
     MusicMod_Tick();
     if (w == 0)
         PaceUncappedHost(ctx, base);
@@ -291,6 +304,7 @@ void SampleInto(SampleSlot* table, uintptr_t ip)
     }
 }
 
+#if !defined(_WIN32)
 void SampleHandler(int, siginfo_t*, void* ucp)
 {
     if (!g_sampleThread) return;
@@ -340,6 +354,9 @@ void StartGuestSampler()
     if (setitimer(ITIMER_PROF, &it, nullptr) != 0) return;
     LOG_INFO("A142: SIGPROF sampler on (5 ms process CPU)");
 }
+#else
+void StartGuestSampler() {}
+#endif
 } // namespace
 
 void Perf_MarkGuestThread() { g_sampleThread = pthread_self(); }
@@ -754,6 +771,7 @@ void Perf_LogStatus(double secs)
     double guestHz = guestN * inv;       // simulation steps (FrameLoopWait)
     double presentHz = presentN * inv;   // all Present() including re-presents
     double xfbHz = xfbN * inv;           // guest XFB copies
+    Render_NotePlaybackRate((float)xfbHz, Perf_LastXfbDraws());
     double uniquePresHz = uniquePresN * inv; // first Present per XFB only
     double repeatHz = repeatN * inv;
     // guestN begins counted this window; gap samples are N-1 ≈ N for large N
@@ -911,7 +929,8 @@ void Perf_LogStatus(double secs)
         }
         if (out)
         {
-            out << "hits " << g_sampleHits.load() << " other " << g_otherHits.load() << "\n";
+            out << "window draws " << s_lastXfbDraws.load() << " hits " << g_sampleHits.load()
+                << " other " << g_otherHits.load() << "\n";
             for (const auto& r : top)
                 if (r.n) out << std::hex << r.ip << std::dec << " " << r.n << "\n";
             Row otop[kTop]{};
@@ -952,12 +971,27 @@ void Perf_LogStatus(double secs)
             out << "gap-top hits " << g_gapHits.load() << "\n";
             for (const auto& r : gtop)
                 if (r.n) out << std::hex << r.ip << std::dec << " " << r.n << "\n";
+            for (auto& s : g_samples) { s.n.store(0); s.ip.store(0); }
+            for (auto& s : g_otherSamples) { s.n.store(0); s.ip.store(0); }
+            for (auto& s : g_gapSamples) { s.n.store(0); s.ip.store(0); }
+            g_sampleHits.store(0);
+            g_otherHits.store(0);
+            g_gapHits.store(0);
+            GxCpuSample_Dump(s_lastXfbDraws.load());
         }
     }
     if (presentN && (presentPrepNs || presentCallNs))
     {
         LOG_INFO("perf: present_split prep {:.2f} ms + Present() {:.2f} ms (n={})",
                  (presentPrepNs * nsToMs) / presentN, (presentCallNs * nsToMs) / presentN, presentN);
+    }
+    {
+        uint64_t vHits = 0, vMiss = 0, vBytes = 0, vEvict = 0;
+        HostVtxCache_Take(vHits, vMiss, vBytes, vEvict);
+        const uint64_t vN = vHits + vMiss;
+        if (vN)
+            LOG_INFO("perf: host_vtx_cache hits {} misses {} hitPct {:.1f} bytes {} evict {}",
+                     vHits, vMiss, 100.0 * (double)vHits / (double)vN, vBytes, vEvict);
     }
     {
         static int frameProf = -1;
@@ -968,15 +1002,45 @@ void Perf_LogStatus(double secs)
         }
         if (frameProf)
         {
-            uint64_t flushNs = 0, xfNs = 0, prepNs = 0, flushN = 0, dixN = 0;
-            Render_FrameProfGet(&flushNs, &xfNs, &prepNs, &flushN, &dixN, true);
+            uint64_t flushNs = 0, xfNs = 0, prepNs = 0, flushN = 0, dixN = 0, decodeNs = 0;
+            Render_FrameProfGet(&flushNs, &xfNs, &prepNs, &flushN, &dixN, true, &decodeNs);
             RenderSubmitProf sub{};
             Render_SubmitProfGet(&sub);
             Render_SubmitProfReset();
             const double xfb = xfbN ? (double)xfbN : 1.0;
-            LOG_INFO("perf: frame_flush {:.2f} ms/xfb (prep {:.2f} xf {:.2f}) flushes {:.0f} dix {:.0f} "
+            uint64_t srcXf = 0, srcBp = 0;
+            uint32_t topReg[3]{}, topN[3]{};
+            Render_FlushSrcStats(srcXf, srcBp, topReg, topN, true);
+            if (srcXf || srcBp)
+                LOG_INFO("perf: flush_src xf {} bp {} bpReg {:02x}:{} {:02x}:{} {:02x}:{}",
+                         srcXf, srcBp, topReg[0], topN[0], topReg[1], topN[1], topReg[2], topN[2]);
+            uint64_t s16v = 0, slowv = 0, k0[3]{}, k1[3]{}, kv[3]{};
+            uint32_t kwhy[3]{};
+            if (GfxNative_DecodeProfEnabled())
+            {
+                const GfxNativeStats& st = GfxNative_Stats();
+                static uint64_t prevCat[8]{};
+                const int nCat = (int)GfxDecodeCat::Count;
+                uint64_t dcat[8]{};
+                for (int i = 0; i < nCat && i < 8; i++)
+                {
+                    dcat[i] = st.catNs[i] - prevCat[i];
+                    prevCat[i] = st.catNs[i];
+                }
+                LOG_INFO("perf: gx_cat cp {:.2f} xfImm {:.2f} xfIdx {:.2f} bp {:.2f} dl {:.2f} draw {:.2f} disp {:.2f} ms",
+                         dcat[0] / 1e6, dcat[1] / 1e6, dcat[2] / 1e6, dcat[3] / 1e6, dcat[4] / 1e6, dcat[5] / 1e6,
+                         dcat[6] / 1e6);
+            }
+            VertexLoader_SlowLayoutTake(s16v, slowv, k0, k1, kwhy, kv);
+            if (s16v || slowv)
+                LOG_INFO("perf: vtx_path s16 {} slow {} top {:08x}:{:016x}/{:016x}/{} "
+                         "{:08x}:{:016x}/{:016x}/{} {:08x}:{:016x}/{:016x}/{}",
+                         s16v, slowv, kwhy[0], k0[0], k1[0], kv[0], kwhy[1], k0[1], k1[1], kv[1], kwhy[2],
+                         k0[2], k1[2], kv[2]);
+            LOG_INFO("perf: frame_flush {:.2f} ms/xfb (prep {:.2f} xf {:.2f}) decode {:.2f} flushes {:.0f} dix {:.0f} "
                      "map {:.2f} ms x{} xfUp {} bind {}/{} cb {}/{} tex {}",
                      (flushNs * nsToMs) / xfb, (prepNs * nsToMs) / xfb, (xfNs * nsToMs) / xfb,
+                     (decodeNs * nsToMs) / xfb,
                      flushN / xfb, dixN / xfb, (sub.mapNs * nsToMs) / xfb, sub.mapN,
                      sub.xfUploadN, sub.bindCalls, sub.bindSkipped, sub.cbUploadN, sub.cbSkipN,
                      sub.texLookupN);

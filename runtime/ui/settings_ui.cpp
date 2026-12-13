@@ -26,6 +26,7 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <filesystem>
 #include <format>
 #include <mutex>
@@ -58,7 +59,7 @@ void ApplyLive()
     // Re-apply fullscreen so exclusive↔borderless mode changes take effect live.
     Video_SetFullscreen(g_config.fullscreen);
     Video_SetWindowSize(g_config.windowWidth, g_config.windowHeight);
-    Renderer_ResetSamplers();      // anisotropy → VkGx_ResetSamplers
+    Renderer_ResetSamplers();      // anisotropy (D3D11 + Vulkan)
     if (VkGx_IsActive())
     {
         std::string err;
@@ -129,6 +130,10 @@ void VideoTab(SettingsHost host)
     ImGui::SeparatorText("Quick presets");
     {
         // Match by the knobs a preset owns (does not touch frame rate / window size).
+        auto isLow = [&] {
+            return c.internalScale == 1 && c.anisotropy == 1 && c.asyncShaders && c.gpuThread &&
+                   !c.vsync && !c.integerScale;
+        };
         auto isPerf = [&] {
             return c.internalScale == 2 && c.anisotropy == 1 && c.asyncShaders && c.gpuThread &&
                    !c.vsync && !c.integerScale;
@@ -141,16 +146,25 @@ void VideoTab(SettingsHost host)
             return c.internalScale == 4 && c.anisotropy == 16 && c.asyncShaders && c.gpuThread &&
                    c.vsync && !c.integerScale;
         };
-        int cur = isPerf() ? 0 : isBalanced() ? 1 : isQuality() ? 2 : 3;
-        const char* names[] = { "Performance", "Balanced", "Quality", "Custom" };
+        int cur = isLow() ? 0 : isPerf() ? 1 : isBalanced() ? 2 : isQuality() ? 3 : 4;
+        const char* names[] = { "Low-end", "Performance", "Balanced", "Quality", "Custom" };
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
         if (ImGui::BeginCombo("Graphics preset", names[cur]))
         {
-            for (int i = 0; i < 3; i++)
+            for (int i = 0; i < 4; i++)
             {
                 if (ImGui::Selectable(names[i], i == cur) && i != cur)
                 {
                     if (i == 0)
+                    {
+                        c.internalScale = 1;
+                        c.anisotropy = 1;
+                        c.asyncShaders = true;
+                        c.gpuThread = true;
+                        c.vsync = false;
+                        c.integerScale = false;
+                    }
+                    else if (i == 1)
                     {
                         c.internalScale = 2;
                         c.anisotropy = 1;
@@ -159,7 +173,7 @@ void VideoTab(SettingsHost host)
                         c.vsync = false;
                         c.integerScale = false;
                     }
-                    else if (i == 1)
+                    else if (i == 2)
                     {
                         c.internalScale = 3;
                         c.anisotropy = 4;
@@ -258,14 +272,16 @@ void VideoTab(SettingsHost host)
 
     ImGui::SeparatorText("Rendering");
     {
-        // A7v: Vulkan is the only renderer.
-        if (c.renderer != "vulkan")
+        // A202: D3D11 is the product renderer (DX11 heavy TR perf). Vulkan is not offered.
+        int cur = 0;
+        const int ids[] = { 0 };
+        const char* names[] = { "D3D11 (DXVK on Linux)" };
+        if (Combo(host, "Renderer", cur, ids, names, 1, true,
+                  "D3D11 is the only product GPU path (Linux: DXVK). Applied on next game start."))
         {
-            c.renderer = "vulkan";
+            c.renderer = "d3d11";
             Changed(host, true);
         }
-        ImGui::TextUnformatted("Renderer: Vulkan");
-        Help("Native Vulkan is the only supported GPU path. Legacy D3D11 settings migrate automatically.");
     }
     const int fps[] = { 30, 60, 0 };
     const char* fpsNames[] = { "30 (original)", "60", "Uncapped" };
@@ -285,10 +301,19 @@ void VideoTab(SettingsHost host)
             Changed(host, false);
         }
     }
-    const int scales[] = { 1, 2, 3, 4, 5, 6 };
-    const char* scaleNames[] = { "1x (640 x 528)", "2x (1280 x 1056)", "3x (1920 x 1584)", "4x (2560 x 2112)", "5x (3200 x 2640)", "6x (3840 x 3168)" };
-    if (Combo(host, "Internal resolution", c.internalScale, scales, scaleNames, 6, true, "Resolution the game is rendered at."))
-        Changed(host, true);
+    {
+        const int autoScale = Config_ResolveInternalScale(0);
+        static char autoName[64];
+        std::snprintf(autoName, sizeof(autoName), "Auto (%dx · %d x %d)", autoScale, 640 * autoScale,
+                      528 * autoScale);
+        const int scales[] = { 0, 1, 2, 3, 4, 5, 6 };
+        const char* scaleNames[] = { autoName, "1x (640 x 528)", "2x (1280 x 1056)", "3x (1920 x 1584)",
+                                     "4x (2560 x 2112)", "5x (3200 x 2640)", "6x (3840 x 3168)" };
+        if (Combo(host, "Internal resolution", c.internalScale, scales, scaleNames, 7, true,
+                  "Auto matches the primary display (capped at 2x for playability). "
+                  "Use Balanced/Quality or a fixed multiple for sharper EFB."))
+            Changed(host, true);
+    }
     const int anis[] = { 1, 2, 4, 8, 16 };
     const char* anisNames[] = { "Off (as the game sets it)", "2x", "4x", "8x", "16x" };
     if (Combo(host, "Anisotropic filtering", c.anisotropy, anis, anisNames, 5, false, "Sharper textures at grazing angles."))
@@ -334,8 +359,8 @@ void VideoTab(SettingsHost host)
             }
             ImGui::EndCombo();
         }
-        Help("Optional Vulkan device-name substring for next start. Leave Automatic, or set "
-             "SCR_VK_DEVICE= for a one-shot preference. Legacy DXGI LUID values are ignored.");
+        Help("Select which DXGI/DXVK adapter the game uses (next start). "
+             "Automatic picks the default adapter.");
     }
     Check(host, "Compile shaders in the background", c.asyncShaders, false,
           "Avoids hitches when new effects appear; an object may then show up a frame late.");

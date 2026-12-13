@@ -245,6 +245,19 @@ fs::path Platform_DolphinTextureDir()
     return candidates[0];
 }
 
+bool Platform_PrimaryDisplaySize(int& width, int& height)
+{
+    width = height = 0;
+    if (!SDL_WasInit(SDL_INIT_VIDEO) && !SDL_InitSubSystem(SDL_INIT_VIDEO)) return false;
+    const SDL_DisplayID id = SDL_GetPrimaryDisplay();
+    if (!id) return false;
+    const SDL_DisplayMode* mode = SDL_GetDesktopDisplayMode(id);
+    if (!mode || mode->w <= 0 || mode->h <= 0) return false;
+    width = mode->w;
+    height = mode->h;
+    return true;
+}
+
 bool Platform_ReplaceFile(const std::string& from, const std::string& to) { return rename(from.c_str(), to.c_str()) == 0; }
 
 // Platform_RunProcess lives in runtime/platform/run_process.cpp

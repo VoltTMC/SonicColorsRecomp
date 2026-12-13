@@ -4,6 +4,7 @@
 // hoisted out of the vertex loop into small specialised readers. A7i shares the
 // same fetch/convert path; only the per-vertex write target differs.
 #include "vertex_loader.h"
+#include "host_vtx_cache.h"
 #include "gfx_native.h"
 #include "../kernel/memory.h"
 #include "../render/native_vertex_layout.h"
@@ -543,12 +544,416 @@ void VertexLoader_CaptureInputSnapshot(int vat, const VertexLayout& layout,
                                                 NativeTransform::Reg(XF_MATINDEX_B), out);
 }
 
-void VertexLoader_Decode(const NativeVertex::InputSnapshot& in, const uint8_t* src, uint32_t count,
-                         HostVertex* out, std::vector<uint8_t>& skip)
+static bool HostDecodeFastEnabled()
+{
+    static int s = -1;
+    if (s < 0)
+    {
+        const char* e = std::getenv("SCR_D3D11_HOST_DECODE_FAST");
+        s = (e && e[0] && e[0] != '0') ? 1 : 0;
+    }
+    return s != 0;
+}
+
+static void ReadCompsFast(uint32_t fmt, uint32_t n, const uint8_t* p, float* out, float scale)
+{
+    for (uint32_t i = 0; i < n; i++)
+    {
+        switch (fmt)
+        {
+        case 0: out[i] = (float)p[i] * scale; break;
+        case 1: out[i] = (float)(int8_t)p[i] * scale; break;
+        case 2: out[i] = (float)BE16(p + 2 * i) * scale; break;
+        case 3: out[i] = (float)(int16_t)BE16(p + 2 * i) * scale; break;
+        default: out[i] = BEF(p + 4 * i); break;
+        }
+    }
+}
+
+static bool HostDecodeFastOk(const VertexLayout& l)
+{
+    auto typeOk = [](uint8_t t) { return t <= 3; };
+    if (!typeOk(l.pos) || (l.pos && l.posFmt > 4)) return false;
+    if (!typeOk(l.nrm) || l.nrmCnt || (l.nrm && l.nrmFmt > 4)) return false;
+    for (int i = 0; i < 2; i++)
+        if (!typeOk(l.col[i]) || (l.col[i] && l.colFmt[i] > 5)) return false;
+    for (int i = 0; i < 8; i++)
+        if (!typeOk(l.tex[i]) || (l.tex[i] && l.texFmt[i] > 4)) return false;
+    return true;
+}
+
+bool VertexLoader_DecodeHostFast(const NativeVertex::InputSnapshot& in, const uint8_t* src, uint32_t count,
+                                 HostVertex* out, std::vector<uint8_t>& skip)
+{
+    const VertexLayout& l = in.layout;
+    if (!HostDecodeFastOk(l) || (count && (!src || !out))) return false;
+
+    const uint8_t* defMtx = in.defaultMtx;
+    Array arr[12];
+    for (int i = 0; i < 12; i++)
+    {
+        arr[i].base = PhysPtr(in.arrayBaseEa[i]);
+        arr[i].stride = in.arrayStride[i];
+    }
+    const float posScale = (l.posFmt < 4) ? 1.0f / (float)(1u << l.posShift) : 1.0f;
+    const float nrmScale = (l.nrmFmt <= 1) ? 1.0f / 64.0f : (l.nrmFmt < 4 ? 1.0f / 16384.0f : 1.0f);
+    const uint32_t posN = l.posCnt ? 3u : 2u;
+    const uint32_t posSize = kCompSize[l.posFmt] * posN;
+    const uint32_t nrmSize = kCompSize[l.nrmFmt] * 3u;
+    float texScale[8];
+    uint32_t texN[8], texSize[8];
+    int numTex = 0;
+    int texSlot[8];
+    for (int t = 0; t < 8; t++)
+    {
+        if (!l.tex[t]) continue;
+        texSlot[numTex++] = t;
+        texN[t] = l.texCnt[t] ? 2u : 1u;
+        texScale[t] = (l.texFmt[t] < 4) ? 1.0f / (float)(1u << l.texShift[t]) : 1.0f;
+        texSize[t] = kCompSize[l.texFmt[t]] * texN[t];
+    }
+    const bool anyTexMtx = l.texMtxIdx[0] | l.texMtxIdx[1] | l.texMtxIdx[2] | l.texMtxIdx[3] |
+                           l.texMtxIdx[4] | l.texMtxIdx[5] | l.texMtxIdx[6] | l.texMtxIdx[7];
+    const bool posIndexed = l.pos >= 2;
+    if (posIndexed) skip.assign(count, 0);
+    else skip.clear();
+    const uint32_t defMtx0 = defMtx[0] | (defMtx[1] << 8) | (defMtx[2] << 16) | (defMtx[3] << 24);
+    const uint32_t defMtx1 = defMtx[4] | (defMtx[5] << 8) | (defMtx[6] << 16) | (defMtx[7] << 24);
+
+    const uint8_t* s = src;
+    for (uint32_t v = 0; v < count; v++)
+    {
+        HostVertex& cur = out[v];
+        if (l.posMtxIdx || anyTexMtx)
+        {
+            uint8_t mtx[9];
+            memcpy(mtx, defMtx, 9);
+            if (l.posMtxIdx) mtx[0] = *s++ & 63;
+            for (int i = 0; i < 8; i++)
+                if (l.texMtxIdx[i]) mtx[1 + i] = *s++ & 63;
+            cur.mtx[0] = mtx[0] | (mtx[1] << 8) | (mtx[2] << 16) | (mtx[3] << 24);
+            cur.mtx[1] = mtx[4] | (mtx[5] << 8) | (mtx[6] << 16) | (mtx[7] << 24);
+            cur.mtx[2] = mtx[8];
+        }
+        else
+        {
+            cur.mtx[0] = defMtx0;
+            cur.mtx[1] = defMtx1;
+            cur.mtx[2] = defMtx[8];
+        }
+
+        bool nullIdx = false;
+        if (l.pos)
+        {
+            const uint8_t* p = Fetch(l.pos, s, arr[0], posSize, &nullIdx);
+            float pos[3];
+            ReadCompsFast(l.posFmt, posN, p, pos, posScale);
+            if (posN == 2) pos[2] = 0.0f;
+            cur.pos[0] = pos[0];
+            cur.pos[1] = pos[1];
+            cur.pos[2] = pos[2];
+            if (nullIdx && posIndexed) skip[v] = 1;
+        }
+
+        if (l.nrm)
+        {
+            float nrm[3];
+            if (l.nrm == 1)
+            {
+                const uint8_t* p = s;
+                s += nrmSize;
+                ReadCompsFast(l.nrmFmt, 3, p, nrm, nrmScale);
+            }
+            else
+            {
+                uint32_t idx;
+                if (l.nrm == 2) idx = *s++;
+                else
+                {
+                    idx = BE16(s);
+                    s += 2;
+                }
+                ReadCompsFast(l.nrmFmt, 3, arr[1].base + idx * arr[1].stride, nrm, nrmScale);
+            }
+            cur.nrm[0] = nrm[0];
+            cur.nrm[1] = nrm[1];
+            cur.nrm[2] = nrm[2];
+        }
+
+        for (int c = 0; c < 2; c++)
+        {
+            if (l.col[c])
+            {
+                bool dummy = false;
+                const uint8_t* p = Fetch(l.col[c], s, arr[2 + c], kColorSize[l.colFmt[c]], &dummy);
+                cur.col[c] = ReadColor(p, l.colFmt[c]);
+            }
+            else
+                cur.col[c] = 0xFFFFFFFFu;
+        }
+
+        for (int k = 0; k < numTex; k++)
+        {
+            int t = texSlot[k];
+            bool dummy = false;
+            const uint8_t* p = Fetch(l.tex[t], s, arr[4 + t], texSize[t], &dummy);
+            float uv[2];
+            ReadCompsFast(l.texFmt[t], texN[t], p, uv, texScale[t]);
+            if (texN[t] == 1) uv[1] = 0.0f;
+            cur.tex[t][0] = uv[0];
+            cur.tex[t][1] = uv[1];
+        }
+    }
+    return true;
+}
+
+static inline void LoadS16(const uint8_t* p, float* o, uint32_t n, float scale)
+{
+    for (uint32_t i = 0; i < n; i++)
+        o[i] = (float)(int16_t)BE16(p + 2 * i) * scale;
+}
+
+// Monomorphic s16 path. The generic decoder calls ReadComps through a function
+// pointer per attribute; Tropical Resort's positions, normals, and UVs are s16.
+static bool VertexLoader_DecodeHostS16(const NativeVertex::InputSnapshot& in, const uint8_t* src,
+                                       uint32_t count, HostVertex* out, std::vector<uint8_t>& skip)
+{
+    const VertexLayout& l = in.layout;
+    if (!l.pos || l.posFmt != 3 || l.nrmCnt) return false;
+    if (l.nrm && l.nrmFmt != 3) return false;
+    for (int t = 0; t < 8; t++)
+        if (l.tex[t] && l.texFmt[t] != 3) return false;
+    if (count && (!src || !out)) return false;
+
+    const uint8_t* defMtx = in.defaultMtx;
+    Array arr[12];
+    for (int i = 0; i < 12; i++)
+    {
+        arr[i].base = PhysPtr(in.arrayBaseEa[i]);
+        arr[i].stride = in.arrayStride[i];
+    }
+    const float posScale = 1.0f / (float)(1u << l.posShift);
+    const float nrmScale = 1.0f / 16384.0f;
+    const uint32_t posN = l.posCnt ? 3u : 2u;
+    const uint32_t posSize = 2u * posN;
+    float texScale[8];
+    uint32_t texN[8], texSize[8];
+    int numTex = 0;
+    int texSlot[8];
+    for (int t = 0; t < 8; t++)
+    {
+        if (!l.tex[t]) continue;
+        texSlot[numTex++] = t;
+        texN[t] = l.texCnt[t] ? 2u : 1u;
+        texScale[t] = 1.0f / (float)(1u << l.texShift[t]);
+        texSize[t] = 2u * texN[t];
+    }
+    const bool anyTexMtx = l.texMtxIdx[0] | l.texMtxIdx[1] | l.texMtxIdx[2] | l.texMtxIdx[3] |
+                           l.texMtxIdx[4] | l.texMtxIdx[5] | l.texMtxIdx[6] | l.texMtxIdx[7];
+    const bool posIndexed = l.pos >= 2;
+    if (posIndexed) skip.assign(count, 0);
+    else skip.clear();
+    const uint32_t defMtx0 = defMtx[0] | (defMtx[1] << 8) | (defMtx[2] << 16) | (defMtx[3] << 24);
+    const uint32_t defMtx1 = defMtx[4] | (defMtx[5] << 8) | (defMtx[6] << 16) | (defMtx[7] << 24);
+    const uint8_t* s = src;
+    for (uint32_t v = 0; v < count; v++)
+    {
+        HostVertex& cur = out[v];
+        if (l.posMtxIdx || anyTexMtx)
+        {
+            uint8_t mtx[9];
+            memcpy(mtx, defMtx, 9);
+            if (l.posMtxIdx) mtx[0] = *s++ & 63;
+            for (int i = 0; i < 8; i++)
+                if (l.texMtxIdx[i]) mtx[1 + i] = *s++ & 63;
+            cur.mtx[0] = mtx[0] | (mtx[1] << 8) | (mtx[2] << 16) | (mtx[3] << 24);
+            cur.mtx[1] = mtx[4] | (mtx[5] << 8) | (mtx[6] << 16) | (mtx[7] << 24);
+            cur.mtx[2] = mtx[8];
+        }
+        else
+        {
+            cur.mtx[0] = defMtx0;
+            cur.mtx[1] = defMtx1;
+            cur.mtx[2] = defMtx[8];
+        }
+        bool nullIdx = false;
+        const uint8_t* pp = Fetch(l.pos, s, arr[0], posSize, &nullIdx);
+        float pos[3];
+        LoadS16(pp, pos, posN, posScale);
+        if (posN == 2) pos[2] = 0.0f;
+        cur.pos[0] = pos[0];
+        cur.pos[1] = pos[1];
+        cur.pos[2] = pos[2];
+        if (nullIdx && posIndexed) skip[v] = 1;
+        if (l.nrm)
+        {
+            float nrm[3];
+            if (l.nrm == 1)
+            {
+                LoadS16(s, nrm, 3, nrmScale);
+                s += 6;
+            }
+            else
+            {
+            uint32_t idx;
+            if (l.nrm == 2) idx = *s++;
+            else
+            {
+                idx = BE16(s);
+                s += 2;
+            }
+            LoadS16(arr[1].base + idx * arr[1].stride, nrm, 3, nrmScale);
+            }
+            cur.nrm[0] = nrm[0];
+            cur.nrm[1] = nrm[1];
+            cur.nrm[2] = nrm[2];
+        }
+        for (int c = 0; c < 2; c++)
+        {
+            if (l.col[c])
+            {
+                bool dummy = false;
+                const uint8_t* pc = Fetch(l.col[c], s, arr[2 + c], kColorSize[l.colFmt[c]], &dummy);
+                cur.col[c] = ReadColor(pc, l.colFmt[c]);
+            }
+            else
+                cur.col[c] = 0xFFFFFFFFu;
+        }
+        for (int k = 0; k < numTex; k++)
+        {
+            const int t = texSlot[k];
+            bool dummy = false;
+            const uint8_t* pt = Fetch(l.tex[t], s, arr[4 + t], texSize[t], &dummy);
+            float uv[2];
+            LoadS16(pt, uv, texN[t], texScale[t]);
+            if (texN[t] == 1) uv[1] = 0.0f;
+            cur.tex[t][0] = uv[0];
+            cur.tex[t][1] = uv[1];
+        }
+    }
+    return true;
+}
+
+void VertexLoader_DecodeHostSlow(const NativeVertex::InputSnapshot& in, const uint8_t* src, uint32_t count,
+                                 HostVertex* out, std::vector<uint8_t>& skip)
 {
     HostSink sink;
     sink.out = out;
     DecodeInto(in, src, count, sink, skip);
+}
+
+static uint64_t s_s16Verts = 0, s_slowVerts = 0;
+static uint64_t s_slowK0[8], s_slowK1[8], s_slowV[8];
+static uint32_t s_slowWhy[8];
+
+static void PackSlowLayout(const VertexLayout& l, uint64_t& k0, uint64_t& k1, uint32_t& why)
+{
+    why = 0;
+    if (!l.pos) why |= 1;
+    if (l.posFmt != 3) why |= 2;
+    if (l.nrmCnt) why |= 4;
+    if (l.nrm && l.nrmFmt != 3) why |= 8;
+    k0 = (uint64_t)l.pos | ((uint64_t)l.posFmt << 4) | ((uint64_t)l.posCnt << 7) |
+         ((uint64_t)l.posMtxIdx << 8) | ((uint64_t)l.nrm << 12) | ((uint64_t)l.nrmFmt << 16) |
+         ((uint64_t)l.nrmCnt << 19) | ((uint64_t)l.nrmIndex3 << 20) | ((uint64_t)l.col[0] << 24) |
+         ((uint64_t)l.colFmt[0] << 28) | ((uint64_t)l.col[1] << 32) | ((uint64_t)l.colFmt[1] << 36);
+    k1 = 0;
+    for (int t = 0; t < 8; t++)
+    {
+        if (l.tex[t] && l.texFmt[t] != 3) why |= 16;
+        k1 |= ((uint64_t)l.tex[t] | ((uint64_t)l.texFmt[t] << 4) | ((uint64_t)l.texCnt[t] << 7))
+              << (t * 8);
+    }
+}
+
+static bool LayoutProbeOn()
+{
+    static int s = -1;
+    if (s < 0)
+    {
+        const char* e = std::getenv("SCR_VTX_LAYOUT");
+        s = (e && e[0] == '1') ? 1 : 0;
+    }
+    return s != 0;
+}
+
+static void NoteSlowLayout(const VertexLayout& l, uint32_t count)
+{
+    uint64_t k0, k1;
+    uint32_t why;
+    PackSlowLayout(l, k0, k1, why);
+    s_slowVerts += count;
+    for (int i = 0; i < 8; i++)
+    {
+        if (s_slowV[i] && s_slowK0[i] == k0 && s_slowK1[i] == k1)
+        {
+            s_slowV[i] += count;
+            return;
+        }
+    }
+    for (int i = 0; i < 8; i++)
+    {
+        if (!s_slowV[i])
+        {
+            s_slowK0[i] = k0;
+            s_slowK1[i] = k1;
+            s_slowWhy[i] = why;
+            s_slowV[i] = count;
+            return;
+        }
+    }
+}
+
+void VertexLoader_SlowLayoutTake(uint64_t& s16Verts, uint64_t& slowVerts, uint64_t key0[3], uint64_t key1[3],
+                                 uint32_t why[3], uint64_t verts[3])
+{
+    s16Verts = s_s16Verts;
+    slowVerts = s_slowVerts;
+    s_s16Verts = s_slowVerts = 0;
+    int slot[3] = {-1, -1, -1};
+    for (int i = 0; i < 8; i++)
+    {
+        if (!s_slowV[i]) continue;
+        int place = 2;
+        if (slot[0] < 0 || s_slowV[i] > s_slowV[slot[0]]) place = 0;
+        else if (slot[1] < 0 || s_slowV[i] > s_slowV[slot[1]]) place = 1;
+        else if (slot[2] < 0 || s_slowV[i] > s_slowV[slot[2]]) place = 2;
+        else continue;
+        for (int j = 2; j > place; j--) slot[j] = slot[j - 1];
+        slot[place] = i;
+    }
+    for (int k = 0; k < 3; k++)
+    {
+        if (slot[k] < 0)
+        {
+            key0[k] = key1[k] = verts[k] = 0;
+            why[k] = 0;
+            continue;
+        }
+        const int i = slot[k];
+        key0[k] = s_slowK0[i];
+        key1[k] = s_slowK1[i];
+        why[k] = s_slowWhy[i];
+        verts[k] = s_slowV[i];
+        s_slowV[i] = 0;
+    }
+    for (int i = 0; i < 8; i++) s_slowV[i] = 0;
+}
+
+void VertexLoader_Decode(const NativeVertex::InputSnapshot& in, const uint8_t* src, uint32_t count,
+                         HostVertex* out, std::vector<uint8_t>& skip)
+{
+    if (HostVtxCache_TryCopy(in, src, count, out, skip)) return;
+    if ((HostDecodeFastEnabled() && VertexLoader_DecodeHostFast(in, src, count, out, skip)) ||
+        VertexLoader_DecodeHostS16(in, src, count, out, skip))
+        s_s16Verts += count;
+    else
+    {
+        if (LayoutProbeOn()) NoteSlowLayout(in.layout, count);
+        else s_slowVerts += count;
+        VertexLoader_DecodeHostSlow(in, src, count, out, skip);
+    }
+    HostVtxCache_Store(in, src, count, out, skip);
 }
 
 void VertexLoader_Decode(const VertexLayout& l, const uint8_t* src, uint32_t count, HostVertex* out,

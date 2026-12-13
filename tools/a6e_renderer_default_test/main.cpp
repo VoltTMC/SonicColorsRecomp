@@ -1,8 +1,10 @@
-// A6e/A7v: Vulkan is the only host backend; legacy d3d11 names migrate.
+// A202: D3D11 product default; Vulkan only with SCR_ALLOW_VULKAN=1.
 #include "../../runtime/gx/gfx_backend.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <string>
 
 static int g_fails = 0;
 
@@ -24,39 +26,58 @@ static void ExpectKind(GfxBackendKind got, GfxBackendKind want, const char* msg)
     }
 }
 
+#ifdef _WIN32
+#include <stdlib.h>
+static void SetEnv(const char* k, const char* v)
+{
+    if (!v) _putenv_s(k, "");
+    else _putenv_s(k, v);
+}
+#else
+static void SetEnv(const char* k, const char* v)
+{
+    if (!v || !v[0]) unsetenv(k);
+    else setenv(k, v, 1);
+}
+#endif
+
 int main()
 {
-    ExpectKind(Gfx_DefaultBackend(), GfxBackendKind::Vulkan, "default is vulkan");
-    ExpectKind(Gfx_ParseBackend(""), GfxBackendKind::Vulkan, "empty → vulkan");
-    ExpectKind(Gfx_ParseBackend(nullptr), GfxBackendKind::Vulkan, "null → vulkan");
-    ExpectKind(Gfx_ParseBackend("vulkan"), GfxBackendKind::Vulkan, "vulkan");
-    ExpectKind(Gfx_ParseBackend("d3d11"), GfxBackendKind::Vulkan, "d3d11 → vulkan");
-    ExpectKind(Gfx_ParseBackend("D3D"), GfxBackendKind::Vulkan, "D3D → vulkan");
-    ExpectKind(Gfx_ParseBackend("not-a-backend"), GfxBackendKind::Vulkan, "invalid → vulkan");
+    SetEnv("SCR_ALLOW_VULKAN", nullptr);
 
-    Expect(Gfx_WasLegacyD3D11Name("d3d11"), "legacy d3d11 detected");
-    Expect(Gfx_WasLegacyD3D11Name("DXGI"), "legacy dxgi detected");
-    Expect(!Gfx_WasLegacyD3D11Name("vulkan"), "vulkan not legacy");
+    ExpectKind(Gfx_DefaultBackend(), GfxBackendKind::D3D11, "default is d3d11");
 
-    ExpectKind(Gfx_ResolveBackend("d3d11", "d3d11", "d3d11"), GfxBackendKind::Vulkan, "resolve always vulkan");
-    ExpectKind(Gfx_ResolveBackend(nullptr, "SCR_RENDERER=d3d11", "d3d11"), GfxBackendKind::Vulkan,
-               "env/config d3d11 → vulkan");
+    ExpectKind(Gfx_ParseBackend(""), GfxBackendKind::D3D11, "empty → d3d11");
+    ExpectKind(Gfx_ParseBackend(nullptr), GfxBackendKind::D3D11, "null → d3d11");
+    ExpectKind(Gfx_ParseBackend("d3d11"), GfxBackendKind::D3D11, "d3d11");
+    ExpectKind(Gfx_ParseBackend("D3D"), GfxBackendKind::D3D11, "D3D");
+    // Without SCR_ALLOW_VULKAN, vulkan coerces to D3D11.
+    ExpectKind(Gfx_ParseBackend("vulkan"), GfxBackendKind::D3D11, "vulkan coerced");
+    ExpectKind(Gfx_ParseBackend("not-a-backend"), GfxBackendKind::D3D11, "invalid → d3d11");
 
+    ExpectKind(Gfx_ResolveBackend(nullptr, nullptr, nullptr), GfxBackendKind::D3D11, "all missing → d3d11");
+    ExpectKind(Gfx_ResolveBackend(nullptr, nullptr, "d3d11"), GfxBackendKind::D3D11, "config d3d11");
+    ExpectKind(Gfx_ResolveBackend(nullptr, "d3d11", "vulkan"), GfxBackendKind::D3D11, "env d3d11");
+
+    SetEnv("SCR_ALLOW_VULKAN", "1");
+    ExpectKind(Gfx_ParseBackend("vulkan"), GfxBackendKind::Vulkan, "vulkan allowed");
+    ExpectKind(Gfx_ResolveBackend("vulkan", nullptr, nullptr), GfxBackendKind::Vulkan, "cli vulkan allowed");
+    SetEnv("SCR_ALLOW_VULKAN", nullptr);
+
+    SetEnv("SCR_RENDERER", nullptr);
     Gfx_ResetBackendForTest();
-    Gfx_ApplyConfigAndEnv("d3d11");
-    ExpectKind(Gfx_SelectedBackend(), GfxBackendKind::Vulkan, "Apply d3d11 → vulkan");
+    Gfx_ApplyConfigAndEnv(nullptr);
+    ExpectKind(Gfx_SelectedBackend(), GfxBackendKind::D3D11, "Apply null → d3d11");
 
     Gfx_ResetBackendForTest();
     Gfx_SetBackend(GfxBackendKind::Vulkan);
-    ExpectKind(Gfx_SelectedBackend(), GfxBackendKind::Vulkan, "SetBackend vulkan");
-
-    Expect(std::strcmp(Gfx_BackendName(GfxBackendKind::Vulkan), "vulkan") == 0, "name vulkan");
+    ExpectKind(Gfx_SelectedBackend(), GfxBackendKind::D3D11, "SetBackend vulkan coerced");
 
     if (g_fails)
     {
-        std::fprintf(stderr, "scr_a6e_renderer_default_test: %d failure(s)\n", g_fails);
+        std::fprintf(stderr, "%d failure(s)\n", g_fails);
         return 1;
     }
-    std::printf("scr_a6e_renderer_default_test: ok\n");
+    std::puts("a6e_renderer_default_test: ok");
     return 0;
 }

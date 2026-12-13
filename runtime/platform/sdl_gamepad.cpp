@@ -126,6 +126,17 @@ void SdlGamepad_HandleEvent(const SDL_Event& e)
     else if (e.type == SDL_EVENT_GAMEPAD_REMOVED) RemovePad(e.gdevice.which);
 }
 
+void SdlGamepad_Rescan()
+{
+    if (!s_inited) return;
+    int n = 0;
+    SDL_JoystickID* ids = SDL_GetGamepads(&n);
+    if (!ids) return;
+    for (int i = 0; i < n; i++)
+        AddPad(ids[i], true);
+    SDL_free(ids);
+}
+
 void SdlGamepad_ProbeConnected(bool toast)
 {
     int n = 0;

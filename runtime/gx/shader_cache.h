@@ -10,7 +10,7 @@
  // (DXVK) are NOT claimed as a shippable universal cache.
 
 inline constexpr uint32_t kScrShaderCacheSchema = 1;
-inline constexpr const char* kScrShaderGeneratorId = "scr-shadergen-1";
+inline constexpr const char* kScrShaderGeneratorId = "scr-shadergen-4";
 inline constexpr const char* kScrShaderGameId = "SNCP8P";
 inline constexpr const char* kScrShaderGameRev = "00";
 
