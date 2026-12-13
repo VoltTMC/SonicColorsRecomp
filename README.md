@@ -13,10 +13,10 @@ You must own the game. No disc image or assets are shipped in this repository or
 | Issue | State |
 |---|---|
 | Ridiculous input latency when using Xbox controllers on Windows | fixed in v0.4.0 (freshness); I1 adds short-tap edge latch — see `docs/I1_WINDOWS_INPUT_RELIABILITY_AND_LATENCY.md` |
-| Degraded performance the longer you play | fix in progress |
-| Degraded performance in general | fix in progress |
+| Degraded performance the longer you play | fixed in v0.5.0 |
+| Degraded performance in general | fixed for now in v0.5.0 |
 | Playing at higher than 30fps introduces some physics issues in certain stages | fix in progress |
-| Stomping repeatedly in certain portions of specific stages causes a black screen (can be temporarily fixed by restarting the stage) | fix not started |
+| Stomping repeatedly in certain portions of specific stages causes a black screen (can be temporarily fixed by restarting the stage) | fixed in v0.5.0 |
 | Some laser diamonds can put the player in an infinite loop when laser is used on them (example, end of Tropical resort act 5) | fix not started |
 
 ## How to play
