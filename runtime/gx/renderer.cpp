@@ -571,13 +571,32 @@ float4 pscopy(V i) : SV_Target
         }
         return c;
     }
-    c = src.Sample(smp, i.uv);
-    if (iparams.w != 0)
+    int n = (int)color.x;
+    if (n > 1)
     {
-        float2 d = params.zw * 0.25;
-        c = (src.Sample(smp, i.uv + float2(-d.x, -d.y)) + src.Sample(smp, i.uv + float2(d.x, -d.y)) +
-             src.Sample(smp, i.uv + float2(-d.x, d.y)) + src.Sample(smp, i.uv + float2(d.x, d.y))) * 0.25;
+        // color.x is how many internal-resolution texels belong in this native
+        // output pixel (2*scale for a half-scale copy, scale for a bloom pyramid
+        // copy). params.zw = one native pixel in UV, params.y = internal scale.
+        // SampleLevel: the loop is not uniform.
+        float s = max(params.y, 1.0);
+        float2 texel = params.zw / s;
+        float2 start = i.uv - texel * ((float)n * 0.5) + texel * 0.5;
+        float4 acc = 0;
+        [loop]
+        for (int y = 0; y < 16; y++)
+        {
+            if (y >= n) break;
+            [loop]
+            for (int x = 0; x < 16; x++)
+            {
+                if (x >= n) break;
+                acc += src.SampleLevel(smp, start + texel * float2(x, y), 0);
+            }
+        }
+        c = acc / (float)(n * n);
     }
+    else
+        c = src.Sample(smp, i.uv);
     if (iparams.y != 0)
     {
         // RGB -> Y (BT.601, studio range as on hardware)
@@ -1565,6 +1584,15 @@ void Renderer_ResetSamplers()
     s_samplerCache.clear();
 }
 
+// Sonic Colors builds bloom by copying the EFB down a 160x120, 80x60, 40x30, 20x15
+// pyramid and adding those textures back with one-texel offsets. At internal
+// scale N the same copy stored at N times that size keeps the bright object's
+// silhouette, so the additive pass comes back as squares or lines.
+static bool BloomPyramidSize(uint32_t w, uint32_t h)
+{
+    return (w == 160 && h == 120) || (w == 80 && h == 60) || (w == 40 && h == 30) || (w == 20 && h == 15);
+}
+
 static ID3D11SamplerState* GetSampler(uint32_t mode0, uint32_t mode1, bool hasMips)
 {
     uint64_t key = (uint64_t)mode0 | ((uint64_t)mode1 << 32);
@@ -1611,7 +1639,7 @@ static uint32_t TexReg(int map, uint32_t base03, uint32_t base47)
 static bool Capturing();
 static void SaveTextureBMP(ID3D11Texture2D* tex, const char* path);
 
-static ID3D11ShaderResourceView* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* hasMips)
+static ID3D11ShaderResourceView* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* hasMips, bool* outEfb = nullptr)
 {
     uint32_t img0 = TexReg(map, 0x88, 0xA8);
     uint32_t img3 = TexReg(map, 0x94, 0xB4);
@@ -1624,6 +1652,7 @@ static ID3D11ShaderResourceView* GetTexture(int map, uint32_t* outW, uint32_t* o
     *outW = w;
     *outH = h;
     *hasMips = false;
+    if (outEfb) *outEfb = false;
 
     // EFB copy at this address? Live and scratch maps are independent (A2g).
     auto& efbMap = EfbCopyMap();
@@ -1632,8 +1661,16 @@ static ID3D11ShaderResourceView* GetTexture(int map, uint32_t* outW, uint32_t* o
     if (ec != efbMap.end())
     {
         TexEntry& e = ec->second;
-        if (e.srv && (e.hashedFrame == s_frame ||
-                      (e.ramSize && PhysPtr(addr) && e.ramHash == Hash64(PhysPtr(addr), e.ramSize))))
+        bool keep = e.srv && e.hashedFrame == s_frame;
+        // The pyramid is sampled on a later frame than the copy. The image lives on
+        // the GPU; guest RAM at that address is not it. A small camera move rewrites
+        // those bytes, the hash misses, and the glow is replaced by a decode of RAM.
+        const uint32_t bloomAge = (e.createFrame == ~0u || s_frame < e.createFrame) ? 1000u : s_frame - e.createFrame;
+        if (e.srv && !keep && BloomPyramidSize(e.w, e.h) && bloomAge <= 3)
+            keep = true;
+        else if (e.srv && !keep && e.ramSize && PhysPtr(addr))
+            keep = Hash64(PhysPtr(addr), e.ramSize) == e.ramHash;
+        if (keep)
         {
             const bool crossFrame = (e.createFrame != ~0u && e.createFrame < s_frame);
             e.lastFrame = s_frame;
@@ -1646,6 +1683,7 @@ static ID3D11ShaderResourceView* GetTexture(int map, uint32_t* outW, uint32_t* o
                 if (A2c_ClosureCaptureEnabled())
                     A2b_OnEfbCopySampled(efbKey, e.efbGenId, e.createFrame, e.createXfb, crossFrame);
             }
+            if (outEfb) *outEfb = true;
             return e.srv;
         }
         if (!s_replayIsolation && A2gNat_Enabled())
@@ -2791,6 +2829,12 @@ uint32_t Render_CompareQueueDepth() { return s_asyncCmpDepth; }
 
 // ------------------------------------------------------------------ flush
 static uint32_t s_drawCalls = 0;
+static std::atomic<uint64_t> s_flushNs{ 0 };
+
+uint64_t Render_TakeFlushNs()
+{
+    return s_flushNs.exchange(0, std::memory_order_relaxed);
+}
 
 void Render_Flush();
 
@@ -3412,6 +3456,17 @@ struct DlMesh
     uint32_t fpBases[24]{};
     uint64_t fpHead = 0;
     bool haveFp = false;
+    // Previous GPU copy. Vertex streams often ping-pong between two stable
+    // buffers; keeping one spare turns that into a hit instead of a rebuild.
+    struct Alt
+    {
+        ID3D11Buffer* vb = nullptr;
+        ID3D11Buffer* ib = nullptr;
+        std::vector<DlRange> draws;
+        uint32_t bases[24]{};
+        uint64_t head = 0;
+        bool live = false;
+    } alt;
     VertexLayout spotLayout{};
     uint32_t spotOff = 0;
 };
@@ -3487,6 +3542,9 @@ void Render_DlDrop(uint32_t addr, uint32_t size)
     if (s_ret.vb == m.vb || s_ret.ib == m.ib) s_ret = {};
     RetireDl(m.vb);
     RetireDl(m.ib);
+    RetireDl(m.alt.vb);
+    RetireDl(m.alt.ib);
+    m.alt = {};
     m.vb = nullptr;
     m.ib = nullptr;
     m.haveSpot = false;
@@ -3499,8 +3557,29 @@ void Render_DlDrop(uint32_t addr, uint32_t size)
 bool Render_DlQuickHit(void* mesh, const uint32_t bases[24], uint64_t head)
 {
     auto* m = static_cast<DlMesh*>(mesh);
-    if (!m || !m->haveFp || !m->vb || !m->ib || m->draws.empty()) return false;
-    return m->fpHead == head && std::memcmp(m->fpBases, bases, sizeof(m->fpBases)) == 0;
+    if (!m) return false;
+    auto same = [&](uint64_t h, const uint32_t* b) {
+        return h == head && std::memcmp(b, bases, sizeof(m->fpBases)) == 0;
+    };
+    if (m->haveFp && m->vb && m->ib && !m->draws.empty() && same(m->fpHead, m->fpBases))
+        return true;
+    if (!m->alt.live || !m->alt.vb || !m->alt.ib || m->alt.draws.empty() || !same(m->alt.head, m->alt.bases))
+        return false;
+    if ((s_ret.vb == m->vb || s_ret.ib == m->ib || s_ret.vb == m->alt.vb || s_ret.ib == m->alt.ib) && s_ret.count)
+        Flush();
+    if (s_ret.vb == m->vb || s_ret.ib == m->ib || s_ret.vb == m->alt.vb || s_ret.ib == m->alt.ib)
+        s_ret = {};
+    std::swap(m->vb, m->alt.vb);
+    std::swap(m->ib, m->alt.ib);
+    m->draws.swap(m->alt.draws);
+    std::swap(m->fpHead, m->alt.head);
+    uint32_t tmpBases[24];
+    std::memcpy(tmpBases, m->fpBases, sizeof(tmpBases));
+    std::memcpy(m->fpBases, m->alt.bases, sizeof(tmpBases));
+    std::memcpy(m->alt.bases, tmpBases, sizeof(tmpBases));
+    m->haveFp = true;
+    m->alt.live = true;
+    return true;
 }
 
 void Render_DlRemember(void* mesh, const uint32_t bases[24], uint64_t head, const VertexLayout& layout, uint32_t spotOff)
@@ -3535,6 +3614,23 @@ void Render_DlBuildBegin(void* mesh)
 {
     auto* m = static_cast<DlMesh*>(mesh);
     if (!m) return;
+    if (m->haveFp && m->vb && m->ib && !m->draws.empty())
+    {
+        if ((s_ret.vb == m->vb || s_ret.ib == m->ib) && s_ret.count)
+            Flush();
+        if (s_ret.vb == m->vb || s_ret.ib == m->ib)
+            s_ret = {};
+        RetireDl(m->alt.vb);
+        RetireDl(m->alt.ib);
+        m->alt.vb = m->vb;
+        m->alt.ib = m->ib;
+        m->alt.draws.swap(m->draws);
+        std::memcpy(m->alt.bases, m->fpBases, sizeof(m->alt.bases));
+        m->alt.head = m->fpHead;
+        m->alt.live = true;
+        m->vb = nullptr;
+        m->ib = nullptr;
+    }
     m->bv.clear();
     m->bi.clear();
     m->draws.clear();
@@ -3677,6 +3773,17 @@ static void Flush()
     GfxNative_NoteFlushBegin(s_flushFromIndexedXf, false, vcBegin, (uint32_t)s_indices.size());
     if (FlushVulkan())
         return;
+    struct FlushClock
+    {
+        uint64_t t = Platform_PerfCounter();
+        ~FlushClock()
+        {
+            const uint64_t freq = Platform_PerfFrequency();
+            if (freq)
+                s_flushNs.fetch_add((Platform_PerfCounter() - t) * 1000000000ull / freq,
+                                     std::memory_order_relaxed);
+        }
+    } flushClock;
     const bool a5kProf = GfxNative_ProfEnabled();
     const uint64_t tFlush0 = (FlushCpuProfOn() || a5kProf) ? Platform_PerfCounter() : 0;
     uint32_t cull = (BP(0x00) >> 14) & 3;
@@ -3729,11 +3836,21 @@ static void Flush()
         const uint64_t t0 = FlushCpuProfOn() ? Platform_PerfCounter() : 0;
         (void)s_xfDirtyBegin;
         (void)s_xfDirtyEnd;
-        g_ctx->UpdateSubresource(s_xfBuf, 0, nullptr, g_gx.xfmem, 0, 0);
-        if (SubmitProfOn())
+        // The slow Aquarium stretch flushes with XF marked dirty several times
+        // per frame even when the matrix block did not change. The upload is
+        // still the full buffer; identical bytes are not sent again.
+        static uint8_t uploaded[0x680 * 4];
+        static bool have = false;
+        if (!have || std::memcmp(uploaded, g_gx.xfmem, sizeof(uploaded)) != 0)
         {
-            s_submit.updateSubN++;
-            s_submit.xfUploadN++;
+            g_ctx->UpdateSubresource(s_xfBuf, 0, nullptr, g_gx.xfmem, 0, 0);
+            std::memcpy(uploaded, g_gx.xfmem, sizeof(uploaded));
+            have = true;
+            if (SubmitProfOn())
+            {
+                s_submit.updateSubN++;
+                s_submit.xfUploadN++;
+            }
         }
         s_xfDirty = false;
         s_xfDirtyBegin = 0;
@@ -3870,10 +3987,14 @@ static void Flush()
         for (int m = 0; m < 8; m++)
         {
             if (!(usedMaps & (1 << m))) continue;
-            bool mips;
-            srvs[m] = GetTexture(m, &texW[m], &texH[m], &mips);
+            bool mips = false, efb = false;
+            srvs[m] = GetTexture(m, &texW[m], &texH[m], &mips, &efb);
             if (!srvs[m]) srvs[m] = s_dummySRV;
-            samps[m] = GetSampler(TexReg(m, 0x80, 0xA0), TexReg(m, 0x84, 0xA4), mips);
+            uint32_t mode0 = TexReg(m, 0x80, 0xA0);
+            // The pyramid is native-sized and then magnified across the scaled EFB.
+            // A point mag filter turns each bloom texel into a hard square.
+            if (efb && BloomPyramidSize(texW[m], texH[m])) mode0 |= 1u << 4;
+            samps[m] = GetSampler(mode0, TexReg(m, 0x84, 0xA4), mips);
             s_texFp[m] = fp[m];
             s_texDimW[m] = texW[m];
             s_texDimH[m] = texH[m];
@@ -5221,7 +5342,12 @@ static void DoEFBCopy()
         bool depthSrc = PixelFormat() == 3;
         uint32_t tw = half ? std::max(1, sw / 2) : sw;
         uint32_t th = half ? std::max(1, sh / 2) : sh;
-        uint32_t rw = tw * s_scale, rh = th * s_scale;
+        // Bloom pyramid copies (160x120 and its mips) are authored at native
+        // size. Storing them at the internal scale keeps the bright silhouette.
+        const bool bloom = !half && s_scale > 1 && BloomPyramidSize(tw, th);
+        uint32_t rw = (half || bloom) ? tw : tw * (uint32_t)s_scale;
+        uint32_t rh = (half || bloom) ? th : th * (uint32_t)s_scale;
+        const int box = half ? std::max(1, s_scale) * 2 : (bloom ? std::max(1, s_scale) : 1);
 
         auto& efbMap = EfbCopyMap();
         const uint32_t efbKey = EfbCopyKey(destAddr);
@@ -5242,6 +5368,8 @@ static void DoEFBCopy()
         UtilCB cb{};
         cb.rect[0] = -1; cb.rect[1] = 1; cb.rect[2] = 1; cb.rect[3] = -1;
         cb.uv[0] = u0; cb.uv[1] = v0; cb.uv[2] = u1; cb.uv[3] = v1;
+        cb.color[0] = (float)box;
+        cb.params[1] = (float)s_scale;
         cb.params[2] = 1.0f / EFB_W;
         cb.params[3] = 1.0f / EFB_H;
         cb.iparams[0] = fmt;

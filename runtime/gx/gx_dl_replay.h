@@ -13,6 +13,7 @@ struct DlReplayStats
     uint64_t hashNs = 0;
     uint64_t compileNs = 0;
     uint64_t replayNs = 0;
+    uint64_t runNs = 0;   // RunCommands after a replay miss
     uint64_t stampNs = 0;
     uint64_t hashBytes = 0;
     uint64_t reuse = 0;
@@ -30,5 +31,6 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size);
 // Nonzero while A177 IR Replay is executing (for A178 vtx cache).
 uint32_t GxDl_ReplayActiveAddr();
 const DlReplayStats& GxDl_Stats();
+void GxDl_NoteRunNs(uint64_t ns);
 void GxDl_ResetStats();
 void GxDl_LogStats(const char* tag);

@@ -150,7 +150,13 @@ static bool RunPrepare(const fs::path& manifest, const fs::path& musicDir, const
     }
     const fs::path outFile = cache / "prepare_last.json";
     const fs::path errFile = cache / "prepare_last.err";
-    fs::create_directories(cache);
+    std::error_code ec;
+    fs::create_directories(cache, ec);
+    if (ec)
+    {
+        LOG_WARN("[MUSIC] cannot create cache {}: {}", cache.string(), ec.message());
+        return false;
+    }
     // Default: do not replace FX variants (main BGM only).
     LOG_INFO("[MUSIC] Preparing assets via music_asset prepare");
     int rc = -1;

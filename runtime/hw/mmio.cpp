@@ -180,8 +180,28 @@ extern "C" uint32_t mmio_read8(uint32_t ea)
     return (ea & 1) ? (v & 0xFF) : (v >> 8);
 }
 
+static inline bool IsGatherPipe(uint32_t ea)
+{
+    const uint32_t page = ea & 0xFFFFF000u;
+    return page == 0xCC008000u || page == 0xCD008000u;
+}
+
 extern "C" void mmio_write32(uint32_t ea, uint32_t v)
 {
+    // Aquarium Park's slow stretch writes about 2 MB of display list per frame
+    // through this pipe. Classify + the register switch was on every word.
+    if (IsGatherPipe(ea))
+    {
+        if (A142FifoProf())
+        {
+            const uint64_t t0 = Platform_PerfCounter();
+            GPFifo_Write32(v);
+            NoteFifo(4, t0);
+        }
+        else
+            GxWordPipe_Write(v);
+        return;
+    }
     uint32_t off;
     Block b = Classify(ea, off);
     if (Is16(b))
@@ -195,6 +215,18 @@ extern "C" void mmio_write32(uint32_t ea, uint32_t v)
 
 extern "C" void mmio_write16(uint32_t ea, uint32_t v)
 {
+    if (IsGatherPipe(ea))
+    {
+        if (A142FifoProf())
+        {
+            const uint64_t t0 = Platform_PerfCounter();
+            GPFifo_Write16((uint16_t)v);
+            NoteFifo(2, t0);
+        }
+        else
+            GPFifo_Write16((uint16_t)v);
+        return;
+    }
     uint32_t off;
     Block b = Classify(ea, off);
     if (b == Block::GXFIFO)
@@ -223,6 +255,18 @@ extern "C" void mmio_write16(uint32_t ea, uint32_t v)
 
 extern "C" void mmio_write8(uint32_t ea, uint32_t v)
 {
+    if (IsGatherPipe(ea))
+    {
+        if (A142FifoProf())
+        {
+            const uint64_t t0 = Platform_PerfCounter();
+            GPFifo_Write8((uint8_t)v);
+            NoteFifo(1, t0);
+        }
+        else
+            GPFifo_Write8((uint8_t)v);
+        return;
+    }
     uint32_t off;
     Block b = Classify(ea, off);
     if (b == Block::GXFIFO)
@@ -248,6 +292,7 @@ extern "C" void mmio_write8(uint32_t ea, uint32_t v)
 static std::atomic<uint32_t> s_piCause{ INT_CAUSE_RST_BUTTON };   // also set by the GX thread
 static uint32_t s_piMask = 0;
 static uint32_t s_piFifoBase, s_piFifoEnd, s_piFifoWptr;
+std::atomic<uint32_t> g_piFifoGen{ 1 };
 static uint32_t s_piResetCode = 0;
 
 bool HW_PIInterruptPending()
@@ -290,7 +335,11 @@ void PI_Write32(uint32_t off, uint32_t v)
     {
     case 0x00: s_piCause.fetch_and(~(v & 0xFFFF & ~INT_CAUSE_WII_IPC)); Irq_Update(); break;
     case 0x04: s_piMask = v; Irq_Update(); break;
-    case 0x0C: s_piFifoBase = v & 0x1FFFFFE0; break;
+    case 0x0C:
+        s_piFifoBase = v & 0x1FFFFFE0;
+        g_piFifoGen.fetch_add(1, std::memory_order_relaxed);
+        g_wordPipe.recDirty = true;
+        break;
     case 0x10: s_piFifoEnd = v & 0x1FFFFFE0; break;
     case 0x14: s_piFifoWptr = v & 0x1FFFFFE0; break;
     case 0x18: break;   // FIFO reset

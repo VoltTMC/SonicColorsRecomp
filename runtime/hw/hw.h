@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
 
 // PI interrupt causes
@@ -53,10 +54,64 @@ void HLW_Write32(uint32_t off, uint32_t v);
 uint32_t DI_Read32(uint32_t off);
 void DI_Write32(uint32_t off, uint32_t v);
 
-// GX write-gather pipe
+// Bumps when the PI FIFO base changes. The gather path caches "recording to RAM"
+// against this so a display-list byte does not call into the PI block.
+extern std::atomic<uint32_t> g_piFifoGen;
+
+// Guest display-list words. The hot path is an inline store into the GPU ring;
+// GPFifo_Write32 is the slow path (recording, wrap, ring pressure).
+struct GxWordPipe
+{
+    uint8_t* ring = nullptr;
+    size_t localW = 0;
+    size_t credit = 0;
+    uint32_t gather = 0;
+    bool live = false;
+    bool recording = false;
+    bool recDirty = true;
+};
+extern GxWordPipe g_wordPipe;
+extern std::atomic<size_t> g_wordRingR;
+extern std::atomic<size_t> g_wordRingW;
+void GxWordPipe_Commit();
 void GPFifo_Write8(uint8_t v);
 void GPFifo_Write16(uint16_t v);
 void GPFifo_Write32(uint32_t v);
+
+inline void GxWordPipe_Write(uint32_t v)
+{
+    constexpr size_t RING = 32u << 20;
+    GxWordPipe& p = g_wordPipe;
+    if (!p.live || !p.ring || p.recording || p.recDirty)
+    {
+        GPFifo_Write32(v);
+        return;
+    }
+    if (p.credit < 4)
+    {
+        const size_t used = p.localW - g_wordRingR.load(std::memory_order_relaxed);
+        if (used > RING - 256)
+        {
+            GPFifo_Write32(v);
+            return;
+        }
+        p.credit = RING - used - 128;
+    }
+    const size_t off = p.localW & (RING - 1);
+    if (p.credit < 4 || off > RING - 4 || (off & 3) != 0)
+    {
+        GPFifo_Write32(v);
+        return;
+    }
+    p.credit -= 4;
+    *reinterpret_cast<uint32_t*>(p.ring + off) = __builtin_bswap32(v);
+    p.localW += 4;
+    p.gather += 4;
+    // The hardware gather pipe hands the FIFO to the GPU every 32 bytes. Holding
+    // more than that stalls boot: the game waits on a command the GPU never sees.
+    if (p.gather >= 32)
+        GxWordPipe_Commit();
+}
 
 // EFB peek/poke (0xC8000000)
 // Waits for the GX thread to drain; the lock keeps it idle while held.

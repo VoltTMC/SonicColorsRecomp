@@ -148,8 +148,8 @@ void CP_Write16(uint32_t off, uint16_t v)
     auto hi = [&](uint32_t& r) { r = (r & 0xFFFF) | ((uint32_t)v << 16); };
     switch (off)
     {
-    case 0x20: lo(s_cpFifoBase); break;
-    case 0x22: hi(s_cpFifoBase); break;
+    case 0x20: lo(s_cpFifoBase); g_wordPipe.recDirty = true; break;
+    case 0x22: hi(s_cpFifoBase); g_wordPipe.recDirty = true; break;
     case 0x24: lo(s_cpFifoEnd); break;
     case 0x26: hi(s_cpFifoEnd); break;
     case 0x28: lo(s_cpHiWM); break;
@@ -688,7 +688,13 @@ static void CallDisplayList(uint32_t addr, uint32_t size)
     ++s_dlDepth;
     // A177: hash-keyed IR replay — hit skips opcode parse; miss compiles then RunCommands.
     if (!GxDl_TryReplay(addr, size))
+    {
+        const uint64_t t0 = Platform_PerfCounter();
         RunCommands(p, size, true);
+        const uint64_t freq = Platform_PerfFrequency();
+        if (freq)
+            GxDl_NoteRunNs((Platform_PerfCounter() - t0) * 1000000000ull / freq);
+    }
     --s_dlDepth;
 }
 
@@ -1045,16 +1051,21 @@ static inline void AdvanceWptr(uint32_t bytes)
 // PE draw-done/token interrupts are raised from the GPU thread as on hardware.
 bool g_gpuThread = true;
 static constexpr size_t RING_SIZE = 32u << 20;
-static uint8_t* s_ring;
-static size_t s_localW = 0;                     // CPU: bytes written
-static std::atomic<size_t> s_ringW{ 0 };        // published to the GPU
-static std::atomic<size_t> s_ringR{ 0 };        // consumed by the GPU
+GxWordPipe g_wordPipe;
+std::atomic<size_t> g_wordRingW{ 0 };        // published to the GPU
+std::atomic<size_t> g_wordRingR{ 0 };        // consumed by the GPU
+#define s_ring (g_wordPipe.ring)
+#define s_localW (g_wordPipe.localW)
+#define s_fifoCredit (g_wordPipe.credit)
+#define s_gatherCount (g_wordPipe.gather)
+#define s_threadStarted (g_wordPipe.live)
+#define s_ringW g_wordRingW
+#define s_ringR g_wordRingR
 static std::atomic<bool> s_gpuSleeping{ false };
 static std::atomic<int> s_cpuWaiting{ 0 };      // CPU blocked on s_cpuWake
 static PlatformEvent* s_gpuWake;
 static PlatformEvent* s_cpuWake;
 static std::mutex s_gpuLock;                    // held while the GPU executes commands
-static bool s_threadStarted = false;
 
 static constexpr uint32_t kGxSlots = 2048;
 static std::atomic<uint32_t> s_gxSampleN{ 0 };
@@ -1222,8 +1233,20 @@ static inline void Publish()
     WakeGpuIfSleeping();
 }
 
+void GxWordPipe_Commit()
+{
+    if (g_wordPipe.gather)
+    {
+        AdvanceWptr(g_wordPipe.gather & ~31u);
+        g_wordPipe.gather &= 31u;
+    }
+    Publish();
+}
+
 // Blocks until the GPU thread has executed everything written so far. The returned
 // lock keeps it idle, so the caller may touch renderer state (EFB peeks).
+static std::atomic<uint64_t> s_syncWaitNs{ 0 };
+
 std::unique_lock<std::mutex> GX_SyncGPU()
 {
     if (!s_threadStarted) return std::unique_lock<std::mutex>(s_gpuLock);
@@ -1245,6 +1268,7 @@ std::unique_lock<std::mutex> GX_SyncGPU()
     }
     Perf_OnGxSyncBegin();
     s_cpuWaiting++;
+    const uint64_t tSync = Platform_PerfCounter();
     for (;;)
     {
         const size_t target = s_localW;
@@ -1262,22 +1286,44 @@ std::unique_lock<std::mutex> GX_SyncGPU()
     s_cpuWaiting--;
     Perf_OnGxSyncEnd();
     GfxNative_NoteA173SyncGpuMiss();
+    const uint64_t freq = Platform_PerfFrequency();
+    if (freq)
+        s_syncWaitNs.fetch_add((Platform_PerfCounter() - tSync) * 1000000000ull / freq, std::memory_order_relaxed);
     return std::unique_lock<std::mutex>(s_gpuLock);
 }
 
-static uint32_t s_gatherCount = 0;
+uint64_t GX_TakeSyncWaitNs()
+{
+    return s_syncWaitNs.exchange(0, std::memory_order_relaxed);
+}
+
+// s_gatherCount and s_fifoCredit are the word-pipe fields, shared with the inline store.
 
 // Display list recording: GXBeginDisplayList points the CPU FIFO (PI registers) at a
 // RAM buffer while the GP keeps reading its own FIFO (CP registers). Gather-pipe data
 // then belongs in RAM, not in the command stream.
 static inline bool RecordingToRAM()
 {
-    uint32_t piBase = PI_GetFifoBase();
-    return piBase && s_cpFifoBase && piBase != (s_cpFifoBase & 0x1FFFFFE0);
+    // PI base changes only when the game retargets the FIFO. The steady path is
+    // the GPU ring, and this used to call into the PI block on every gather write.
+    static uint32_t seenGen = 0;
+    static uint32_t seenCp = 0xFFFFFFFFu;
+    static bool rec = false;
+    const uint32_t gen = g_piFifoGen.load(std::memory_order_relaxed);
+    if (gen == seenGen && s_cpFifoBase == seenCp) return rec;
+    seenGen = gen;
+    seenCp = s_cpFifoBase;
+    const uint32_t piBase = PI_GetFifoBase();
+    rec = piBase && s_cpFifoBase && piBase != (s_cpFifoBase & 0x1FFFFFE0);
+    g_wordPipe.recording = rec;
+    g_wordPipe.recDirty = false;
+    return rec;
 }
 
 static inline void Gather(const uint8_t* b, int n)
 {
+    // The fast word path cached free ring space. Any other write invalidates it.
+    s_fifoCredit = 0;
     // Our gather bytes are forwarded immediately, so a FIFO switch starts with an
     // empty pipe: reset the 32-byte burst offset whenever the destination changes.
     static uint32_t lastDest = 0;
@@ -1344,7 +1390,11 @@ static inline void Gather(const uint8_t* b, int n)
 
 void GPFifo_Write8(uint8_t v) { Gather(&v, 1); }
 void GPFifo_Write16(uint16_t v) { uint8_t b[2] = { (uint8_t)(v >> 8), (uint8_t)v }; Gather(b, 2); }
-void GPFifo_Write32(uint32_t v) { uint8_t b[4] = { (uint8_t)(v >> 24), (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v }; Gather(b, 4); }
+void GPFifo_Write32(uint32_t v)
+{
+    uint8_t b[4] = { (uint8_t)(v >> 24), (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v };
+    Gather(b, 4);
+}
 
 // Called when the game explicitly flushes (e.g. GXFlush pads with 32 bytes); also useful before
 // presenting.

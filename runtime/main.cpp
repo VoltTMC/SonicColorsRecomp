@@ -76,7 +76,12 @@ static void RunGame()
     MovieMod_Init();  // A3y: register loose SFD overrides before FST extents are built
     { extern bool g_gpuThread; if (g_gpuThread) GX_StartThread(); }
     if (!Disc_Open(s_dataDir, s_isoPath, Mods_Loaded())) FATAL("cannot open disc data");
-    std::filesystem::create_directories(s_nand);
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(s_nand, ec);
+        if (ec)
+            FATAL("cannot create save directory {}: {}", s_nand, ec.message());
+    }
     IOS_Init(s_nand);
     NAND_InitSystemFiles();
 
@@ -596,8 +601,9 @@ int main(int argc, char** argv)
     { extern void SettingsUI_SetRelease(const std::string&, const std::string&); SettingsUI_SetRelease(gameId, dataDir); }
     s_dataDir = dataDir;
     s_isoPath = isoPath;
-    // Isolated host NAND for saves. Prefer ../userdata (repo layout when exe is in out/),
-    // else <exe>/nand. Override with --nand or SCR_TEST_NAND_DIR (test fixtures).
+    // Host NAND for saves. Dev builds use ../userdata (repo layout, exe in out/).
+    // AppImage uses the XDG user dir — the FUSE mount is read-only.
+    // Override with --nand or SCR_TEST_NAND_DIR (test fixtures).
     // See ios/nand_paths.h. Never point test runs at the user's normal userdata.
     if (nandDir.empty())
     {

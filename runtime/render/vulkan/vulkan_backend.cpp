@@ -725,11 +725,24 @@ void main() {
         outColor = c;
         return;
     }
-    c = texture(src, vUV);
-    if (u.iparams.w != 0) {
-        vec2 d = u.params.zw * 0.25;
-        c = (texture(src, vUV + vec2(-d.x, -d.y)) + texture(src, vUV + vec2(d.x, -d.y)) +
-             texture(src, vUV + vec2(-d.x, d.y)) + texture(src, vUV + vec2(d.x, d.y))) * 0.25;
+    int n = int(u.color.x);
+    if (n > 1) {
+        // color.x is the native box in internal-resolution texels. Same rule as
+        // the D3D copy shader. params.zw = one native pixel, params.y = scale.
+        float s = max(u.params.y, 1.0);
+        vec2 texel = u.params.zw / s;
+        vec2 start = vUV - texel * (float(n) * 0.5) + texel * 0.5;
+        vec4 acc = vec4(0.0);
+        for (int y = 0; y < 16; y++) {
+            if (y >= n) break;
+            for (int x = 0; x < 16; x++) {
+                if (x >= n) break;
+                acc += textureLod(src, start + texel * vec2(x, y), 0.0);
+            }
+        }
+        c = acc / float(n * n);
+    } else {
+        c = texture(src, vUV);
     }
     if (u.iparams.y != 0) {
         float y = dot(c.rgb, vec3(0.257, 0.504, 0.098)) + 16.0 / 255.0;
@@ -6078,7 +6091,7 @@ static void ClampToEfb(int32_t& x0, int32_t& y0, int32_t& x1, int32_t& y1)
 // Record region snap + format convert into an already-begun command buffer.
 // Caller owns EFB-pass state (must EndEfbPass first) and submission/retirement.
 static void RecordEfbCopyCommands(FrameSlot& fr, const NativeEfbCopyRequest& req, EfbCopyCacheEntry& entry,
-                                  uint32_t rw, uint32_t rh)
+                                  uint32_t rw, uint32_t rh, int box)
 {
     const int tsQ = TsBegin(fr.cmd, 0);
     int gsx = req.sx, gsy = req.sy, gsw = req.sw, gsh = req.sh;
@@ -6161,6 +6174,8 @@ static void RecordEfbCopyCommands(FrameSlot& fr, const NativeEfbCopyRequest& req
     pc.uv[1] = v0;
     pc.uv[2] = u1;
     pc.uv[3] = v1;
+    pc.color[0] = (float)box;
+    pc.params[1] = (float)s_scale;
     pc.params[2] = 1.0f / (float)kEfbW;
     pc.params[3] = 1.0f / (float)kEfbH;
     pc.iparams[0] = (int32_t)req.fmt;
@@ -6219,7 +6234,14 @@ bool VkGx_CopyEfbToTexture(const NativeEfbCopyRequest& req, std::string& error)
 
     const uint32_t tw = src.half ? (uint32_t)std::max(1, src.sw / 2) : (uint32_t)src.sw;
     const uint32_t th = src.half ? (uint32_t)std::max(1, src.sh / 2) : (uint32_t)src.sh;
-    const uint32_t rw = tw * (uint32_t)s_scale, rh = th * (uint32_t)s_scale;
+    // Same bloom pyramid as the D3D path: those copies stay native so the
+    // bright shape is averaged away instead of stored at the internal scale.
+    const bool bloom = !src.half && s_scale > 1 &&
+                       ((tw == 160 && th == 120) || (tw == 80 && th == 60) || (tw == 40 && th == 30) ||
+                        (tw == 20 && th == 15));
+    const uint32_t rw = (src.half || bloom) ? tw : tw * (uint32_t)s_scale;
+    const uint32_t rh = (src.half || bloom) ? th : th * (uint32_t)s_scale;
+    const int box = src.half ? std::max(1, s_scale) * 2 : (bloom ? std::max(1, s_scale) : 1);
     {
         A147CopyRec& c = s_a147Copies[s_a147CopyN++ % 16];
         c.rw = rw;
@@ -6304,7 +6326,7 @@ bool VkGx_CopyEfbToTexture(const NativeEfbCopyRequest& req, std::string& error)
             return false;
         }
         const uint64_t tr0 = MonoNs();
-        RecordEfbCopyCommands(fr, src, entry, rw, rh);
+        RecordEfbCopyCommands(fr, src, entry, rw, rh, box);
         s_stats.efbCopyRecordNs += MonoNs() - tr0;
 
         CloseCbTimestamp(fr.cmd); pfn_vkEndCommandBuffer(fr.cmd);
@@ -6355,7 +6377,7 @@ bool VkGx_CopyEfbToTexture(const NativeEfbCopyRequest& req, std::string& error)
         return false;
     }
     const uint64_t tr1 = MonoNs();
-    RecordEfbCopyCommands(fr, src, entry, rw, rh);
+    RecordEfbCopyCommands(fr, src, entry, rw, rh, box);
     s_stats.efbCopyRecordNs += MonoNs() - tr1;
     finishMeta(entry, false);
 

@@ -383,7 +383,11 @@ void NAND_InitSystemFiles()
     {
         // regenerated every boot so config.ini changes (language, aspect) apply
         auto b = BuildSysconf();
-        std::ofstream(sc, std::ios::binary).write((const char*)b.data(), b.size());
+        std::ofstream out(sc, std::ios::binary);
+        if (!out)
+            LOG_ERROR("NAND: cannot write {}", sc.string());
+        else
+            out.write((const char*)b.data(), b.size());
     }
     fs::path st = HostPath("/title/00000001/00000002/data/setting.txt");
     if (!fs::exists(st, ec))

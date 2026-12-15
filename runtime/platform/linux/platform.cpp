@@ -9,6 +9,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <fcntl.h>
 #include <mutex>
 #include <pthread.h>
@@ -52,7 +53,16 @@ static void* GameThread(void*)
 {
     extern void Perf_MarkGuestThread();
     Perf_MarkGuestThread();
-    s_game();
+    try
+    {
+        s_game();
+    }
+    catch (const std::exception& ex)
+    {
+        LOG_ERROR("game thread: {}", ex.what());
+        Log_MarkAbnormalExit(ex.what());
+        Platform_ExitProcess(1);
+    }
     Platform_ExitProcess(0);
 }
 

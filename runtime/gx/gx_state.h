@@ -134,6 +134,8 @@ bool GX_PeSuppressActive();
 void GX_ReplayCommands(const uint8_t* data, size_t n);
 // Blocks until GPU thread drains; returned lock keeps GPU idle for renderer work.
 std::unique_lock<std::mutex> GX_SyncGPU();
+// Nanoseconds the guest blocked inside GX_SyncGPU since the previous take.
+uint64_t GX_TakeSyncWaitNs();
 
 // A98/A99: watchdog / liveness — FIFO ring + decode watermarks (no side effects).
 struct GXFifoLiveness

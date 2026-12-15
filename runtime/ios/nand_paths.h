@@ -4,6 +4,7 @@
 #include "nand_backup.h"
 #include "../platform/platform.h"
 
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -12,10 +13,43 @@ namespace nand_paths
 {
 namespace fs = std::filesystem;
 
+// ~/.local/share/SonicColorsRecomp, even if --portable pointed UserDir at the mount.
+inline fs::path XdgProductDir()
+{
+    if (const char* data = Platform_LauncherDataDir()) return fs::path(data);
+    const char* xdg = std::getenv("XDG_DATA_HOME");
+    fs::path base = (xdg && xdg[0] == '/') ? fs::path(xdg) : fs::path{};
+    if (base.empty())
+    {
+        const char* home = std::getenv("HOME");
+        base = fs::path(home && home[0] ? home : "/tmp") / ".local/share";
+    }
+    return base / "SonicColorsRecomp";
+}
+
+inline bool PathInside(const fs::path& path, const fs::path& root)
+{
+    const std::string p = path.lexically_normal().generic_string();
+    std::string r = root.lexically_normal().generic_string();
+    if (r.empty()) return false;
+    if (r.back() != '/') r.push_back('/');
+    return p == r.substr(0, r.size() - 1) || p.rfind(r, 0) == 0;
+}
+
 inline fs::path DefaultRoot()
 {
     // RecompLauncher: with the rest of the user data, not beside the executable
     if (Platform_LauncherDataDir()) return Platform_UserDir() / "userdata";
+    // AppImage: /proc/self/exe is on the read-only squashfs mount. ../userdata
+    // cannot be created there, and create_directories throws — the game thread
+    // aborts with no further log line (Steam Deck #19).
+    if (std::getenv("APPIMAGE"))
+    {
+        fs::path nand = Platform_UserDir() / "userdata";
+        if (PathInside(nand, Platform_ExeDir()))
+            nand = XdgProductDir() / "userdata";
+        return nand;
+    }
     fs::path root = Platform_ExeDir();
     fs::path ud = (root / ".." / "userdata").lexically_normal();
     fs::path legacy = root / "nand";

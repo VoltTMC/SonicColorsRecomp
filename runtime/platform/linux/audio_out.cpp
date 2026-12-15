@@ -245,14 +245,19 @@ void AudioOut_PushDSP(const uint8_t* data, uint32_t bytes, uint32_t sampleRate)
     uint32_t batch = sampleRate / BATCH_FRAMES_PER_SEC_DIV;
     if (s_staging.size() / 2 < batch) return;
 
-    int queued = Batches(s_stream, batch * 4);
-    if (queued == 0)
+    // SDL_GetAudioStreamQueued is unconverted input, not audio the device still
+    // has. The device thread converts and pulls that queue, so it sits near
+    // zero while sound is still playing. Treating "< one 10 ms batch" as dry
+    // and then withholding until 30 ms is staged opens a gap on every dip.
+    const int queuedBytes = SDL_GetAudioStreamQueued(s_stream);
+    const int available = SDL_GetAudioStreamAvailable(s_stream);
+    const int batchBytes = (int)batch * 4;
+    if (queuedBytes <= 0 && available <= 0)
     {
-        if (s_staging.size() / 2 < batch * 3) return;
         g_audioUnderruns++;
         AudioConvert_AddBackendHints(1, 0);
     }
-    if (queued > 8)
+    if (queuedBytes > batchBytes * 8)
     {
         g_audioDrops++;
         AudioConvert_AddBackendHints(0, 1);

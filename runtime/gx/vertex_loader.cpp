@@ -403,6 +403,7 @@ static void DecodeInto(const NativeVertex::InputSnapshot& in, const uint8_t* src
     const uint32_t nrmCompSize = kCompSize[l.nrmFmt];
     const CompReader posRead = GetReader(l.posFmt, posN);
     const CompReader nrmRead = GetReader(l.nrmFmt, 3);
+    bool anySkip = false;
     CompReader texRead[8];
     float texScale[8];
     uint32_t texN[8], texSize[8];
@@ -450,7 +451,11 @@ static void DecodeInto(const NativeVertex::InputSnapshot& in, const uint8_t* src
             posRead(p, pos, posScale);
             if (posN == 2) pos[2] = 0.0f;
             sink.WritePos(pos);
-            if (nullIdx && posIndexed) skip[v] = 1;
+            if (nullIdx && posIndexed)
+            {
+                skip[v] = 1;
+                anySkip = true;
+            }
         }
 
         if (l.nrm)
@@ -527,6 +532,7 @@ static void DecodeInto(const NativeVertex::InputSnapshot& in, const uint8_t* src
             sink.WriteTex(t, uv);
         }
     }
+    if (posIndexed && !anySkip) skip.clear();
 }
 
 void VertexLoader_CaptureInputSnapshot(int vat, const VertexLayout& layout,
@@ -550,7 +556,9 @@ static bool HostDecodeFastEnabled()
     if (s < 0)
     {
         const char* e = std::getenv("SCR_D3D11_HOST_DECODE_FAST");
-        s = (e && e[0] && e[0] != '0') ? 1 : 0;
+        // Mixed formats miss the s16/f32 loops and were taking the function-pointer
+        // decoder. That is the Aquarium Park replay gap (about 13 ms vs 7 ms).
+        s = (e && e[0] == '0') ? 0 : 1;
     }
     return s != 0;
 }
@@ -600,6 +608,7 @@ bool VertexLoader_DecodeHostFast(const NativeVertex::InputSnapshot& in, const ui
     const uint32_t posN = l.posCnt ? 3u : 2u;
     const uint32_t posSize = kCompSize[l.posFmt] * posN;
     const uint32_t nrmSize = kCompSize[l.nrmFmt] * 3u;
+    bool anySkip = false;
     float texScale[8];
     uint32_t texN[8], texSize[8];
     int numTex = 0;
@@ -652,7 +661,11 @@ bool VertexLoader_DecodeHostFast(const NativeVertex::InputSnapshot& in, const ui
             cur.pos[0] = pos[0];
             cur.pos[1] = pos[1];
             cur.pos[2] = pos[2];
-            if (nullIdx && posIndexed) skip[v] = 1;
+            if (nullIdx && posIndexed)
+            {
+                skip[v] = 1;
+                anySkip = true;
+            }
         }
 
         if (l.nrm)
@@ -704,6 +717,7 @@ bool VertexLoader_DecodeHostFast(const NativeVertex::InputSnapshot& in, const ui
             cur.tex[t][1] = uv[1];
         }
     }
+    if (posIndexed && !anySkip) skip.clear();
     return true;
 }
 
@@ -753,6 +767,7 @@ static bool VertexLoader_DecodeHostS16(const NativeVertex::InputSnapshot& in, co
     const bool posIndexed = l.pos >= 2;
     if (posIndexed) skip.assign(count, 0);
     else skip.clear();
+    bool anySkip = false;
     const uint32_t defMtx0 = defMtx[0] | (defMtx[1] << 8) | (defMtx[2] << 16) | (defMtx[3] << 24);
     const uint32_t defMtx1 = defMtx[4] | (defMtx[5] << 8) | (defMtx[6] << 16) | (defMtx[7] << 24);
     const uint8_t* s = src;
@@ -784,7 +799,11 @@ static bool VertexLoader_DecodeHostS16(const NativeVertex::InputSnapshot& in, co
         cur.pos[0] = pos[0];
         cur.pos[1] = pos[1];
         cur.pos[2] = pos[2];
-        if (nullIdx && posIndexed) skip[v] = 1;
+        if (nullIdx && posIndexed)
+        {
+            skip[v] = 1;
+            anySkip = true;
+        }
         if (l.nrm)
         {
             float nrm[3];
@@ -831,6 +850,137 @@ static bool VertexLoader_DecodeHostS16(const NativeVertex::InputSnapshot& in, co
             cur.tex[t][1] = uv[1];
         }
     }
+    if (posIndexed && !anySkip) skip.clear();
+    return true;
+}
+
+static inline void LoadF32(const uint8_t* p, float* o, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++)
+        o[i] = BEF(p + 4 * i);
+}
+
+// Skinned meshes are often f32. The generic path calls a reader through a
+// function pointer per attribute; Aquarium Park re-decodes those lists every frame.
+static bool VertexLoader_DecodeHostF32(const NativeVertex::InputSnapshot& in, const uint8_t* src,
+                                       uint32_t count, HostVertex* out, std::vector<uint8_t>& skip)
+{
+    const VertexLayout& l = in.layout;
+    if (!l.pos || l.posFmt != 4 || l.nrmCnt) return false;
+    if (l.nrm && l.nrmFmt != 4) return false;
+    for (int t = 0; t < 8; t++)
+        if (l.tex[t] && l.texFmt[t] != 4) return false;
+    if (count && (!src || !out)) return false;
+
+    const uint8_t* defMtx = in.defaultMtx;
+    Array arr[12];
+    for (int i = 0; i < 12; i++)
+    {
+        arr[i].base = PhysPtr(in.arrayBaseEa[i]);
+        arr[i].stride = in.arrayStride[i];
+    }
+    const uint32_t posN = l.posCnt ? 3u : 2u;
+    const uint32_t posSize = 4u * posN;
+    uint32_t texN[8];
+    uint32_t texSize[8];
+    int numTex = 0;
+    int texSlot[8];
+    for (int t = 0; t < 8; t++)
+    {
+        if (!l.tex[t]) continue;
+        texSlot[numTex++] = t;
+        texN[t] = l.texCnt[t] ? 2u : 1u;
+        texSize[t] = 4u * (uint32_t)texN[t];
+    }
+    const bool anyTexMtx = l.texMtxIdx[0] | l.texMtxIdx[1] | l.texMtxIdx[2] | l.texMtxIdx[3] |
+                           l.texMtxIdx[4] | l.texMtxIdx[5] | l.texMtxIdx[6] | l.texMtxIdx[7];
+    const bool posIndexed = l.pos >= 2;
+    if (posIndexed) skip.assign(count, 0);
+    else skip.clear();
+    bool anySkip = false;
+    const uint32_t defMtx0 = defMtx[0] | (defMtx[1] << 8) | (defMtx[2] << 16) | (defMtx[3] << 24);
+    const uint32_t defMtx1 = defMtx[4] | (defMtx[5] << 8) | (defMtx[6] << 16) | (defMtx[7] << 24);
+    const uint8_t* s = src;
+    for (uint32_t v = 0; v < count; v++)
+    {
+        HostVertex& cur = out[v];
+        if (l.posMtxIdx || anyTexMtx)
+        {
+            uint8_t mtx[9];
+            memcpy(mtx, defMtx, 9);
+            if (l.posMtxIdx) mtx[0] = *s++ & 63;
+            for (int i = 0; i < 8; i++)
+                if (l.texMtxIdx[i]) mtx[1 + i] = *s++ & 63;
+            cur.mtx[0] = mtx[0] | (mtx[1] << 8) | (mtx[2] << 16) | (mtx[3] << 24);
+            cur.mtx[1] = mtx[4] | (mtx[5] << 8) | (mtx[6] << 16) | (mtx[7] << 24);
+            cur.mtx[2] = mtx[8];
+        }
+        else
+        {
+            cur.mtx[0] = defMtx0;
+            cur.mtx[1] = defMtx1;
+            cur.mtx[2] = defMtx[8];
+        }
+        bool nullIdx = false;
+        const uint8_t* pp = Fetch(l.pos, s, arr[0], posSize, &nullIdx);
+        float pos[3];
+        LoadF32(pp, pos, posN);
+        if (posN == 2) pos[2] = 0.0f;
+        cur.pos[0] = pos[0];
+        cur.pos[1] = pos[1];
+        cur.pos[2] = pos[2];
+        if (nullIdx && posIndexed)
+        {
+            skip[v] = 1;
+            anySkip = true;
+        }
+        if (l.nrm)
+        {
+            float nrm[3];
+            if (l.nrm == 1)
+            {
+                LoadF32(s, nrm, 3);
+                s += 12;
+            }
+            else
+            {
+                uint32_t idx;
+                if (l.nrm == 2) idx = *s++;
+                else
+                {
+                    idx = BE16(s);
+                    s += 2;
+                }
+                LoadF32(arr[1].base + idx * arr[1].stride, nrm, 3);
+            }
+            cur.nrm[0] = nrm[0];
+            cur.nrm[1] = nrm[1];
+            cur.nrm[2] = nrm[2];
+        }
+        for (int c = 0; c < 2; c++)
+        {
+            if (l.col[c])
+            {
+                bool dummy = false;
+                const uint8_t* pc = Fetch(l.col[c], s, arr[2 + c], kColorSize[l.colFmt[c]], &dummy);
+                cur.col[c] = ReadColor(pc, l.colFmt[c]);
+            }
+            else
+                cur.col[c] = 0xFFFFFFFFu;
+        }
+        for (int k = 0; k < numTex; k++)
+        {
+            const int t = texSlot[k];
+            bool dummy = false;
+            const uint8_t* pt = Fetch(l.tex[t], s, arr[4 + t], texSize[t], &dummy);
+            float uv[2];
+            LoadF32(pt, uv, texN[t]);
+            if (texN[t] == 1) uv[1] = 0.0f;
+            cur.tex[t][0] = uv[0];
+            cur.tex[t][1] = uv[1];
+        }
+    }
+    if (posIndexed && !anySkip) skip.clear();
     return true;
 }
 
@@ -944,8 +1094,9 @@ void VertexLoader_Decode(const NativeVertex::InputSnapshot& in, const uint8_t* s
                          HostVertex* out, std::vector<uint8_t>& skip)
 {
     if (HostVtxCache_TryCopy(in, src, count, out, skip)) return;
-    if ((HostDecodeFastEnabled() && VertexLoader_DecodeHostFast(in, src, count, out, skip)) ||
-        VertexLoader_DecodeHostS16(in, src, count, out, skip))
+    if (VertexLoader_DecodeHostS16(in, src, count, out, skip) ||
+        VertexLoader_DecodeHostF32(in, src, count, out, skip) ||
+        (HostDecodeFastEnabled() && VertexLoader_DecodeHostFast(in, src, count, out, skip)))
         s_s16Verts += count;
     else
     {
@@ -1047,6 +1198,7 @@ static bool DecodePackedSimplePosNrmTex0(const NativeVertex::InputSnapshot& in, 
 
     if (posIndexed) skip.assign(count, 0);
     else skip.clear();
+    bool anySkip = false;
 
     uint8_t* base = static_cast<uint8_t*>(outBytes);
     const uint32_t stride = native.stride;
@@ -1083,7 +1235,11 @@ static bool DecodePackedSimplePosNrmTex0(const NativeVertex::InputSnapshot& in, 
             float pos[3];
             posRead(p, pos, posScale);
             std::memcpy(cur + offPos, pos, 12);
-            if (nullIdx && posIndexed) skip[v] = 1;
+            if (nullIdx && posIndexed)
+            {
+                skip[v] = 1;
+                anySkip = true;
+            }
         }
 
         if (l.nrm)
@@ -1121,6 +1277,7 @@ static bool DecodePackedSimplePosNrmTex0(const NativeVertex::InputSnapshot& in, 
         }
     }
     GfxNative_NoteA161DecodeFast(count);
+    if (posIndexed && !anySkip) skip.clear();
     return true;
 }
 

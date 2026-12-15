@@ -17,6 +17,9 @@ void Renderer_RepeatLastXfb();
 
 void Perf_OnGuestFrameBegin();
 void Perf_OnGuestFrameEnd();
+// Always-on split of one guest step: work between FrameLoopWait calls, and time
+// inside the wait. Nanoseconds accumulated since the previous take.
+void Perf_TakeLiveFrameNs(uint64_t& gapNs, uint64_t& waitNs, uint64_t& gapCpuNs);
 // Monotonic counters (always incremented; independent of --perf).
 uint64_t Perf_GuestFrameIndex();   // simulation steps (FrameLoopWait)
 uint64_t Perf_XfbFrameIndex();     // unique guest XFB copies

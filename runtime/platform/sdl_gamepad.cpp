@@ -55,23 +55,45 @@ void AddPad(SDL_JoystickID id, bool toast)
     LOG_WARN("controller ignored (4 already connected)");
 }
 
+void ReopenListed()
+{
+    if (!s_inited) return;
+    int n = 0;
+    SDL_JoystickID* ids = SDL_GetGamepads(&n);
+    if (!ids) return;
+    for (int i = 0; i < n; i++)
+        AddPad(ids[i], true);
+    SDL_free(ids);
+}
+
 void RemovePad(SDL_JoystickID id)
 {
-    std::lock_guard lk(s_mu);
-    bool removed = false;
     int slot = -1;
-    for (int i = 0; i < 4; i++)
+    int before = 0;
     {
-        if (!s_pads[i] || SDL_GetGamepadID(s_pads[i]) != id) continue;
-        LOG_INFO("controller {} disconnected", i + 1);
-        SDL_CloseGamepad(s_pads[i]);
-        s_pads[i] = nullptr;
-        removed = true;
-        slot = i;
-        break;
+        std::lock_guard lk(s_mu);
+        for (SDL_Gamepad* p : s_pads)
+            if (p) before++;
+        for (int i = 0; i < 4; i++)
+        {
+            if (!s_pads[i] || SDL_GetGamepadID(s_pads[i]) != id) continue;
+            SDL_CloseGamepad(s_pads[i]);
+            s_pads[i] = nullptr;
+            slot = i;
+            break;
+        }
+        if (slot < 0) return;
+        CompactPads();
     }
-    if (!removed) return;
-    CompactPads();
+    // XInput and hidraw both post REMOVED while the controller is still plugged in,
+    // then list it again under a new id. Reopen before telling the player it is gone.
+    ReopenListed();
+    std::lock_guard lk(s_mu);
+    int after = 0;
+    for (SDL_Gamepad* p : s_pads)
+        if (p) after++;
+    if (after >= before) return;
+    LOG_INFO("controller {} disconnected", slot + 1);
     if (slot == 0)
     {
         LOG_INFO("controller: player 1 pad gone — keyboard/mouse still control player 1");
@@ -92,12 +114,28 @@ int16_t Axis(SDL_Gamepad* p, SDL_GamepadAxis a, bool invert)
 
 void SdlGamepad_ApplyHints()
 {
-    // Must run before SDL_Init(GAMEPAD). Prefer HIDAPI for DualShock / DualSense;
-    // Xbox pads still come through SDL's XInput backend.
+    // Must run before SDL_Init(GAMEPAD).
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+#if defined(_WIN32)
+    // DualShock / DualSense have no inbox driver. Xbox stays on XInput.
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS4, "1");
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS5, "1");
-    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_XBOX, "0");
+    // XInput is not thread-safe. SDL's joystick thread calls XInputGetCapabilities
+    // while the game thread calls XInputGetState, and a failure comes back as
+    // ERROR_DEVICE_NOT_CONNECTED. SDL then removes an Xbox pad that is still
+    // plugged in. Detect on the game thread instead, same thread as the reads.
+    SDL_SetHint(SDL_HINT_JOYSTICK_THREAD, "0");
+#else
+    // hid-playstation and xpad already own these devices. SDL HIDAPI opens hidraw
+    // as well, and hid_read returning an error posts GAMEPAD_REMOVED while the
+    // USB device is still there (DualShock on Linux, the same pattern on Xbox).
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS4, "0");
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS5, "0");
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_XBOX, "0");
+    LOG_INFO("input: PS4/PS5/Xbox use the kernel driver (SDL HIDAPI off for those)");
+#endif
 }
 
 void SdlGamepad_Init()
@@ -128,13 +166,7 @@ void SdlGamepad_HandleEvent(const SDL_Event& e)
 
 void SdlGamepad_Rescan()
 {
-    if (!s_inited) return;
-    int n = 0;
-    SDL_JoystickID* ids = SDL_GetGamepads(&n);
-    if (!ids) return;
-    for (int i = 0; i < n; i++)
-        AddPad(ids[i], true);
-    SDL_free(ids);
+    ReopenListed();
 }
 
 void SdlGamepad_ProbeConnected(bool toast)
@@ -168,6 +200,9 @@ void SdlGamepad_PumpHotplug()
         else if (e.type == SDL_EVENT_JOYSTICK_REMOVED)
             RemovePad(e.jdevice.which);
     }
+    // An ADDED event is easy to miss (Windows pumps this at 4 Hz). The device
+    // is still in SDL's list; open it.
+    ReopenListed();
 }
 
 int SdlGamepad_Count()
@@ -196,6 +231,25 @@ bool SdlGamepad_Read(int index, PadState& out)
     // (regression from 4205982). Linux window loop pumps every frame; this call is still
     // correct and cheap (XInputGetState per open pad).
     SDL_UpdateJoysticks();
+    // Player 1 is polled every frame on both platforms. A pad SDL dropped and
+    // then listed again is reopened here, not only from the window thread.
+    if (index == 0)
+    {
+        static Uint64 s_lastRescan = 0;
+        const Uint64 now = SDL_GetTicks();
+        if (!s_lastRescan || now - s_lastRescan >= 500)
+        {
+            s_lastRescan = now;
+            SDL_JoystickID dead = 0;
+            {
+                std::lock_guard lk(s_mu);
+                if (s_pads[0] && !SDL_GamepadConnected(s_pads[0]))
+                    dead = SDL_GetGamepadID(s_pads[0]);
+            }
+            if (dead) RemovePad(dead);
+            else ReopenListed();
+        }
+    }
 
     std::lock_guard lk(s_mu);
     SDL_Gamepad* p = index >= 0 && index < 4 ? s_pads[index] : nullptr;

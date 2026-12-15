@@ -73,9 +73,14 @@ static void GenLight(std::string& s, uint32_t chanReg, int light, bool alpha)
         W(s, "\t\tattn = 1.0;\n");
         W(s, "\t\tif (length(ldir) == 0.0) ldir = n;\n");
     }
-    // Non-finite attenuation or direction saturates the light to white.
-    W(s, "\t\tif ((asuint(attn) & 0x7FFFFFFFu) >= 0x7F800000u || isNaN(ldir.x) || isNaN(ldir.y) || isNaN(ldir.z))\n");
-    W(s, "\t\t{\n\t\t\tattn = 0.0;\n\t\t\tldir = float3(0.0, 0.0, 1.0);\n\t\t}\n");
+    // A zero denominator makes attn +/-inf. Hardware adds that into the
+    // 8-bit accumulator and clamps, so the light goes full on. Forcing attn
+    // to 0 turned those vertices off and grass flickered light/dark as it
+    // crossed the singularity. NaN still contributes nothing.
+    W(s, "\t\tif (isNaN(ldir.x) || isNaN(ldir.y) || isNaN(ldir.z)) ldir = float3(0.0, 0.0, 1.0);\n");
+    W(s, "\t\t{\n\t\t\tuint ab = asuint(attn) & 0x7FFFFFFFu;\n");
+    W(s, "\t\t\tif (ab > 0x7F800000u) attn = 0.0;\n");
+    W(s, "\t\t\telse if (ab == 0x7F800000u) attn = 255.0;\n\t\t}\n");
     if (diffuse == 0)
         W(s, std::format("\t\tlacc.{0} += int{1}(round(attn * float{1}(lightColor({2}).{0})));\n", swz, cmp, light));
     else

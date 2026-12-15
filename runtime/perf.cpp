@@ -255,6 +255,8 @@ static thread_local uint64_t t_viSpin0 = 0;
 static thread_local uint64_t t_guestEnd = 0;   // last FrameLoopWait exit (for gap)
 static thread_local uint64_t t_guestCpuEnd = 0;
 static thread_local bool t_viSpinning = false;
+static std::atomic<uint64_t> s_liveGapNs{ 0 }, s_liveWaitNs{ 0 }, s_liveGapCpuNs{ 0 };
+static thread_local uint64_t t_liveGapEnd = 0, t_liveGapCpu = 0, t_liveWait0 = 0;
 
 static uint64_t Now() { return Platform_PerfCounter(); }
 
@@ -403,6 +405,14 @@ void Perf_NoteTypedEnqueue(int isBp, uint64_t ns)
 
 void Perf_OnGuestFrameBegin()
 {
+    const uint64_t liveNow = Now();
+    if (t_liveGapEnd)
+    {
+        s_liveGapNs.fetch_add(liveNow - t_liveGapEnd, std::memory_order_relaxed);
+        if (t_liveGapCpu)
+            s_liveGapCpuNs.fetch_add(ThreadCpuNs() - t_liveGapCpu, std::memory_order_relaxed);
+    }
+    t_liveWait0 = liveNow;
     if (!s_on) return;
     const uint64_t now = Now();
     if (t_guestEnd)
@@ -415,9 +425,24 @@ void Perf_OnGuestFrameBegin()
     g_inGuestGap.store(0, std::memory_order_relaxed);
 }
 
+void Perf_TakeLiveFrameNs(uint64_t& gapNs, uint64_t& waitNs, uint64_t& gapCpuNs)
+{
+    gapNs = s_liveGapNs.exchange(0, std::memory_order_relaxed);
+    waitNs = s_liveWaitNs.exchange(0, std::memory_order_relaxed);
+    gapCpuNs = s_liveGapCpuNs.exchange(0, std::memory_order_relaxed);
+}
+
 void Perf_OnGuestFrameEnd()
 {
     s_guestFrameIndex.fetch_add(1, std::memory_order_relaxed);
+    {
+        const uint64_t liveNow = Now();
+        if (t_liveWait0)
+            s_liveWaitNs.fetch_add(liveNow - t_liveWait0, std::memory_order_relaxed);
+        t_liveWait0 = 0;
+        t_liveGapEnd = liveNow;
+        t_liveGapCpu = ThreadCpuNs();
+    }
     A1b_OnSimFrameEnd();  // no-op unless SCR_A1B_POSE_CAPTURE=1
     A1c_OnSimFrameEnd();  // no-op unless SCR_A1C_GX_CAPTURE=1
     A2b_OnSimFrameEnd();  // no-op unless SCR_A2B_FIFO_CAPTURE=1

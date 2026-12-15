@@ -63,9 +63,11 @@ static void WatchdogThread()
         if (!Crash_GuestThreadKnown()) continue;
         // sample a few times and report the most frequent guest functions
         uint32_t samples[16];
+        uintptr_t hostPc[16]{};
         for (int i = 0; i < 16; i++)
         {
-            samples[i] = Crash_GuestFunctionForHost(Crash_SampleGuestPC());
+            hostPc[i] = Crash_SampleGuestPC();
+            samples[i] = Crash_GuestFunctionForHost(hostPc[i]);
             Platform_SleepMs(5);
         }
         std::string s;
@@ -99,11 +101,38 @@ static void WatchdogThread()
             DecoupledPresentStats dp{};
             if (DecoupledPresent_Enabled())
                 DecoupledPresent_GetStats(dp);
+            extern uint64_t Render_TakeFlushNs();
+            const uint64_t gxWaitNs = GX_TakeSyncWaitNs();
+            const uint64_t flushNs = Render_TakeFlushNs();
+            const double simSteps = (double)(sim - lastSim);
+            const double gxMs = simSteps > 0.0 ? ((double)gxWaitNs / 1e6) / simSteps : 0.0;
+            const double flushMs = simSteps > 0.0 ? ((double)flushNs / 1e6) / simSteps : 0.0;
+            uint64_t gapNs = 0, waitNs = 0, gapCpuNs = 0;
+            Perf_TakeLiveFrameNs(gapNs, waitNs, gapCpuNs);
+            const double gapMs = simSteps > 0.0 ? ((double)gapNs / 1e6) / simSteps : 0.0;
+            const double gapCpuMs = simSteps > 0.0 ? ((double)gapCpuNs / 1e6) / simSteps : 0.0;
+            const double waitMs = simSteps > 0.0 ? ((double)waitNs / 1e6) / simSteps : 0.0;
+            uint32_t guestMode = samples[0];
+            uintptr_t hostMode = hostPc[0];
+            int guestModeN = 0;
+            for (int i = 0; i < 16; i++)
+            {
+                int c = 0;
+                for (int j = 0; j < 16; j++)
+                    if (samples[j] == samples[i]) c++;
+                if (c > guestModeN)
+                {
+                    guestModeN = c;
+                    guestMode = samples[i];
+                    hostMode = hostPc[i];
+                }
+            }
             LOG_INFO("status: target {} | simulation_hz {:.1f} | unique_xfb {:.1f} | "
                      "unique_frames_presented {:.1f} | present_calls {:.1f} | "
                      "unique_mid {:.1f} | mid_poseOk {:.1f} | mid_gx {:.1f} | mid_ms {:.2f} | "
                      "guest_vi_hz {:.2f} | display_refresh_hz {:.0f} | vsync {}{} | "
-                     "present {:.2f} ms | GPU blit {:.2f} ms | draws/xfb {} | RSS {} MiB | "
+                     "present {:.2f} ms | GPU blit {:.2f} ms | gx {:.2f} ms | flush {:.2f} ms | "
+                     "gap {:.2f}/{:.2f} ms | wait {:.2f} ms | guest {:08X}x{} host {:x} | draws/xfb {} | RSS {} MiB | "
                      "audio peak {} underruns {} drops {} repeats {} rate {:.0f} Hz",
                      tgt,
                      (sim - lastSim) / secs,
@@ -118,7 +147,8 @@ static void WatchdogThread()
                      dispHz,
                      g_videoConfig.vsync ? "on" : "off",
                      Video_AllowTearing() ? "+tear" : "",
-                     Perf_PresentMsSmooth(), Perf_GpuMsSmooth(), Perf_LastXfbDraws(),
+                     Perf_PresentMsSmooth(), Perf_GpuMsSmooth(), gxMs, flushMs, gapMs, gapCpuMs, waitMs,
+                     guestMode, guestModeN, (unsigned long long)hostMode, Perf_LastXfbDraws(),
                      Platform_ProcessRssMb(),
                      g_audioPeak, g_audioUnderruns, g_audioDrops, g_audioRepeats,
                      (g_audioFrames - lastAudio) / secs);
