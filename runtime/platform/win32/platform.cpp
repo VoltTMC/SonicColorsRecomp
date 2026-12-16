@@ -183,11 +183,14 @@ bool Platform_IsInstalledLayout()
 
 const char* Platform_LauncherDataDir()
 {
-    // Wide getenv so a Unicode RECOMPLAUNCHER_DATA matches UserDir / IsPortable / NAND.
+    // MinGW's _wgetenv is empty unless the wide environment was initialized, while
+    // the launcher sets the narrow variable. Prefer the wide value when it exists.
     static const std::string utf8 = []() -> std::string {
-        const wchar_t* data = _wgetenv(L"RECOMPLAUNCHER_DATA");
-        if (!data || !*data) return {};
-        return Platform_Utf8(data);
+        if (const wchar_t* wide = _wgetenv(L"RECOMPLAUNCHER_DATA"))
+            if (wide[0]) return Platform_Utf8(wide);
+        if (const char* narrow = std::getenv("RECOMPLAUNCHER_DATA"))
+            if (narrow[0]) return narrow;
+        return {};
     }();
     return utf8.empty() ? nullptr : utf8.c_str();
 }

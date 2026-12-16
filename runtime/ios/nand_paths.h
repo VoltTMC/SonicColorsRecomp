@@ -36,35 +36,56 @@ inline bool PathInside(const fs::path& path, const fs::path& root)
     return p == r.substr(0, r.size() - 1) || p.rfind(r, 0) == 0;
 }
 
+inline bool SaveTreeHasFiles(const fs::path& root)
+{
+    std::error_code ec;
+    const fs::path title = root / "title" / "00010000";
+    if (!fs::is_directory(title, ec)) return false;
+    for (const auto& id : fs::directory_iterator(title, ec))
+    {
+        if (ec) break;
+        std::error_code dec;
+        const fs::path data = id.path() / "data";
+        if (!fs::is_directory(data, dec)) continue;
+        for (const auto& file : fs::directory_iterator(data, dec))
+        {
+            if (dec) break;
+            std::error_code fec;
+            if (file.is_regular_file(fec)) return true;
+        }
+    }
+    return false;
+}
+
 inline fs::path DefaultRoot()
 {
-    // RecompLauncher: with the rest of the user data, not beside the executable
-    if (Platform_LauncherDataDir()) return Platform_UserDir() / "userdata";
+    const fs::path exe = Platform_ExeDir();
+    const fs::path sibling = (exe / ".." / "userdata").lexically_normal();
+    const fs::path legacy = exe / "nand";
+    const fs::path beside = exe / "userdata";
+    fs::path user = Platform_UserDir() / "userdata";
+    // RecompLauncher keeps saves in {data}/userdata. That is the same folder as
+    // exe/../userdata when the game is installed one directory under recompdata.
+    if (Platform_LauncherDataDir())
+        user = Platform_UserDir() / "userdata";
     // AppImage: /proc/self/exe is on the read-only squashfs mount. ../userdata
     // cannot be created there, and create_directories throws — the game thread
     // aborts with no further log line (Steam Deck #19).
     if (std::getenv("APPIMAGE"))
     {
-        fs::path nand = Platform_UserDir() / "userdata";
-        if (PathInside(nand, Platform_ExeDir()))
-            nand = XdgProductDir() / "userdata";
-        return nand;
+        if (PathInside(user, exe))
+            user = XdgProductDir() / "userdata";
     }
-    // Config lives in Platform_UserDir. Saves do too, except a dev build whose
-    // exe is in out/ or build/ and whose saves are already in ../userdata.
-    fs::path user = Platform_UserDir() / "userdata";
+    // An empty folder created by a newer build must not hide the tree that
+    // already has the save files. RecompLauncher's folder is that tree.
+    const fs::path existing[] = { user, sibling, legacy, beside };
+    for (const fs::path& candidate : existing)
+        if (SaveTreeHasFiles(candidate)) return candidate;
+    if (Platform_LauncherDataDir() || std::getenv("APPIMAGE")) return user;
     if (Platform_ExplicitPortable() || Platform_IsInstalledLayout()) return user;
     std::error_code ec;
-    if (fs::exists(user, ec)) return user;
-    if (Platform_UserDir() == Platform_ExeDir())
-    {
-        fs::path root = Platform_ExeDir();
-        fs::path sibling = (root / ".." / "userdata").lexically_normal();
-        fs::path legacy = root / "nand";
-        if (sibling != user && fs::exists(sibling, ec)) return sibling;
-        if (fs::exists(legacy, ec)) return legacy;
-    }
-    return user;
+    if (fs::exists(sibling, ec) || !fs::exists(legacy, ec)) return sibling;
+    return legacy;
 }
 
 inline fs::path ActiveRoot()
