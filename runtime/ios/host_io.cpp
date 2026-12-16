@@ -19,12 +19,12 @@ namespace
 std::mutex s_mu;
 std::mutex s_statMu;
 std::mutex s_seekMu;   // seek+fread fallback; pread/ReadFile do not take it
-struct OpenFile
+struct CachedRead
 {
     FILE* f = nullptr;
     int refs = 0;   // OpenRead calls not yet released; eviction must not fclose these
 };
-std::map<std::string, OpenFile> s_files;
+std::map<std::string, CachedRead> s_files;
 std::map<FILE*, void*> s_ownedBufs;
 std::map<FILE*, uint64_t> s_nextOff;   // expected next offset for sequentialHits
 HostIoStats s_stats;
@@ -167,7 +167,7 @@ FILE* HostIo_OpenRead(const std::string& key, const std::filesystem::path& hostP
     }
     FILE* f = OpenHost(hostPath);
     if (!f) return nullptr;
-    s_files[key] = OpenFile{ f, 1 };
+    s_files[key] = CachedRead{ f, 1 };
     if (f && HostIo_ProfileEnabled())
     {
         std::lock_guard<std::mutex> sk(s_statMu);
