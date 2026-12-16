@@ -2237,7 +2237,9 @@ PPC_OVERRIDE(GXLoadPosMtxImm)
 
 PPC_OVERRIDE(GXLoadNrmMtxImm)
 {
-    const uint32_t id = ctx.r[4] & 63u;
+    // 32 normal matrices. The shader reads (positionIndex & 31), so an id of
+    // 60 (GX_IDENTITY) has to land in slot 28, not at row 180.
+    const uint32_t id = ctx.r[4] & 31u;
     DirectOrOriginalXf(ctx, base, 0x400u + id * 3u, 9u, GA::GXLoadNrmMtxImm, XfKind::Nrm);
 }
 
@@ -2294,7 +2296,7 @@ PPC_OVERRIDE(GXLoadNrmMtxIndx3x3)
 {
     // void GXLoadNrmMtxIndx3x3(u16 index, u32 id); SNCP8P @ 8036EEF0 → FIFO 0x28, size 9, CP array 13.
     const uint32_t index = ctx.r[3] & 0xFFFFu;
-    const uint32_t id = ctx.r[4] & 63u;
+    const uint32_t id = ctx.r[4] & 31u;
     const uint32_t xfAddr = 0x400u + id * 3u;
     DirectOrOriginalXfIdx(ctx, base, 13, index, 9u, xfAddr, GA::GXLoadNrmMtxIndx3x3, false);
 }

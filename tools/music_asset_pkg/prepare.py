@@ -19,6 +19,31 @@ def _file_fingerprint(path: Path) -> str:
     return f"{path.resolve()}:{st.st_size}:{int(st.st_mtime_ns)}"
 
 
+def cached_sha256(path: Path, cache_root: Path) -> str:
+    """Full-file digest, reused while size, mtime, and ctime are unchanged.
+
+    Hashing the 1.2 GB soundtrack on every launch is the long pause before
+    the guest starts. The cache key still uses the real digest, so an
+    unchanged file hits the existing patched CPK. ctime changes on a write
+    even when a copy preserves mtime, so that replacement is hashed again.
+    """
+    st = path.stat()
+    stamp = cache_root / "source_sha256.txt"
+    resolved = str(path.resolve())
+    size = str(st.st_size)
+    mtime = str(st.st_mtime_ns)
+    ctime = str(st.st_ctime_ns)
+    if stamp.is_file():
+        lines = stamp.read_text(encoding="utf-8").splitlines()
+        if (len(lines) == 5 and lines[0] == resolved and lines[1] == size and lines[2] == mtime
+                and lines[3] == ctime):
+            return lines[4]
+    digest = sha256_file(path)
+    cache_root.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(f"{resolved}\n{size}\n{mtime}\n{ctime}\n{digest}\n", encoding="utf-8")
+    return digest
+
+
 def content_hash(parts: list[str]) -> str:
     h = hashlib.sha256()
     for p in parts:
@@ -136,7 +161,7 @@ def prepare(
             "use_original": True,
             "message": "no enabled asset mappings — using original CPK",
             "original_cpk": str(original_cpk),
-            "original_sha256": sha256_file(original_cpk),
+            "original_sha256": cached_sha256(original_cpk, cache_root),
         }
         cache_root.mkdir(parents=True, exist_ok=True)
         (cache_root / "current.json").write_text(
@@ -166,7 +191,7 @@ def prepare(
         seen[p] = t["_key"]
 
     fp_parts = [
-        f"cpk:{sha256_file(original_cpk)[:16]}",
+        f"cpk:{cached_sha256(original_cpk, cache_root)[:16]}",
         f"man:{_file_fingerprint(manifest)}",
         "patcher=toc_v2",
         "pack=utf8align",

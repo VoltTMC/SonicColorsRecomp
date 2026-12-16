@@ -36,3 +36,18 @@ inline uint32_t CanonAddr(uint32_t a)
 }
 // Physical addresses (as given to DMA engines) to host pointers.
 inline uint8_t* PhysPtr(uint32_t phys) { return g_base + (0x80000000 | (phys & 0x1FFFFFFF)); }
+
+// True when [p, p+n) sits entirely in MEM1 or MEM2. PhysPtr does not check this;
+// an index of 0xFFFF times a stride walks into the unmapped hole and faults.
+inline bool HostBytesMapped(const void* p, uint32_t n)
+{
+    if (!p || !n || !g_base) return false;
+    const uintptr_t a = (uintptr_t)p;
+    const uintptr_t base = (uintptr_t)g_base;
+    auto inside = [&](uint32_t ea, uint32_t size) {
+        if (n > size) return false;
+        const uintptr_t lo = base + ea;
+        return a >= lo && (uint32_t)(a - lo) <= size - n;
+    };
+    return inside(0x80000000u, MEM1_SIZE) || inside(0x90000000u, MEM2_SIZE);
+}

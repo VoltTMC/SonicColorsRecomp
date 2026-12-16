@@ -119,6 +119,7 @@ void RunJob(AsyncIoJob& j)
         if (f)
         {
             size_t n = HostIo_ReadAt(f, j.pos, j.hostBuf.data(), j.len);
+            HostIo_Release(f);
             j.bytesReturned = (uint32_t)n;
             ok = true;   // short/EOF is not a hard error
         }

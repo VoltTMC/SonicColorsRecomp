@@ -219,6 +219,18 @@ struct Array
     uint32_t stride;
 };
 
+static const uint8_t kZeroGuest[64] = {};
+
+// Indexed arrays are not bounds-checked by PhysPtr. A null index (0xFF/0xFFFF)
+// times the stride can land past MEM1; callers read the pointer before they skip.
+static const uint8_t* IndexedAt(const uint8_t* base, uint32_t idx, uint32_t stride, uint32_t nbytes)
+{
+    if (!base || !nbytes || nbytes > sizeof(kZeroGuest)) return kZeroGuest;
+    if (stride && idx > 0xFFFFFFFFu / stride) return kZeroGuest;
+    const uint8_t* p = base + (size_t)idx * stride;
+    return HostBytesMapped(p, nbytes) ? p : kZeroGuest;
+}
+
 static inline const uint8_t* Fetch(uint8_t type, const uint8_t*& s, const Array& arr, uint32_t directSize,
                                    bool* nullIndex)
 {
@@ -240,7 +252,7 @@ static inline const uint8_t* Fetch(uint8_t type, const uint8_t*& s, const Array&
         s += 2;
         *nullIndex = idx == 0xFFFF;
     }
-    return arr.base + idx * arr.stride;
+    return IndexedAt(arr.base, idx, arr.stride, directSize ? directSize : 1);
 }
 
 // Sink writes converted attributes. HostVertex path writes every field; packed path
@@ -486,16 +498,20 @@ static void DecodeInto(const NativeVertex::InputSnapshot& in, const uint8_t* src
                 if (l.nrmCnt && l.nrmIndex3)
                 {
                     uint32_t i0 = idx(), i1 = idx(), i2 = idx();
-                    nrmRead(arr[1].base + i0 * arr[1].stride, nrm, nrmScale);
-                    nrmRead(arr[1].base + i1 * arr[1].stride + 3 * nrmCompSize, bin, nrmScale);
-                    nrmRead(arr[1].base + i2 * arr[1].stride + 6 * nrmCompSize, tan, nrmScale);
+                    // Each index selects its own 3-component vector. The extra
+                    // component offset belongs to the single-index NBT path below.
+                    const uint32_t nrmBytes = nrmCompSize * 3u;
+                    nrmRead(IndexedAt(arr[1].base, i0, arr[1].stride, nrmBytes), nrm, nrmScale);
+                    nrmRead(IndexedAt(arr[1].base, i1, arr[1].stride, nrmBytes), bin, nrmScale);
+                    nrmRead(IndexedAt(arr[1].base, i2, arr[1].stride, nrmBytes), tan, nrmScale);
                     sink.WriteNrm(nrm);
                     sink.WriteBin(bin);
                     sink.WriteTan(tan);
                 }
                 else
                 {
-                    const uint8_t* p = arr[1].base + idx() * arr[1].stride;
+                    const uint32_t nrmSpan = nrmCompSize * (l.nrmCnt ? 9u : 3u);
+                    const uint8_t* p = IndexedAt(arr[1].base, idx(), arr[1].stride, nrmSpan);
                     nrmRead(p, nrm, nrmScale);
                     sink.WriteNrm(nrm);
                     if (l.nrmCnt)
@@ -686,7 +702,7 @@ bool VertexLoader_DecodeHostFast(const NativeVertex::InputSnapshot& in, const ui
                     idx = BE16(s);
                     s += 2;
                 }
-                ReadCompsFast(l.nrmFmt, 3, arr[1].base + idx * arr[1].stride, nrm, nrmScale);
+                ReadCompsFast(l.nrmFmt, 3, IndexedAt(arr[1].base, idx, arr[1].stride, nrmSize), nrm, nrmScale);
             }
             cur.nrm[0] = nrm[0];
             cur.nrm[1] = nrm[1];
@@ -821,7 +837,7 @@ static bool VertexLoader_DecodeHostS16(const NativeVertex::InputSnapshot& in, co
                 idx = BE16(s);
                 s += 2;
             }
-            LoadS16(arr[1].base + idx * arr[1].stride, nrm, 3, nrmScale);
+            LoadS16(IndexedAt(arr[1].base, idx, arr[1].stride, 6), nrm, 3, nrmScale);
             }
             cur.nrm[0] = nrm[0];
             cur.nrm[1] = nrm[1];
@@ -951,7 +967,7 @@ static bool VertexLoader_DecodeHostF32(const NativeVertex::InputSnapshot& in, co
                     idx = BE16(s);
                     s += 2;
                 }
-                LoadF32(arr[1].base + idx * arr[1].stride, nrm, 3);
+                LoadF32(IndexedAt(arr[1].base, idx, arr[1].stride, 12), nrm, 3);
             }
             cur.nrm[0] = nrm[0];
             cur.nrm[1] = nrm[1];

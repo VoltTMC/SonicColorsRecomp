@@ -55,7 +55,9 @@ public:
 
     IOSReply Close() override
     {
-        Flush();
+        // The fd is dropped after this returns, so a failed write cannot be
+        // retried on the same handle. Tell the game the save did not land.
+        if (!Flush()) return { -103 };
         return { IPC_SUCCESS };
     }
 
@@ -105,16 +107,16 @@ public:
     }
 
 private:
-    void Flush()
+    bool Flush()
     {
-        if (!m_dirty) return;
+        if (!m_dirty) return true;
         // write-then-rename so an interrupted save never leaves a truncated file.
-        // Keep m_dirty on failure so a later Close/Flush can retry (C1 / M7).
         fs::path hp = HostPath(m_name);
         if (!Fs_WriteFileAtomic(hp, m_data.data(), m_data.size()))
-            return;
+            return false;
         m_dirty = false;
         NandAutosave_OnFlush();
+        return true;
     }
 
     uint32_t m_mode;
@@ -215,10 +217,45 @@ public:
             std::error_code ec;
             fs::path a = HostPath(from), b = HostPath(to);
             if (!fs::exists(a, ec)) return { FS_ENOENT };
-            if (fs::exists(b, ec)) fs::remove_all(b, ec);
+            // A directory is never a rename target. remove_all here deleted the
+            // tree, and deleting a file before the rename left neither name when
+            // the rename failed.
+            if (fs::is_directory(b, ec)) return { FS_EEXIST };
+            fs::path hold = b;
+            hold += ".hold";
+            // A crash between the two renames leaves the old file at ".hold".
+            if (fs::exists(hold, ec))
+            {
+                if (fs::exists(b, ec))
+                {
+                    fs::remove(hold, ec);
+                    if (ec) return { FS_EEXIST };
+                }
+                else
+                {
+                    fs::rename(hold, b, ec);
+                    if (ec) return { FS_EEXIST };
+                }
+            }
+            bool held = false;
+            if (fs::exists(b, ec))
+            {
+                if (fs::exists(hold, ec)) return { FS_EEXIST };
+                fs::rename(b, hold, ec);
+                if (ec) return { FS_EEXIST };
+                held = true;
+            }
             fs::rename(a, b, ec);
+            if (ec)
+            {
+                std::error_code undo;
+                if (held) fs::rename(hold, b, undo);
+                LOG_INFO("FS: rename {} -> {} failed", from, to);
+                return { FS_EINVAL };
+            }
+            if (held) fs::remove(hold, ec);
             LOG_INFO("FS: rename {} -> {}", from, to);
-            return { ec ? FS_EINVAL : IPC_SUCCESS };
+            return { IPC_SUCCESS };
         }
         case 0x0A:   // SetFileVersionControl
             return { IPC_SUCCESS };
@@ -252,14 +289,16 @@ public:
             uint32_t maxEntries = Read32(0x80000000 | r.in[1].addr);
             uint8_t* o = PhysPtr(r.io[0].addr);
             memset(o, 0, r.io[0].size);
+            // ISFS directory entries are 13 bytes: 12 characters and a NUL.
+            constexpr uint32_t kNameSlot = 13;
             uint32_t n = 0;
-            size_t pos = 0;
             for (auto& nm : names)
             {
                 if (n >= maxEntries) break;
-                if (pos + nm.size() + 1 > r.io[0].size) break;
-                memcpy(o + pos, nm.c_str(), nm.size() + 1);
-                pos += nm.size() + 1;
+                if ((n + 1ull) * kNameSlot > r.io[0].size) break;
+                uint8_t* dst = o + (size_t)n * kNameSlot;
+                const size_t copy = std::min(nm.size(), (size_t)12);
+                memcpy(dst, nm.data(), copy);
                 n++;
             }
             Write32(0x80000000 | r.io[1].addr, n);

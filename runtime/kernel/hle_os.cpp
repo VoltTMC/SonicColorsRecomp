@@ -1226,6 +1226,19 @@ void GuestWake_Take(uint64_t& n, uint64_t& idle, uint64_t& empty, uint64_t& sel)
 PPC_OVERRIDE(OSWakeupThread)
 {
     const uint32_t queue = ctx.r[3];
+    // The idle thread (803EBF3C) calls this in a loop. An empty queue with no
+    // pending reschedule has nothing to unlink and nothing to switch to.
+    // The loop checks interrupts itself on the next instruction.
+    if (SchedOptEnabled() && SdaOk(ctx.r[13]) && queue &&
+        ld32n(base, queue) == 0 && ld32n(base, ctx.r[13] + kGuestReschedOff) == 0 &&
+        !(g_viGuestSda && queue == g_viGuestSda - 22904u))
+    {
+        // Idle thread: sleep until the timer or a device completion. Spinning
+        // here was the whole heavy-scene gap (tens of millions of empty wakes).
+        if (ctx.lr >= 0x803EBF3Cu && ctx.lr < 0x803EBF54u)
+            Sched_IdleWait();
+        return;
+    }
     if (WakeTrace())
     {
         s_wakeN.fetch_add(1, std::memory_order_relaxed);

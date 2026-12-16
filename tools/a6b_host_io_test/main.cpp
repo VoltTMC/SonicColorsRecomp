@@ -102,6 +102,23 @@ int main()
     if (HostIo_ReadAt(fb, 2, tiny, 4) != 4) return Fail("read b");
     if (std::memcmp(tiny, "CDEF", 4) != 0) return Fail("bytes b");
 
+    // A held file must survive the cache passing 64 entries. Closing it while
+    // another thread is in pread is a use-after-free.
+    for (int i = 0; i < 70; i++)
+    {
+        const fs::path extra = root / ("extra" + std::to_string(i) + ".bin");
+        if (!WriteRaw(extra, "xyz")) return Fail("seed extra");
+        FILE* fx = HostIo_OpenRead(extra.string(), extra);
+        if (!fx) return Fail("open extra");
+        HostIo_Release(fx);
+    }
+    if (HostIo_ReadAt(f1, 100, buf.data(), 4) != 4) return Fail("held read after eviction");
+    if (std::memcmp(buf.data(), payload.data() + 100, 4) != 0) return Fail("held bytes");
+
+    HostIo_Release(f1);
+    HostIo_Release(f2);
+    HostIo_Release(fb);
+
     // NAND atomic still works (unchanged contract)
     const fs::path nand = root / "nand" / "save.bin";
     const std::string save = "SAVE_BYTES_OK";

@@ -56,7 +56,7 @@ struct LightChannel
     bool ambFromVertex = false;
     uint8_t lightMask = 0;   // bit i → light i
     uint8_t diffuseMode = 0; // 0=none,1=sign,2=clamp
-    uint8_t attnMode = 0;    // 0=spec,1=spot,2=none,3=dir
+    uint8_t attnMode = 0;    // register bits: 0=none, 1=specular, 2=directional, 3=spot
 };
 
 struct TexGen

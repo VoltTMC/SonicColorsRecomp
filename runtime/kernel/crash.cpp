@@ -17,6 +17,7 @@
 #include "../debug/a80_frame_health.h"
 #include "../debug/a100_frame_progress.h"
 #include "../region.h"
+#include "../game_addrs.h"
 
 #include <algorithm>
 #include <atomic>
@@ -30,7 +31,39 @@ void Crash_BuildMap()
 {
     for (const PPCFuncMapping* m = Region_Code().funcs; m->host; m++)
         s_hostToGuest.push_back({ (uintptr_t)m->host, m->guest });
+    // Overridden functions keep the recompiled body at a different address from the
+    // trampoline in the table above. Without this, samples inside the body are
+    // credited to whichever function was linked just before it.
+    if (g_ppcOriginals && g_gameAddrs)
+    {
+        const uint32_t n = Region_Code().addrCount;
+        for (uint32_t i = 0; i < n; i++)
+        {
+            if (!g_ppcOriginals[i]) continue;
+            s_hostToGuest.push_back({ (uintptr_t)g_ppcOriginals[i], g_gameAddrs[i] });
+        }
+    }
     std::sort(s_hostToGuest.begin(), s_hostToGuest.end());
+    // An overridden entry in the function table is an 8-byte trampoline. Anything
+    // past it is not that guest function. A full body that sorts last keeps a
+    // wide tail so its own bytes are not reported as guest 0.
+    if (!s_hostToGuest.empty())
+    {
+        const uintptr_t last = s_hostToGuest.back().first;
+        const uint32_t guest = s_hostToGuest.back().second;
+        bool trampoline = false;
+        if (g_ppcOriginals && g_gameAddrs)
+        {
+            const uint32_t n = Region_Code().addrCount;
+            for (uint32_t i = 0; i < n && !trampoline; i++)
+            {
+                if (g_gameAddrs[i] != guest || !g_ppcOriginals[i]) continue;
+                trampoline = (uintptr_t)g_ppcOriginals[i] != last;
+            }
+        }
+        const uintptr_t end = trampoline ? last + 8 : last + 0x1000000;
+        s_hostToGuest.push_back({ end, 0 });
+    }
 }
 
 uint32_t Crash_GuestFunctionForHost(uintptr_t rip)

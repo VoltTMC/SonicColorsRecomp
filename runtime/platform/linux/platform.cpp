@@ -190,6 +190,13 @@ static fs::path XdgDir(const char* var, const char* fallback)
 static bool s_portableRequested = false;
 void Platform_RequestPortable() { s_portableRequested = true; }
 
+bool Platform_ExplicitPortable()
+{
+    if (s_portableRequested) return true;
+    if (const char* e = getenv("SCR_PORTABLE")) return e[0] && e[0] != '0';
+    return false;
+}
+
 bool Platform_IsInstalledLayout()
 {
     std::error_code ec;
@@ -205,8 +212,7 @@ const char* Platform_LauncherDataDir()
 bool Platform_IsPortable()
 {
     if (Platform_LauncherDataDir()) return false;
-    if (s_portableRequested) return true;
-    if (getenv("SCR_PORTABLE")) return true;
+    if (Platform_ExplicitPortable()) return true;
     if (Platform_IsInstalledLayout()) return false;
     fs::path exe = Platform_ExeDir();
     return !getenv("APPIMAGE") && access(exe.c_str(), W_OK) == 0;
@@ -223,7 +229,16 @@ fs::path Platform_UserDir()
             return d;
         }
         fs::path exe = Platform_ExeDir();
-        const bool portable = s_portableRequested || getenv("SCR_PORTABLE");
+        const bool portable = Platform_ExplicitPortable();
+        // installed.txt is an install tree. A writable directory must not keep
+        // config in that tree; the Windows layout already uses XDG's equivalent.
+        if (!portable && Platform_IsInstalledLayout())
+        {
+            fs::path d = XdgDir("XDG_DATA_HOME", ".local/share") / "SonicColorsRecomp";
+            std::error_code ec;
+            fs::create_directories(d, ec);
+            return d;
+        }
         if (portable || (!getenv("APPIMAGE") && access(exe.c_str(), W_OK) == 0)) return exe;
         fs::path d = XdgDir("XDG_DATA_HOME", ".local/share") / "SonicColorsRecomp";
         std::error_code ec;

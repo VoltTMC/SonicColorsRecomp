@@ -391,10 +391,13 @@ void AudioOut_PushDSP(const uint8_t* data, uint32_t bytes, uint32_t sampleRate)
         done.clear();
         if (s_freeBufs.size() < kMaxFreeBufs) s_freeBufs.push_back(std::move(done));
     }
-    if (st.BuffersQueued == 0)
+    const bool restartVoice = st.BuffersQueued == 0;
+    if (restartVoice)
     {
-        // ran dry: rebuild a 30 ms cushion before resuming so jitter is absorbed
-        if (s_staging.size() / 2 < batch * 3) return;
+        // The voice is already empty and at least one batch is staged. Holding
+        // that audio until 30 ms is buffered is a gap on every underrun.
+        // XAudio stops a source voice once the queue stays empty. Submit alone
+        // does not start it again.
         g_audioUnderruns++;
         AudioConvert_AddBackendHints(1, 0);
     }
@@ -426,6 +429,7 @@ void AudioOut_PushDSP(const uint8_t* data, uint32_t bytes, uint32_t sampleRate)
     xb.AudioBytes = (UINT32)(buf.size() * sizeof(int16_t));
     xb.pAudioData = (const BYTE*)buf.data();
     s_voice->SubmitSourceBuffer(&xb);
+    if (restartVoice) s_voice->Start();
 }
 
 // ---------------------------------------------------------------- Wii Remote speakers
@@ -468,6 +472,7 @@ void AudioOut_PushSpeaker(int chan, const int16_t* pcm, uint32_t samples)
     s_spkVoice[chan]->GetState(&vs, XAUDIO2_VOICE_NOSAMPLESPLAYED);
     auto& fl = s_spkInFlight[chan];
     while (fl.size() > vs.BuffersQueued) fl.pop_front();
+    const bool restartSpeaker = vs.BuffersQueued == 0;
     if (vs.BuffersQueued > 6)
     {
         st.clear();
@@ -479,4 +484,5 @@ void AudioOut_PushSpeaker(int chan, const int16_t* pcm, uint32_t samples)
     xb.AudioBytes = (UINT32)(fl.back().size() * sizeof(int16_t));
     xb.pAudioData = (const BYTE*)fl.back().data();
     s_spkVoice[chan]->SubmitSourceBuffer(&xb);
+    if (restartSpeaker) s_spkVoice[chan]->Start();
 }

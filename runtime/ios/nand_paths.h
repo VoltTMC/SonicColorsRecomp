@@ -50,12 +50,21 @@ inline fs::path DefaultRoot()
             nand = XdgProductDir() / "userdata";
         return nand;
     }
-    fs::path root = Platform_ExeDir();
-    fs::path ud = (root / ".." / "userdata").lexically_normal();
-    fs::path legacy = root / "nand";
+    // Config lives in Platform_UserDir. Saves do too, except a dev build whose
+    // exe is in out/ or build/ and whose saves are already in ../userdata.
+    fs::path user = Platform_UserDir() / "userdata";
+    if (Platform_ExplicitPortable() || Platform_IsInstalledLayout()) return user;
     std::error_code ec;
-    if (fs::exists(ud, ec) || !fs::exists(legacy, ec)) return ud;
-    return legacy;
+    if (fs::exists(user, ec)) return user;
+    if (Platform_UserDir() == Platform_ExeDir())
+    {
+        fs::path root = Platform_ExeDir();
+        fs::path sibling = (root / ".." / "userdata").lexically_normal();
+        fs::path legacy = root / "nand";
+        if (sibling != user && fs::exists(sibling, ec)) return sibling;
+        if (fs::exists(legacy, ec)) return legacy;
+    }
+    return user;
 }
 
 inline fs::path ActiveRoot()

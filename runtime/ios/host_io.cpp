@@ -18,7 +18,13 @@ namespace
 {
 std::mutex s_mu;
 std::mutex s_statMu;
-std::map<std::string, FILE*> s_files;
+std::mutex s_seekMu;   // seek+fread fallback; pread/ReadFile do not take it
+struct OpenFile
+{
+    FILE* f = nullptr;
+    int refs = 0;   // OpenRead calls not yet released; eviction must not fclose these
+};
+std::map<std::string, OpenFile> s_files;
 std::map<FILE*, void*> s_ownedBufs;
 std::map<FILE*, uint64_t> s_nextOff;   // expected next offset for sequentialHits
 HostIoStats s_stats;
@@ -116,14 +122,15 @@ FILE* HostIo_OpenRead(const std::string& key, const std::filesystem::path& hostP
     EnsureProfile();
     std::lock_guard<std::mutex> lk(s_mu);
     auto it = s_files.find(key);
-    if (it != s_files.end() && it->second)
+    if (it != s_files.end() && it->second.f)
     {
+        it->second.refs++;
         if (HostIo_ProfileEnabled())
         {
             std::lock_guard<std::mutex> sk(s_statMu);
             s_stats.cacheHits++;
         }
-        return it->second;
+        return it->second.f;
     }
     if (HostIo_ProfileEnabled())
     {
@@ -132,22 +139,26 @@ FILE* HostIo_OpenRead(const std::string& key, const std::filesystem::path& hostP
     }
     if (s_files.size() > 64)
     {
-        for (auto& kv : s_files)
+        for (auto ev = s_files.begin(); ev != s_files.end();)
         {
-            if (!kv.second) continue;
+            if (!ev->second.f || ev->second.refs > 0)
+            {
+                ++ev;
+                continue;
+            }
             {
                 std::lock_guard<std::mutex> sk(s_statMu);
-                s_nextOff.erase(kv.second);
+                s_nextOff.erase(ev->second.f);
             }
-            FreeBuffer(kv.second);
-            fclose(kv.second);
+            FreeBuffer(ev->second.f);
+            fclose(ev->second.f);
             if (HostIo_ProfileEnabled())
             {
                 std::lock_guard<std::mutex> sk(s_statMu);
                 s_stats.closes++;
             }
+            ev = s_files.erase(ev);
         }
-        s_files.clear();
         if (HostIo_ProfileEnabled())
         {
             std::lock_guard<std::mutex> sk(s_statMu);
@@ -155,7 +166,8 @@ FILE* HostIo_OpenRead(const std::string& key, const std::filesystem::path& hostP
         }
     }
     FILE* f = OpenHost(hostPath);
-    s_files[key] = f;
+    if (!f) return nullptr;
+    s_files[key] = OpenFile{ f, 1 };
     if (f && HostIo_ProfileEnabled())
     {
         std::lock_guard<std::mutex> sk(s_statMu);
@@ -169,13 +181,25 @@ void HostIo_CloseAll()
     std::lock_guard<std::mutex> lk(s_mu);
     for (auto& kv : s_files)
     {
-        if (!kv.second) continue;
-        s_nextOff.erase(kv.second);
-        FreeBuffer(kv.second);
-        fclose(kv.second);
+        if (!kv.second.f) continue;
+        s_nextOff.erase(kv.second.f);
+        FreeBuffer(kv.second.f);
+        fclose(kv.second.f);
         if (HostIo_ProfileEnabled()) s_stats.closes++;
     }
     s_files.clear();
+}
+
+void HostIo_Release(FILE* f)
+{
+    if (!f) return;
+    std::lock_guard<std::mutex> lk(s_mu);
+    for (auto& kv : s_files)
+    {
+        if (kv.second.f != f) continue;
+        if (kv.second.refs > 0) kv.second.refs--;
+        return;
+    }
 }
 
 size_t HostIo_ReadAt(FILE* f, uint64_t offset, void* out, size_t length)
@@ -215,6 +239,7 @@ size_t HostIo_ReadAt(FILE* f, uint64_t offset, void* out, size_t length)
     }
 #endif
 
+    std::lock_guard<std::mutex> seekLk(s_seekMu);
 #ifdef _WIN32
     if (_fseeki64(f, (int64_t)offset, SEEK_SET) != 0) return 0;
 #else

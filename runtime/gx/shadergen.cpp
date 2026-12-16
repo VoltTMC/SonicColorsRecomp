@@ -60,6 +60,13 @@ static void GenLight(std::string& s, uint32_t chanReg, int light, bool alpha)
         W(s, std::format("\t\tdistAttn = {1}(xf3({0} + 7));\n", b, diffuse == 0 ? "" : "normalize"));
         W(s, "\t\tattn = max(0.0, dot(cosAttn, float3(1.0, attn, attn * attn))) / dot(distAttn, float3(1.0, attn, attn * attn));\n");
     }
+    else if (attn == 2)
+    {
+        // Directional: the light direction is the vector at +13, not the position.
+        W(s, std::format("\t\tldir = normalize(xf3({0} + 13));\n", b));
+        W(s, "\t\tattn = 1.0;\n");
+        W(s, "\t\tif (length(ldir) == 0.0) ldir = n;\n");
+    }
     else if (attn == 3)
     {
         W(s, std::format("\t\tldir = xf3({0} + 10) - pos.xyz;\n", b));
@@ -193,8 +200,18 @@ std::string GenerateVertexShader(const VSKey& k)
         }
         else if (type == 1)
         {
-            // emboss: shift previous texcoord by the light direction in tangent space
-            W(s, std::format("\t\tfloat3 ldir = normalize(xf3(0x{:X} + 10) - pos.xyz);\n", 0x600 + embossLight * 16));
+            // A directional light stores its vector at +13. A point light's vector
+            // is still position minus vertex. Using position for a directional
+            // light makes the bump offset slide as the object moves.
+            bool embossDir = false;
+            auto embossMask = [](uint32_t r) { return ((r >> 2) & 0xF) | (((r >> 11) & 0xF) << 4); };
+            for (int c = 0; c < 4 && !embossDir; c++)
+                embossDir = ((k.chan[c] >> 9) & 3) == 2 && (embossMask(k.chan[c]) & (1u << embossLight));
+            if (embossDir)
+                W(s, std::format("\t\tfloat3 ldir = normalize(xf3(0x{:X} + 13));\n", 0x600 + embossLight * 16));
+            else
+                W(s, std::format("\t\tfloat3 ldir = normalize(xf3(0x{:X} + 10) - pos.xyz);\n", 0x600 + embossLight * 16));
+            W(s, "\t\tif (length(ldir) == 0.0) ldir = n;\n");
             W(s, std::format("\t\tr = o.tex{} + float3(dot(ldir, _t), dot(ldir, _b), 0.0);\n", embossSrc < i ? embossSrc : 0));
         }
         else if (type == 2)
@@ -491,8 +508,6 @@ int4 sampleTex(uint m, int2 uv)
             W(s, std::format("\tif (!({}{}{})) discard;\n", a0, lg[logic], a1));
         }
     }
-    W(s, "\tif (prev.a == 1) prev.a = 0;\n");
-
     // depth
     W(s, "\tint zCoord = int(depthParams.x) + int((i.clipPos.z / i.clipPos.w) * depthParams.y);\n");
     W(s, "\tzCoord = clamp(zCoord, 0, 16777215);\n");   // decimal: a hex literal makes HLSL pick the unsigned clamp

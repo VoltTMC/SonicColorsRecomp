@@ -40,6 +40,8 @@ std::filesystem::path Platform_ExeDir();
 // Force config/saves/logs next to the executable (call before first Platform_UserDir).
 // Also enabled by SCR_PORTABLE=1 or --portable.
 void Platform_RequestPortable();
+// True only for --portable / SCR_PORTABLE, not for a writable dev directory.
+bool Platform_ExplicitPortable();
 // True when user data is kept next to the executable (portable ZIP / --portable).
 bool Platform_IsPortable();
 // True when the exe directory contains installed.txt (Windows installer layout).

@@ -2,6 +2,7 @@
 
 #include "../gx/gx_state.h"
 
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 
@@ -11,6 +12,18 @@ namespace
 {
 State s_live{};
 int s_enabled = -1;
+// Even = stable. Odd = a writer is in the middle of a matrix. The GPU thread
+// retries the copy so a torn matrix cannot reach the vertex shader.
+std::atomic<uint32_t> s_writeSeq{ 0 };
+
+void BeginXfWrite()
+{
+    s_writeSeq.fetch_add(1, std::memory_order_release);
+}
+void EndXfWrite()
+{
+    s_writeSeq.fetch_add(1, std::memory_order_release);
+}
 } // namespace
 
 bool Enabled()
@@ -45,6 +58,7 @@ void MarkDirtyRange(uint32_t addr, uint32_t count)
 bool WriteWords(uint32_t addr, uint32_t count, const uint32_t* hostWords)
 {
     if (!hostWords || count == 0) return false;
+    BeginXfWrite();
     bool changed = false;
     for (uint32_t i = 0; i < count; i++)
     {
@@ -67,12 +81,14 @@ bool WriteWords(uint32_t addr, uint32_t count, const uint32_t* hostWords)
         MarkDirtyRange(addr, count);
     else
         s_live.stats.identicalSkips++;
+    EndXfWrite();
     return changed;
 }
 
 void WriteWordsForced(uint32_t addr, uint32_t count, const uint32_t* hostWords)
 {
     if (!hostWords || count == 0) return;
+    BeginXfWrite();
     for (uint32_t i = 0; i < count; i++)
     {
         const uint32_t a = (addr + i) & (kXfMemWords - 1);
@@ -86,6 +102,43 @@ void WriteWordsForced(uint32_t addr, uint32_t count, const uint32_t* hostWords)
     if (OverlapsNrm(addr, count)) s_live.stats.nrmWrites++;
     if (!OverlapsPos(addr, count) && !OverlapsNrm(addr, count)) s_live.stats.otherWrites++;
     MarkDirtyRange(addr, count);
+    EndXfWrite();
+}
+
+uint32_t WriteSeq()
+{
+    return s_writeSeq.load(std::memory_order_acquire);
+}
+
+bool DrawBankUnchanged(const uint32_t* uploaded, uint32_t* seqOut)
+{
+    if (!uploaded) return false;
+    for (int spin = 0; spin < 16; spin++)
+    {
+        const uint32_t a = s_writeSeq.load(std::memory_order_acquire);
+        if (a & 1u) continue;
+        const bool eq = std::memcmp(s_live.mem, uploaded, kDrawBankWords * sizeof(uint32_t)) == 0;
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (s_writeSeq.load(std::memory_order_relaxed) != a) continue;
+        if (seqOut) *seqOut = a;
+        return eq;
+    }
+    return false;
+}
+
+uint32_t CopyDrawBank(uint32_t* dst)
+{
+    if (!dst) return 0xFFFFFFFFu;
+    for (int spin = 0; spin < 16; spin++)
+    {
+        const uint32_t a = s_writeSeq.load(std::memory_order_acquire);
+        if (a & 1u) continue;
+        std::memcpy(dst, s_live.mem, kDrawBankWords * sizeof(uint32_t));
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (s_writeSeq.load(std::memory_order_relaxed) == a) return a;
+    }
+    std::memcpy(dst, s_live.mem, kDrawBankWords * sizeof(uint32_t));
+    return 0xFFFFFFFFu;
 }
 
 bool WriteRegWords(uint32_t absAddr, uint32_t count, const uint32_t* hostWords)

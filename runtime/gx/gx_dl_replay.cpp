@@ -19,7 +19,20 @@ static uint32_t s_replayActiveAddr = 0;
 namespace
 {
 constexpr uint32_t kCacheSlots = 16384;
+constexpr int kSpanCap = 32;
+// Lists with more than 32 runs still have a stable index pattern. Remembering
+// that pattern skips the display-list walk. Past this, the walk stays.
+constexpr int kTapeCap = 8192;
 constexpr uint32_t kProbe = 32;
+
+struct TapeSpan
+{
+    uint32_t index;
+    uint32_t run;
+    uint16_t elem;
+    uint8_t slot;
+    uint8_t packed;
+};
 
 enum class Kind : uint8_t
 {
@@ -59,6 +72,39 @@ struct Entry
     uint32_t size = 0;
     uint64_t hash = 0;
     uint64_t drawHash = 0; // vertex bytes the GPU mesh was built from; 0 = none
+    uint64_t vertStamp = 0; // indexed attribute bytes the mesh was built from
+    uint8_t haveVert = 0;
+    // XF_MATINDEX_A/B at the upload. Direct matrix indices live in the list
+    // hash. These are the defaults baked into vertices that do not carry one.
+    uint32_t bakedMtxA = 0;
+    uint32_t bakedMtxB = 0;
+    uint8_t haveMtx = 0;
+    uint8_t haveIndexKind = 0; // 1 = indexKind valid for vcdLo/vcdHi
+    uint8_t indexKind = 0;     // 1 = no indexed attributes, 2 = indexed
+    uint32_t vcdLo = 0;
+    uint32_t vcdHi = 0;
+    uint64_t byteHash = 0;
+    uint64_t baseStamp = 0;
+    uint16_t usedSlot = 0; // bit 15: mask known. bits 0-11: a saved run reads that array
+    uint64_t vatRegs = 0;
+    uint8_t noCp = 0;
+    uint64_t watchPages[16]{};
+    uint8_t watchCount = 0;
+    uint8_t watchOk = 0;
+    // Indexed runs from the last stamp. The index is into the array slot, so a
+    // new base (double buffer) reuses the run and reads the new bytes.
+    // Valid while the display-list hash still matches.
+    uint32_t spanIndex[kSpanCap]{};
+    uint32_t spanRun[kSpanCap]{};
+    uint16_t spanElem[kSpanCap]{};
+    uint8_t spanSlot[kSpanCap]{};
+    uint8_t spanPacked[kSpanCap]{};
+    uint8_t spanDrawCount[kSpanCap]{};
+    uint8_t spanDraws = 0;
+    uint8_t spanCount = 0;
+    uint8_t spanOk = 0; // 1 = inline runs, 2 = tape
+    std::vector<TapeSpan> tape;
+    std::vector<uint16_t> tapeDraws;
     uint64_t lastUse = 0;
     St state = St::Empty;
     uint8_t trust = 0;
@@ -341,6 +387,28 @@ uint64_t SampledHead(const uint8_t* dl, const std::vector<Rec>& ir)
     return h ? h : 1;
 }
 
+bool IrHasCp(const std::vector<Rec>& ir)
+{
+    for (const Rec& r : ir)
+        if (r.kind == Kind::Cp) return true;
+    return false;
+}
+
+uint64_t VatRegsHash()
+{
+    uint64_t h = 14695981039346656037ull;
+    for (int i = 0; i < 8; i++)
+    {
+        h ^= g_gx.cp[CP_VAT_A + i];
+        h *= 0x100000001B3ull;
+        h ^= g_gx.cp[CP_VAT_B + i];
+        h *= 0x100000001B3ull;
+        h ^= g_gx.cp[CP_VAT_C + i];
+        h *= 0x100000001B3ull;
+    }
+    return h;
+}
+
 bool IrHasSmallDraw(const std::vector<Rec>& ir)
 {
     for (const Rec& r : ir)
@@ -393,6 +461,132 @@ void SamplePos(uint64_t& h, const uint32_t* cp, const VertexLayout& l, const uin
 
 Entry s_cache[kCacheSlots];
 uint64_t s_useGen = 1;
+
+struct TapeScratch
+{
+    TapeSpan span[kTapeCap];
+    uint16_t drawCount[kTapeCap];
+    int spans = 0;
+    int draws = 0;
+    uint32_t seen = 0;
+    bool overflow = false;
+};
+thread_local TapeScratch t_tape;
+thread_local std::vector<TapeSpan> t_raw;
+thread_local std::vector<TapeSpan> t_kept;
+
+static void MixGuest(uint64_t& h, uint32_t ea, uint32_t n);
+
+thread_local bool t_skipHash = false;
+
+static void HashSpans(uint64_t& h, const uint32_t* cp, const TapeSpan* sp, int n)
+{
+    if (t_skipHash) return;
+    for (int i = 0; i < n; i++)
+    {
+        const uint8_t slot = sp[i].slot;
+        if (slot >= 12 || !sp[i].run) continue;
+        const uint32_t base = cp[CP_ARRAY_BASE + slot];
+        const uint32_t stride = cp[CP_ARRAY_STRIDE + slot];
+        if (sp[i].packed == 2)
+        {
+            MixGuest(h, base + sp[i].index * stride, sp[i].run);
+            continue;
+        }
+        if (!sp[i].elem) continue;
+        if (sp[i].packed)
+        {
+            if (sp[i].elem > 0xFFFFFFFFu / sp[i].run) continue;
+            MixGuest(h, base + sp[i].index * stride, (uint32_t)sp[i].elem * sp[i].run);
+        }
+        else
+        {
+            for (uint32_t k = 0; k < sp[i].run; k++)
+                MixGuest(h, base + (sp[i].index + k) * stride, sp[i].elem);
+        }
+    }
+}
+
+// Many scattered indices into one array become one sequential hash of the
+// bytes they touch, including the gaps. A later frame uses the same range, so
+// a changed vertex still misses the stamp. Gaps that change force a rebuild.
+static void CompactDraw(const std::vector<TapeSpan>& raw, const uint32_t* cp, std::vector<TapeSpan>& out)
+{
+    out.clear();
+    if (raw.empty()) return;
+    struct Acc
+    {
+        uint32_t minI = 0;
+        uint32_t maxEnd = 0;
+        int n = 0;
+        uint16_t elem = 0;
+        bool mixed = false;
+        bool any = false;
+    };
+    Acc acc[12]{};
+    for (const TapeSpan& s : raw)
+    {
+        if (s.slot >= 12 || !s.run || s.packed == 2) continue;
+        Acc& a = acc[s.slot];
+        const uint32_t end = s.index + s.run;
+        if (!a.any)
+        {
+            a.any = true;
+            a.elem = s.elem;
+            a.minI = s.index;
+            a.maxEnd = end;
+            a.n = 1;
+        }
+        else
+        {
+            if (a.elem != s.elem) a.mixed = true;
+            if (s.index < a.minI) a.minI = s.index;
+            if (end > a.maxEnd) a.maxEnd = end;
+            a.n++;
+        }
+    }
+    bool collapse[12]{};
+    TapeSpan range[12]{};
+    for (int slot = 0; slot < 12; slot++)
+    {
+        const Acc& a = acc[slot];
+        if (!a.any || a.mixed || a.n < 8 || a.maxEnd <= a.minI) continue;
+        const uint32_t stride = cp[CP_ARRAY_STRIDE + slot];
+        const uint32_t base = cp[CP_ARRAY_BASE + slot];
+        if (!stride || !a.elem) continue;
+        const uint32_t count = a.maxEnd - a.minI;
+        if (count <= 1 || (a.minI && stride > 0xFFFFFFFFu / a.minI)) continue;
+        const uint32_t off = a.minI * stride;
+        if (base > 0xFFFFFFFFu - off) continue;
+        if (stride > 0xFFFFFFFFu / (count - 1)) continue;
+        const uint32_t span = (count - 1) * stride;
+        if (span > 0xFFFFFFFFu - a.elem) continue;
+        const uint32_t byteLen = span + a.elem;
+        if (byteLen > 4u * 1024u * 1024u || off > 0xFFFFFFFFu - byteLen) continue;
+        const uint32_t ea = base + off;
+        if (!HostBytesMapped(PhysPtr(ea), byteLen)) continue;
+        collapse[slot] = true;
+        range[slot].index = a.minI;
+        range[slot].run = byteLen;
+        range[slot].elem = 0;
+        range[slot].slot = (uint8_t)slot;
+        range[slot].packed = 2;
+    }
+    for (int slot = 0; slot < 12; slot++)
+        if (collapse[slot]) out.push_back(range[slot]);
+    for (const TapeSpan& s : raw)
+        if (s.slot >= 12 || !collapse[s.slot]) out.push_back(s);
+}
+
+void DropSpans(Entry& e)
+{
+    e.spanOk = 0;
+    e.spanCount = 0;
+    e.spanDraws = 0;
+    e.usedSlot = 0;
+    if (e.tape.capacity()) std::vector<TapeSpan>().swap(e.tape);
+    if (e.tapeDraws.capacity()) std::vector<uint16_t>().swap(e.tapeDraws);
+}
 DlReplayStats s_stats;
 int s_enabled = -1;
 
@@ -402,8 +596,311 @@ inline uint32_t BE32(const uint8_t* p)
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
 }
 
-// Vertex bytes inside the display list. XF/BP/CP constants are not included, so a
-// list whose matrices changed can keep the mesh it already uploaded.
+// Every indexed attribute byte this list reads. Direct bytes, including per-vertex
+// matrix indices, live in the display list, so the list hash covers them. The
+// default matrix index is not in either of those and is checked beside this stamp.
+// Matrix values stay in xf[] and are applied by the shader, so a new matrix in the
+// same slot keeps the mesh. A mesh is drawn only while this stamp still matches
+// the upload.
+struct StampResult
+{
+    uint64_t vat = 14695981039346656037ull;
+    uint64_t bytes = 14695981039346656037ull;
+    bool any = false;
+    bool indexed = false;
+    uint64_t pages[16]{};
+    uint8_t pageN = 0;
+    bool overflow = false;
+    uint32_t spanIndex[kSpanCap]{};
+    uint32_t spanRun[kSpanCap]{};
+    uint16_t spanElem[kSpanCap]{};
+    uint8_t spanSlot[kSpanCap]{};
+    uint8_t spanPacked[kSpanCap]{};
+    uint8_t spanDrawCount[kSpanCap]{};
+    uint8_t spanDraws = 0;
+    uint8_t spanCount = 0;
+    bool spanOverflow = false;
+};
+
+static void MixGuest(uint64_t& h, uint32_t ea, uint32_t n)
+{
+    if (!n || ea > 0xFFFFFFFFu) return;
+    const uint8_t* p = PhysPtr(ea);
+    if (!HostBytesMapped(p, n)) return;
+    const uint8_t* end = p + n;
+    // A wide window is one sequential read. Eight independent chains keep the
+    // multiply from stalling that read. Every byte still enters the hash.
+    if (n >= 256)
+    {
+        uint64_t c0 = h;
+        uint64_t c1 = h ^ 0x9e3779b97f4a7c15ull;
+        uint64_t c2 = h ^ 0xbf58476d1ce4e5b9ull;
+        uint64_t c3 = h ^ 0x94d049bb133111ebull;
+        uint64_t c4 = h ^ 0x853a4c3b2f1e0d9cull;
+        uint64_t c5 = h ^ 0x6a09e667f3bcc909ull;
+        uint64_t c6 = h ^ 0xbb67ae8584caa73bull;
+        uint64_t c7 = h ^ 0x3c6ef372fe94f82bull;
+        while (p + 64 <= end)
+        {
+            uint64_t w0, w1, w2, w3, w4, w5, w6, w7;
+            std::memcpy(&w0, p, 8);
+            std::memcpy(&w1, p + 8, 8);
+            std::memcpy(&w2, p + 16, 8);
+            std::memcpy(&w3, p + 24, 8);
+            std::memcpy(&w4, p + 32, 8);
+            std::memcpy(&w5, p + 40, 8);
+            std::memcpy(&w6, p + 48, 8);
+            std::memcpy(&w7, p + 56, 8);
+            c0 = (c0 ^ w0) * 0x100000001B3ull;
+            c1 = (c1 ^ w1) * 0x100000001B3ull;
+            c2 = (c2 ^ w2) * 0x100000001B3ull;
+            c3 = (c3 ^ w3) * 0x100000001B3ull;
+            c4 = (c4 ^ w4) * 0x100000001B3ull;
+            c5 = (c5 ^ w5) * 0x100000001B3ull;
+            c6 = (c6 ^ w6) * 0x100000001B3ull;
+            c7 = (c7 ^ w7) * 0x100000001B3ull;
+            p += 64;
+        }
+        const uint64_t chain[8] = { c0, c1, c2, c3, c4, c5, c6, c7 };
+        for (uint64_t c : chain)
+            h = (h ^ c) * 0x100000001B3ull;
+    }
+    else if (n >= 16)
+    {
+        uint64_t h0 = h;
+        uint64_t h1 = h ^ 0x9e3779b97f4a7c15ull;
+        while (p + 16 <= end)
+        {
+            uint64_t a, b;
+            std::memcpy(&a, p, 8);
+            std::memcpy(&b, p + 8, 8);
+            h0 = (h0 ^ a) * 0x100000001B3ull;
+            h1 = (h1 ^ b) * 0x100000001B3ull;
+            p += 16;
+        }
+        h = h0 ^ (h1 * 0x100000001B3ull);
+    }
+    while (p + 8 <= end)
+    {
+        uint64_t w;
+        std::memcpy(&w, p, 8);
+        h ^= w;
+        h *= 0x100000001B3ull;
+        p += 8;
+    }
+    while (p < end)
+    {
+        h ^= *p++;
+        h *= 0x100000001B3ull;
+    }
+}
+
+uint64_t StampKey(uint64_t vat, uint64_t bytes)
+{
+    uint64_t h = vat ^ (bytes + 0x9e3779b97f4a7c15ull);
+    h *= 0x100000001B3ull;
+    return h;
+}
+
+StampResult IndexedSourceStamp(const uint8_t* dl, const std::vector<Rec>& ir, bool readMem, bool walkVerts,
+                                const uint32_t* replayIndex, const uint32_t* replayRun, const uint16_t* replayElem,
+                                const uint8_t* replaySlot, const uint8_t* replayPacked, const uint8_t* replayDrawCount,
+                                const TapeSpan* replayTape, const uint16_t* replayDraw16, int replayDraws)
+{
+    static const uint8_t kComp[8] = { 1, 1, 2, 2, 4, 0, 0, 0 };
+    static const uint8_t kColor[8] = { 2, 3, 4, 2, 3, 4, 0, 0 };
+    uint32_t cp[0x100];
+    std::memcpy(cp, g_gx.cp, sizeof(cp));
+    StampResult out;
+    VertexLayout lay{};
+    uint32_t clo = 0, chi = 0, ca = 0, cb = 0, cc = 0;
+    int cvat = -1;
+    int drawOrd = 0;
+    if (walkVerts)
+    {
+        t_tape.spans = 0;
+        t_tape.draws = 0;
+        t_tape.seen = 0;
+        t_tape.overflow = false;
+        t_raw.clear();
+    }
+    for (const Rec& r : ir)
+    {
+        if (r.kind == Kind::Cp)
+        {
+            cp[r.cpReg] = r.a;
+            continue;
+        }
+        if (r.kind != Kind::Draw || !r.a || !r.len) continue;
+        const int vat = r.vat & 7;
+        const uint32_t lo = cp[CP_VCD_LO], hi = cp[CP_VCD_HI];
+        const uint32_t va = cp[CP_VAT_A + vat], vb = cp[CP_VAT_B + vat], vc = cp[CP_VAT_C + vat];
+        // VAT lives outside the list. Without it a new shift reuses the old floats.
+        out.vat ^= va;
+        out.vat *= 0x100000001B3ull;
+        out.vat ^= vb;
+        out.vat *= 0x100000001B3ull;
+        out.vat ^= vc;
+        out.vat *= 0x100000001B3ull;
+        out.any = true;
+        if (!walkVerts)
+        {
+            const bool taped = replayTape != nullptr && replayDraw16 != nullptr;
+            if (drawOrd < replayDraws && (taped || (replayIndex && replayRun && replayElem && replaySlot &&
+                                                    replayPacked && replayDrawCount)))
+            {
+                int begin = 0;
+                for (int d = 0; d < drawOrd; d++) begin += taped ? replayDraw16[d] : replayDrawCount[d];
+                const int nspan = taped ? replayDraw16[drawOrd] : replayDrawCount[drawOrd];
+                if (nspan > 0)
+                {
+                    if (taped)
+                        HashSpans(out.bytes, cp, replayTape + begin, nspan);
+                    else if (nspan <= kSpanCap)
+                    {
+                        TapeSpan tmp[kSpanCap];
+                        for (int i = 0; i < nspan; i++)
+                        {
+                            const int s = begin + i;
+                            tmp[i].index = replayIndex[s];
+                            tmp[i].run = replayRun[s];
+                            tmp[i].elem = replayElem[s];
+                            tmp[i].slot = replaySlot[s];
+                            tmp[i].packed = replayPacked[s];
+                        }
+                        HashSpans(out.bytes, cp, tmp, nspan);
+                    }
+                    out.indexed = true;
+                }
+            }
+            if (drawOrd < replayDraws) drawOrd++;
+            continue;
+        }
+        if (cvat != vat || clo != lo || chi != hi || ca != va || cb != vb || cc != vc)
+        {
+            GX_ComputeLayoutFromWords(lo, hi, va, vb, vc, lay);
+            cvat = vat;
+            clo = lo;
+            chi = hi;
+            ca = va;
+            cb = vb;
+            cc = vc;
+        }
+        const uint8_t* s = dl + r.off;
+        const uint8_t* end = s + r.len;
+        const uint32_t posN = lay.posCnt ? 3u : 2u;
+        const uint32_t posElem = kComp[lay.posFmt] * posN;
+        const uint32_t nrmComps = (lay.nrmCnt && !lay.nrmIndex3) ? 9u : 3u;
+        const uint32_t nrmElem = kComp[lay.nrmFmt] * nrmComps;
+        const uint32_t nidx = (lay.nrmCnt && lay.nrmIndex3) ? 3u : 1u;
+        t_raw.clear();
+        // Consecutive indices into a packed array are one sequential read.
+        // Hashing them one vertex at a time is a random load per index.
+        struct Run
+        {
+            uint32_t idx = 0;
+            uint32_t n = 0;
+            uint32_t base = 0;
+            uint32_t stride = 0;
+            uint32_t elem = 0;
+            uint8_t slot = 0;
+            bool on = false;
+        };
+        Run run[12]{};
+        auto flush = [&](Run& rr) {
+            if (!rr.on || !rr.n || !rr.elem) { rr.on = false; return; }
+            TapeSpan sp;
+            sp.index = rr.idx;
+            sp.run = rr.n;
+            sp.elem = (uint16_t)rr.elem;
+            sp.slot = rr.slot;
+            sp.packed = (rr.stride == rr.elem && rr.elem <= 0xFFFFFFFFu / rr.n) ? 1 : 0;
+            t_raw.push_back(sp);
+            rr.on = false;
+        };
+        auto push = [&](int slot, uint32_t idx, uint32_t base, uint32_t stride, uint32_t elem) {
+            Run& rr = run[slot];
+            if (rr.on && rr.base == base && rr.stride == stride && rr.elem == elem && idx == rr.idx + rr.n)
+            {
+                rr.n++;
+                return;
+            }
+            flush(rr);
+            rr.idx = idx;
+            rr.n = 1;
+            rr.base = base;
+            rr.stride = stride;
+            rr.elem = elem;
+            rr.slot = (uint8_t)slot;
+            rr.on = true;
+        };
+        auto eat = [&](uint8_t type, int slot, uint32_t elem, uint32_t count) {
+            if (!type || s > end) return;
+            if (type == 1)
+            {
+                s += (size_t)elem * count;
+                return;
+            }
+            out.indexed = true;
+            const uint32_t base = cp[CP_ARRAY_BASE + slot];
+            const uint32_t stride = cp[CP_ARRAY_STRIDE + slot];
+            for (uint32_t k = 0; k < count && s < end; k++)
+            {
+                uint32_t idx;
+                if (type == 2)
+                    idx = *s++;
+                else
+                {
+                    if (s + 2 > end) return;
+                    idx = (uint32_t)((s[0] << 8) | s[1]);
+                    s += 2;
+                }
+                push(slot, idx, base, stride, elem);
+            }
+        };
+        for (uint32_t v = 0; v < r.a && s < end; v++)
+        {
+            if (lay.posMtxIdx && s < end) s++;
+            for (int i = 0; i < 8 && s < end; i++)
+                if (lay.texMtxIdx[i]) s++;
+            eat(lay.pos, 0, posElem, 1);
+            if (lay.nrm) eat(lay.nrm, 1, nrmElem, nidx);
+            eat(lay.col[0], 2, kColor[lay.colFmt[0]], 1);
+            eat(lay.col[1], 3, kColor[lay.colFmt[1]], 1);
+            for (int i = 0; i < 8; i++)
+            {
+                const uint32_t tn = lay.texCnt[i] ? 2u : 1u;
+                eat(lay.tex[i], 4 + i, kComp[lay.texFmt[i]] * tn, 1);
+            }
+        }
+        for (Run& rr : run) flush(rr);
+        if (t_raw.size() > t_tape.seen) t_tape.seen = (uint32_t)t_raw.size();
+        CompactDraw(t_raw, cp, t_kept);
+        if (readMem && !t_kept.empty())
+            HashSpans(out.bytes, cp, t_kept.data(), (int)t_kept.size());
+        if (t_tape.overflow || t_tape.draws >= kTapeCap || t_tape.spans + (int)t_kept.size() > kTapeCap ||
+            t_kept.size() > 0xFFFFu)
+        {
+            t_tape.overflow = true;
+            out.spanOverflow = true;
+        }
+        else
+        {
+            for (const TapeSpan& s : t_kept)
+                t_tape.span[t_tape.spans++] = s;
+            const uint16_t n = (uint16_t)t_kept.size();
+            t_tape.drawCount[t_tape.draws++] = n;
+            if (out.spanDraws < kSpanCap && n <= 255)
+            {
+                out.spanDrawCount[out.spanDraws] = (uint8_t)n;
+                out.spanDraws++;
+            }
+        }
+        t_raw.clear();
+    }
+    return out;
+}
+
 uint64_t DrawPayloadHash(const uint8_t* p, const std::vector<Rec>& ir)
 {
     uint64_t h = 14695981039346656037ull;
@@ -877,6 +1374,31 @@ bool GxDl_ReplayEnabled()
     return s_enabled != 0;
 }
 
+static uint64_t MixBase(uint64_t h, uint32_t v)
+{
+    h ^= v;
+    h *= 0x100000001B3ull;
+    return h;
+}
+
+static uint64_t BaseStampOf(const Entry& e, const uint32_t* bases, bool replaySpans)
+{
+    uint64_t h = 14695981039346656037ull;
+    const uint16_t used = (replaySpans && e.noCp && (e.usedSlot & 0x8000u)) ? (uint16_t)(e.usedSlot & 0x0FFFu) : 0;
+    if (!used)
+    {
+        for (int i = 0; i < 24; i++) h = MixBase(h, bases[i]);
+        return h;
+    }
+    for (int i = 0; i < 12; i++)
+    {
+        if ((used & (uint16_t)(1u << i)) == 0) continue;
+        h = MixBase(h, bases[i]);
+        h = MixBase(h, bases[12 + i]);
+    }
+    return h;
+}
+
 bool GxDl_TryReplay(uint32_t addr, uint32_t size)
 {
     if (!GxDl_ReplayEnabled() || !size) return false;
@@ -899,26 +1421,8 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
         return false; // no hash
     }
 
-    // A trusted mesh was checked recently. Skip the full display-list hash and the
-    // array walk; both were multi-millisecond on a heavy copy. Vertex stamps are
-    // not re-checked here: that walk is what dropped Tropical Resort off the GPU
-    // mesh and back onto a software replay every frame.
-    if (MeshOn() && e && e->state == St::Ready && e->trust)
-    {
-        void* mesh = MeshOf(e, addr, size);
-        if (e->noDraw || Render_DlHasBuffers(mesh))
-        {
-            e->trust--;
-            e->lastUse = ++s_useGen;
-            s_stats.hits++;
-            s_stats.reuse++;
-            Replay(addr, p, e->ir, Render_DlHasBuffers(mesh), false, mesh);
-            if ((s_stats.hits & 4095u) == 0)
-                LOG_INFO("dl-mesh: reuse {} rebuild {} hashMs {:.1f} replayMs {:.1f} runMs {:.1f} stampMs {:.1f} hashMB {:.1f}", s_stats.reuse,
-                         s_stats.rebuild, s_stats.hashNs / 1e6, s_stats.replayNs / 1e6, s_stats.runNs / 1e6, s_stats.stampNs / 1e6, s_stats.hashBytes / 1e6);
-            return true;
-        }
-    }
+    // The list is hashed on every call. Direct vertices and per-vertex matrix
+    // indices live in those bytes. Skipping the hash drew the previous mesh.
 
     const uint64_t hashFreq = Platform_PerfFrequency();
     const uint64_t tHash = Platform_PerfCounter();
@@ -937,10 +1441,20 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
         bool gpu = false;
         if (MeshOn())
         {
-            // Display-list bytes already matched. Draw the uploaded mesh. A vertex
-            // stamp here forced a software replay on every static Tropical Resort
-            // list (2.5 GHz heavy gap ~22 ms, 30 unique). The mesh is rebuilt only
-            // when this list has no buffers yet.
+            // A list that produced no GPU buffers still draws from the current
+            // vertices. Hashing it again cannot create a mesh.
+            if (e->noDraw)
+            {
+                const uint64_t tReplay = Platform_PerfCounter();
+                Replay(addr, p, e->ir, false, false, nullptr);
+                if (freqAll) s_stats.replayNs += (Platform_PerfCounter() - tReplay) * 1000000000ull / freqAll;
+                if (prof) s_stats.replayCmds += e->ir.size();
+                return true;
+            }
+            // Display-list bytes already matched. Draw the uploaded mesh only
+            // while every indexed attribute it was built from is unchanged.
+            // A mismatch rebuilds that mesh once. It does not fall back to
+            // parsing the list from scratch on later frames.
             uint32_t bases[24];
             for (int i = 0; i < 12; i++)
             {
@@ -948,25 +1462,133 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
                 bases[12 + i] = g_gx.cp[CP_ARRAY_STRIDE + i];
             }
             uint64_t headBits = 0;
-            if (const uint8_t* hp = PhysPtr(bases[0]))
+            if (const uint8_t* hp = PhysPtr(bases[0]); HostBytesMapped(hp, sizeof(headBits)))
                 std::memcpy(&headBits, hp, sizeof(headBits));
             const uint64_t head = MixStamp(headBits, bases[0] ^ ((uint64_t)bases[12] << 32));
             mesh = MeshOf(e, addr, size);
             const uint64_t tStamp = t0;
-            const bool quick = mesh && Render_DlHasBuffers(mesh);
+            const uint32_t mtxA = NativeTransform::Reg(XF_MATINDEX_A);
+            const uint32_t mtxB = NativeTransform::Reg(XF_MATINDEX_B);
+            const uint32_t liveLo = g_gx.cp[CP_VCD_LO], liveHi = g_gx.cp[CP_VCD_HI];
+            const bool kindKnown = e->haveIndexKind && e->vcdLo == liveLo && e->vcdHi == liveHi;
+            bool readMem = !kindKnown || e->indexKind == 2;
+            const bool replaySpans = e->spanOk != 0;
+            // The indexed bytes of a saved mesh did not change while its array
+            // bases stayed put. Read them again only after a base moves.
+            // Slots the list never indexes are not part of that stamp: their
+            // pointers move while the bytes this mesh reads stay put. A list
+            // that writes array registers still stamps every slot, because the
+            // read address is whatever that write selects.
+            const uint64_t baseStamp = BaseStampOf(*e, bases, replaySpans);
+            const bool skipBytes = e->haveVert && e->baseStamp != 0 && e->baseStamp == baseStamp && replaySpans;
+            const uint64_t vatNow = VatRegsHash();
+            const bool fast = skipBytes && e->noCp && e->vatRegs != 0 && e->vatRegs == vatNow;
+            t_skipHash = skipBytes && !fast;
+            if (replaySpans) s_stats.spanReplay++;
+            else s_stats.spanWalk++;
+            if (e->spanOk == 2) s_stats.spanTape++;
+            StampResult st;
+            if (fast)
+            {
+                st.any = true;
+                st.indexed = e->indexKind == 2;
+            }
+            else if (replaySpans)
+            {
+                if (e->spanOk == 2)
+                    st = IndexedSourceStamp(p, e->ir, true, false, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                            e->tape.data(), e->tapeDraws.data(), (int)e->tapeDraws.size());
+                else
+                    st = IndexedSourceStamp(p, e->ir, true, false, e->spanIndex, e->spanRun, e->spanElem, e->spanSlot,
+                                            e->spanPacked, e->spanDrawCount, nullptr, nullptr, e->spanDraws);
+            }
+            else
+            {
+                st = IndexedSourceStamp(p, e->ir, readMem, true, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                        nullptr, nullptr, -1);
+                if (st.indexed && !readMem)
+                    st = IndexedSourceStamp(p, e->ir, true, true, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                            nullptr, nullptr, -1);
+                if (t_tape.seen > s_stats.spanSeenMax) s_stats.spanSeenMax = t_tape.seen;
+                if (!t_tape.overflow)
+                {
+                    if (t_tape.spans <= kSpanCap && t_tape.draws <= kSpanCap)
+                    {
+                        e->spanCount = (uint8_t)t_tape.spans;
+                        e->spanDraws = (uint8_t)t_tape.draws;
+                        for (int i = 0; i < t_tape.spans; i++)
+                        {
+                            e->spanIndex[i] = t_tape.span[i].index;
+                            e->spanRun[i] = t_tape.span[i].run;
+                            e->spanElem[i] = t_tape.span[i].elem;
+                            e->spanSlot[i] = t_tape.span[i].slot;
+                            e->spanPacked[i] = t_tape.span[i].packed;
+                        }
+                        for (int i = 0; i < t_tape.draws; i++)
+                            e->spanDrawCount[i] = (uint8_t)t_tape.drawCount[i];
+                        e->spanOk = 1;
+                        if (e->tape.capacity()) std::vector<TapeSpan>().swap(e->tape);
+                        if (e->tapeDraws.capacity()) std::vector<uint16_t>().swap(e->tapeDraws);
+                    }
+                    else
+                    {
+                        e->tape.assign(t_tape.span, t_tape.span + t_tape.spans);
+                        e->tapeDraws.assign(t_tape.drawCount, t_tape.drawCount + t_tape.draws);
+                        e->spanOk = 2;
+                    }
+                }
+                else
+                {
+                    DropSpans(*e);
+                    s_stats.spanOverflow++;
+                }
+            }
+            e->haveIndexKind = 1;
+            e->vcdLo = liveLo;
+            e->vcdHi = liveHi;
+            e->indexKind = st.indexed ? 2 : 1;
+            t_skipHash = false;
+            if (e->spanOk && (e->usedSlot & 0x8000u) == 0)
+            {
+                uint16_t used = 0;
+                if (e->spanOk == 2)
+                {
+                    for (const TapeSpan& s : e->tape)
+                        if (s.slot < 12 && s.run)
+                            used = (uint16_t)(used | (uint16_t)(1u << s.slot));
+                }
+                else
+                {
+                    for (int i = 0; i < e->spanCount; i++)
+                        if (e->spanSlot[i] < 12 && e->spanRun[i])
+                            used = (uint16_t)(used | (uint16_t)(1u << e->spanSlot[i]));
+                }
+                e->usedSlot = (uint16_t)(0x8000u | used);
+            }
+            if (!fast && !skipBytes && st.any)
+            {
+                e->byteHash = st.bytes;
+                e->baseStamp = BaseStampOf(*e, bases, e->spanOk != 0);
+            }
+            if (!fast && st.any) e->vatRegs = vatNow;
+            const uint64_t bytes = (fast || skipBytes) ? e->byteHash : st.bytes;
+            const uint64_t vert = fast ? e->vertStamp : (st.any ? StampKey(st.vat, bytes) : 0);
+            const bool mtxSame = e->haveMtx && e->bakedMtxA == mtxA && e->bakedMtxB == mtxB;
+            const bool quick = mesh && Render_DlHasBuffers(mesh) && e->haveVert && e->vertStamp == vert && mtxSame;
             uint64_t stamp = 0;
             FirstDraw first{};
             if (quick)
             {
                 gpu = true;
-                e->trust = 3;
                 e->unstable = 0;
             }
             else
             {
                 if (mesh) Render_DlBuildBegin(mesh);
-                e->trust = 3;
+                e->trust = 0;
                 e->unstable = 0;
+                e->haveVert = 0;
+                e->haveMtx = 0;
                 s_stats.rebuild++;
             }
             if (gpu) s_stats.reuse++;
@@ -977,6 +1599,11 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
             if (!gpu && !quick && mesh)
             {
                 Render_DlCommit(mesh, stamp);
+                e->vertStamp = vert;
+                e->bakedMtxA = mtxA;
+                e->bakedMtxB = mtxB;
+                e->haveMtx = 1;
+                e->haveVert = 1;
                 e->noDraw = Render_DlHasBuffers(mesh) ? 0 : 1;
                 if (!e->noDraw)
                 {
@@ -984,9 +1611,10 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
                     if (first.ok) Render_DlRemember(mesh, bases, head, first.l, (uint32_t)(first.data - p));
                 }
             }
-            if ((s_stats.hits & 4095u) == 0)
-                LOG_INFO("dl-mesh: reuse {} rebuild {} hashMs {:.1f} replayMs {:.1f} runMs {:.1f} stampMs {:.1f} hashMB {:.1f}", s_stats.reuse,
-                         s_stats.rebuild, s_stats.hashNs / 1e6, s_stats.replayNs / 1e6, s_stats.runNs / 1e6, s_stats.stampNs / 1e6, s_stats.hashBytes / 1e6);
+            if ((s_stats.hits & 1048575u) == 0)
+                LOG_INFO("dl-mesh: reuse {} rebuild {} hashMs {:.1f} replayMs {:.1f} runMs {:.1f} stampMs {:.1f} hashMB {:.1f} spanReplay {} spanWalk {} spanOverflow {} spanTape {} spanSeenMax {}", s_stats.reuse,
+                         s_stats.rebuild, s_stats.hashNs / 1e6, s_stats.replayNs / 1e6, s_stats.runNs / 1e6, s_stats.stampNs / 1e6, s_stats.hashBytes / 1e6,
+                         s_stats.spanReplay, s_stats.spanWalk, s_stats.spanOverflow, s_stats.spanTape, s_stats.spanSeenMax);
         }
         else
             Replay(addr, p, e->ir, false, false, nullptr);
@@ -1014,13 +1642,17 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
             // Do not drop the mesh. Dropping it made the next hash match allocate
             // a new buffer, and Aquarium Park did that for thousands of lists a frame.
             e->drawHash = 0;
+            e->haveVert = 0;
+            e->haveMtx = 0;
+            DropSpans(*e);
             const uint64_t tReplay = Platform_PerfCounter();
             const uint64_t freqAll = Platform_PerfFrequency();
             Replay(addr, p, e->ir, false, false, nullptr, true);
             if (freqAll) s_stats.replayNs += (Platform_PerfCounter() - tReplay) * 1000000000ull / freqAll;
-            if ((s_stats.hits & 4095u) == 0)
-                LOG_INFO("dl-mesh: reuse {} rebuild {} hashMs {:.1f} replayMs {:.1f} runMs {:.1f} stampMs {:.1f} hashMB {:.1f}", s_stats.reuse,
-                         s_stats.rebuild, s_stats.hashNs / 1e6, s_stats.replayNs / 1e6, s_stats.runNs / 1e6, s_stats.stampNs / 1e6, s_stats.hashBytes / 1e6);
+            if ((s_stats.hits & 1048575u) == 0)
+                LOG_INFO("dl-mesh: reuse {} rebuild {} hashMs {:.1f} replayMs {:.1f} runMs {:.1f} stampMs {:.1f} hashMB {:.1f} spanReplay {} spanWalk {} spanOverflow {} spanTape {} spanSeenMax {}", s_stats.reuse,
+                         s_stats.rebuild, s_stats.hashNs / 1e6, s_stats.replayNs / 1e6, s_stats.runNs / 1e6, s_stats.stampNs / 1e6, s_stats.hashBytes / 1e6,
+                         s_stats.spanReplay, s_stats.spanWalk, s_stats.spanOverflow, s_stats.spanTape, s_stats.spanSeenMax);
             return true;
         }
         // The command layout changed, so the old IR cannot be replayed. Parsing
@@ -1031,6 +1663,11 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
         Render_DlDrop(addr, size);
         e->mesh = nullptr;
         e->drawHash = 0;
+        e->haveVert = 0;
+        e->haveMtx = 0;
+        e->haveIndexKind = 0;
+        e->watchOk = 0;
+        DropSpans(*e);
         e->ir.clear();
         e->trust = 0;
         e->noDraw = 0;
@@ -1041,6 +1678,7 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
         {
             e->ir = std::move(learned);
             e->largeOnly = IrHasSmallDraw(e->ir) ? 0 : 1;
+            e->noCp = IrHasCp(e->ir) ? 0 : 1;
             e->state = St::Ready;
             e->churn = 0;
             s_stats.hits++;
@@ -1068,8 +1706,11 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
             if (ok)
             {
                 s_stats.compiles++;
+                e->haveIndexKind = 0;
+                e->watchOk = 0;
                 e->ir = std::move(learned);
                 e->largeOnly = IrHasSmallDraw(e->ir) ? 0 : 1;
+            e->noCp = IrHasCp(e->ir) ? 0 : 1;
                 e->hash = hash;
                 e->state = St::Ready;
                 e->trust = 0;
@@ -1098,8 +1739,11 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
         {
             s_stats.compiles++;
             s_stats.hits++;
+            e->haveIndexKind = 0;
+            e->watchOk = 0;
             e->ir = std::move(ir);
             e->largeOnly = IrHasSmallDraw(e->ir) ? 0 : 1;
+            e->noCp = IrHasCp(e->ir) ? 0 : 1;
             e->state = St::Ready;
             e->lastUse = ++s_useGen;
             const uint64_t tReplay = Platform_PerfCounter();
@@ -1122,6 +1766,16 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
         s_stats.misses++;
         return false;
     }
+    // The probe victim is a different list. Drop its GPU buffers before the slot
+    // is overwritten, or that address stays in the mesh map until the process exits.
+    if (slot->state != St::Empty && (slot->addr != addr || slot->size != size))
+    {
+        Render_DlDrop(slot->addr, slot->size);
+        slot->mesh = nullptr;
+        slot->haveVert = 0;
+        slot->haveMtx = 0;
+        DropSpans(*slot);
+    }
     std::vector<Rec> ir;
     if (!Compile(p, size, ir))
     {
@@ -1134,8 +1788,15 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
         slot->churn = 0;
         slot->unstable = 0;
         slot->noDraw = 0;
+        if (slot->mesh)
+            Render_DlDrop(slot->addr, slot->size);
         slot->mesh = nullptr;
         slot->drawHash = 0;
+        slot->haveVert = 0;
+        slot->haveMtx = 0;
+        slot->haveIndexKind = 0;
+        slot->watchOk = 0;
+        DropSpans(*slot);
         slot->ir.clear();
         s_stats.misses++;
         return false;
@@ -1149,10 +1810,18 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
     slot->churn = 0;
     slot->unstable = 0;
     slot->noDraw = 0;
+    if (slot->mesh)
+        Render_DlDrop(slot->addr, slot->size);
     slot->mesh = nullptr;
     slot->drawHash = 0;
+    slot->haveVert = 0;
+    slot->haveMtx = 0;
+    slot->haveIndexKind = 0;
+    slot->watchOk = 0;
+    DropSpans(*slot);
     slot->ir = std::move(ir);
     slot->largeOnly = IrHasSmallDraw(slot->ir) ? 0 : 1;
+    slot->noCp = IrHasCp(slot->ir) ? 0 : 1;
     s_stats.compiles++;
     s_stats.hits++;
     const uint64_t tReplay = Platform_PerfCounter();

@@ -747,10 +747,250 @@ void A3i_OverlayLine(char* buf, size_t bufSize)
 
 // --- Guest hooks -------------------------------------------------------------
 
+// Static scenery runs this for every model every frame. The bone matrices only
+// change when the parent matrix, the local matrix, the scale, or an animation
+// or callback changes. When none of those changed, the previous result is the
+// one this function would write again.
+struct WorldStill
+{
+    uint32_t self = 0;
+    uint32_t res = 0;
+    uint32_t mtx = 0;
+    uint32_t code = 0;
+    uint32_t flags = 0;
+    uint32_t parent = 0;
+    uint32_t attrib = 0;
+    uint32_t gate = 0;
+    uint32_t resSel = 0;
+    uint32_t vout = 0;
+    uint8_t voutOk = 0;
+    uint32_t scale[3]{};
+    uint32_t local[12]{};
+    uint32_t parentMtx[12]{};
+    uint32_t world[12]{};
+};
+static WorldStill s_still[4096];
+static std::atomic<uint32_t> s_stillSkip{ 0 };
+static std::atomic<uint32_t> s_stillRun{ 0 };
+static std::atomic<uint32_t> s_whyCb{ 0 }, s_whyMdl{ 0 }, s_whyChr{ 0 }, s_whyVis{ 0 }, s_whyPat{ 0 };
+static std::atomic<uint32_t> s_whyId{ 0 }, s_whyLocal{ 0 }, s_whyScale{ 0 }, s_whyWorld{ 0 }, s_whyParent{ 0 };
+
+static bool StillBytes(uint32_t ea, const void* cached, uint32_t n)
+{
+    const uint8_t* p = g_base + ea;
+    if (!HostBytesMapped(p, n)) return false;
+    return std::memcmp(p, cached, n) == 0;
+}
+
+static bool CopyStillBytes(uint32_t ea, void* dst, uint32_t n)
+{
+    const uint8_t* p = g_base + ea;
+    if (!HostBytesMapped(p, n)) return false;
+    std::memcpy(dst, p, n);
+    return true;
+}
+
+// fn_805B58D0 classifies the scale against this SDA2 float. The bone pass
+// uses that class, so a new value has to run the original.
+static bool ReadScaleGate(const PPCContext& ctx, uint32_t& out)
+{
+    const uint32_t ea = ctx.r[2] + 0x1184u;
+    if (!HostBytesMapped(g_base + ea, 4)) return false;
+    out = Read32(ea);
+    return true;
+}
+
+// The word that selects the locked-cache bone buffer inside CalcWorld.
+static bool ReadResSel(uint32_t res, uint32_t& out)
+{
+    if (!res || !HostBytesMapped(g_base + res, 0x74)) return false;
+    const uint32_t off = Read32(res + 0x70);
+    if (off > 0x100000u) return false;
+    const uint32_t ea = res + 0x4C + off;
+    if (!HostBytesMapped(g_base + ea, 4)) return false;
+    out = Read32(ea);
+    return true;
+}
+
+static bool CalcWorldInputsStill(const PPCContext& ctx)
+{
+    const uint32_t self = ctx.r[3];
+    if (!HostBytesMapped(g_base + self, 0x130)) return false;
+    // A callback or an animation can change the bones without touching the
+    // local matrix. Those models always run the original. +0x10C is the
+    // pointer CalcWorld passes to fn_805AF500, which writes bones.
+    if (Read32(self + 0xD4))
+    {
+        s_whyCb.fetch_add(1, std::memory_order_relaxed);
+        s_still[(self >> 4) & 4095u].self = 0;
+        return false;
+    }
+    if (Read32(self + 0x11C))
+    {
+        s_whyMdl.fetch_add(1, std::memory_order_relaxed);
+        s_still[(self >> 4) & 4095u].self = 0;
+        return false;
+    }
+    if (Read32(self + 0x124))
+    {
+        s_whyChr.fetch_add(1, std::memory_order_relaxed);
+        s_still[(self >> 4) & 4095u].self = 0;
+        return false;
+    }
+    if (Read32(self + 0x128))
+    {
+        s_whyVis.fetch_add(1, std::memory_order_relaxed);
+        s_still[(self >> 4) & 4095u].self = 0;
+        return false;
+    }
+    if (Read32(self + 0x10C))
+    {
+        s_whyPat.fetch_add(1, std::memory_order_relaxed);
+        s_still[(self >> 4) & 4095u].self = 0;
+        return false;
+    }
+    uint32_t gate = 0, resSel = 0;
+    if (!ReadScaleGate(ctx, gate) || !ReadResSel(Read32(self + 0xE8), resSel)) return false;
+    const uint32_t parent = ctx.r[5];
+    WorldStill& s = s_still[(self >> 4) & 4095u];
+    if (s.self != self || s.res != Read32(self + 0xE8) || s.mtx != Read32(self + 0xEC) ||
+        s.code != Read32(self + 0x108) || s.flags != Read32(self + 0xCC) || s.parent != parent ||
+        s.attrib != Read32(self + 0xF0) || s.gate != gate || s.resSel != resSel)
+    {
+        s_whyId.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    if (!StillBytes(self + 0xC, s.local, sizeof(s.local)))
+    {
+        s_whyLocal.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    if (!StillBytes(self + 0xDC, s.scale, sizeof(s.scale)))
+    {
+        s_whyScale.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    if (!StillBytes(self + 0x3C, s.world, sizeof(s.world)))
+    {
+        s_whyWorld.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    if (!parent) return true;
+    if (StillBytes(parent, s.parentMtx, sizeof(s.parentMtx))) return true;
+    s_whyParent.fetch_add(1, std::memory_order_relaxed);
+    return false;
+}
+
+// vtable+0x24 writes the flag word the bone pass ORs in. The skip is valid
+// only while that word stays the one recorded after the last full run.
+static bool ReadVirtOut(PPCContext& ctx, uint8_t* base, uint32_t self, uint32_t& out)
+{
+    if (!HostBytesMapped(g_base + self, 4)) return false;
+    const uint32_t vt = Read32(self);
+    if (!HostBytesMapped(g_base + vt + 0x24, 4)) return false;
+    const uint32_t fn = Read32(vt + 0x24);
+    if (!fn) return false;
+    const uint32_t sp = ctx.r[1];
+    const uint32_t lr = ctx.lr;
+    const uint32_t r2 = ctx.r[2];
+    const uint32_t r3 = ctx.r[3];
+    const uint32_t r4 = ctx.r[4];
+    const uint32_t r5 = ctx.r[5];
+    if (sp < 0x40) return false;
+    ctx.r[1] = sp - 0x40;
+    if (!HostBytesMapped(g_base + ctx.r[1], 0x40))
+    {
+        ctx.r[1] = sp;
+        return false;
+    }
+    Write32(ctx.r[1] + 0x18, 0);
+    ctx.r[3] = self;
+    ctx.r[4] = 0x20001;
+    ctx.r[5] = ctx.r[1] + 0x18;
+    ctx.lr = 0x805B8928;
+    ppc_call_indirect(ctx, base, fn);
+    out = Read32(ctx.r[1] + 0x18);
+    ctx.r[1] = sp;
+    ctx.lr = lr;
+    ctx.r[2] = r2;
+    ctx.r[3] = r3;
+    ctx.r[4] = r4;
+    ctx.r[5] = r5;
+    return true;
+}
+
+static void CalcWorldRemember(uint32_t self, uint32_t parent, uint32_t gate, uint32_t resSel,
+                              uint32_t vout, bool voutOk)
+{
+    if (!HostBytesMapped(g_base + self, 0x130)) return;
+    WorldStill& s = s_still[(self >> 4) & 4095u];
+    if (Read32(self + 0xD4) | Read32(self + 0x11C) | Read32(self + 0x124) | Read32(self + 0x128) |
+        Read32(self + 0x10C))
+    {
+        s.self = 0;
+        return;
+    }
+    if (parent && !HostBytesMapped(g_base + parent, sizeof(s.parentMtx)))
+    {
+        s.self = 0;
+        return;
+    }
+    s.self = self;
+    s.res = Read32(self + 0xE8);
+    s.mtx = Read32(self + 0xEC);
+    s.code = Read32(self + 0x108);
+    s.flags = Read32(self + 0xCC);
+    s.parent = parent;
+    s.attrib = Read32(self + 0xF0);
+    s.gate = gate;
+    s.resSel = resSel;
+    s.vout = vout;
+    s.voutOk = voutOk ? 1 : 0;
+    if (!CopyStillBytes(self + 0xC, s.local, sizeof(s.local)) ||
+        !CopyStillBytes(self + 0xDC, s.scale, sizeof(s.scale)) ||
+        !CopyStillBytes(self + 0x3C, s.world, sizeof(s.world)) ||
+        (parent && !CopyStillBytes(parent, s.parentMtx, sizeof(s.parentMtx))))
+        s.self = 0;
+}
+
 PPC_OVERRIDE(ScnMdlSimpleCalcWorld)
 {
-    // Capture this before original (r3/r4 may be clobbered). ViewPos may be
-    // filled later in G3dProc task5; array base at this+0xF4 is still valid for joins.
+    // This runs for every model. Capture hooks are off unless an env var is
+    // set. Static models whose inputs have not changed return here; the bone
+    // matrices already stored are what the original would write.
+    static int hooks = -1;
+    if (hooks < 0)
+        hooks = (AnyOn() || A3j_AnyEnabled() || A3k_AnyEnabled() || PoseCapture_Enabled()) ? 1 : 0;
+    if (!hooks)
+    {
+        if (CalcWorldInputsStill(ctx))
+        {
+            uint32_t vout = 0;
+            WorldStill& slot = s_still[(ctx.r[3] >> 4) & 4095u];
+            if (!(slot.voutOk && ReadVirtOut(ctx, base, ctx.r[3], vout) && vout == slot.vout))
+                goto calc_full;
+            const uint32_t n = ++s_stillSkip;
+            if (n == 1024 || n == 4096 || (n & 0x3ffffu) == 0)
+                LOG_INFO("calcworld: skipped {} unchanged models ({} still calculated) "
+                         "cb {} mdl {} chr {} vis {} pat {} id {} local {} scale {} world {} parent {}",
+                         n, s_stillRun.load(), s_whyCb.load(), s_whyMdl.load(), s_whyChr.load(), s_whyVis.load(),
+                         s_whyPat.load(), s_whyId.load(), s_whyLocal.load(), s_whyScale.load(), s_whyWorld.load(),
+                         s_whyParent.load());
+            return;
+        }
+    calc_full:
+        const uint32_t self = ctx.r[3];
+        const uint32_t parent = ctx.r[5];
+        uint32_t gate = 0, resSel = 0;
+        const bool inputs = ReadScaleGate(ctx, gate) && ReadResSel(Read32(self + 0xE8), resSel);
+        PPC_ORIGINAL(ScnMdlSimpleCalcWorld);
+        uint32_t vout = 0;
+        const bool voutOk = inputs && ReadVirtOut(ctx, base, self, vout);
+        if (inputs) CalcWorldRemember(self, parent, gate, resSel, vout, voutOk);
+        else s_still[(self >> 4) & 4095u].self = 0;
+        ++s_stillRun;
+        return;
+    }
     const uint32_t th = ctx.r[3];
     const uint32_t param = ctx.r[4];
     if (AnyOn() && (WorldOn() || OwnOn() || ViewOn() || PalOn()))
@@ -760,7 +1000,6 @@ PPC_OVERRIDE(ScnMdlSimpleCalcWorld)
     if (A3k_AnyEnabled())
         A3k_OnCalcWorld(th, param);
     PPC_ORIGINAL(ScnMdlSimpleCalcWorld);
-    // World arrays are complete after original; associate live player ScnMdl.
     if (PoseCapture_Enabled())
         PoseCapture_OnCalcWorld(th);
 }

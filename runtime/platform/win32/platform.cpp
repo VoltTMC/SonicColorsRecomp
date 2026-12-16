@@ -167,6 +167,14 @@ fs::path Platform_ExeDir()
 static bool s_portable = false;
 void Platform_RequestPortable() { s_portable = true; }
 
+bool Platform_ExplicitPortable()
+{
+    if (s_portable) return true;
+    if (const char* env = getenv("SCR_PORTABLE"))
+        if (env[0] && env[0] != '0') return true;
+    return false;
+}
+
 bool Platform_IsInstalledLayout()
 {
     std::error_code ec;

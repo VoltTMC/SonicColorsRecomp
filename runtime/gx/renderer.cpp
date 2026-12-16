@@ -213,6 +213,12 @@ static ID3DBlob* CompileHLSL(const std::string& src, const char* target)
     return blob;
 }
 
+static void RemoveCachedBlob(const std::string& src, const char* target)
+{
+    std::error_code ec;
+    std::filesystem::remove(ShaderCachePath(src, target), ec);
+}
+
 static inline float AsFloat(uint32_t u)
 {
     float f;
@@ -1175,8 +1181,18 @@ static int PreloadKind(const char* file, std::unordered_map<K, S*, KeyHash<K>>& 
             else cache.erase(key);   // compiled on first use
             continue;
         }
-        cache[key] = CreateFromBlob<S>(b);
+        S* sh = CreateFromBlob<S>(b);
         b->Release();
+        if (!sh)
+        {
+            // A cached blob the device rejected. Leave it out of the map and
+            // compile from source, or GetShader would return null forever.
+            RemoveCachedBlob(src, target);
+            if (g_asyncShaders) { QueueCompile(std::is_same_v<S, ID3D11VertexShader>, std::move(src), key); queued++; }
+            else cache.erase(key);
+            continue;
+        }
+        cache[key] = sh;
         n++;
     }
     if (queued) LOG_INFO("shader cache: compiling {} {} shaders without a cached blob in the background", queued, target);
@@ -1309,8 +1325,13 @@ static S* GetShader(const K& k, std::unordered_map<K, S*, KeyHash<K>>& cache, st
     {
         S* sh = CreateFromBlob<S>(b);
         b->Release();
-        cache[k] = sh;
-        return sh;
+        if (!sh)
+            RemoveCachedBlob(src, target);
+        else
+        {
+            cache[k] = sh;
+            return sh;
+        }
     }
     if (!g_asyncShaders)
     {
@@ -3537,7 +3558,12 @@ void Render_DlDrop(uint32_t addr, uint32_t size)
 {
     const uint64_t key = ((uint64_t)addr << 32) | size;
     auto it = g_dlMeshes.find(key);
-    if (it == g_dlMeshes.end() || !it->second) return;
+    if (it == g_dlMeshes.end()) return;
+    if (!it->second)
+    {
+        g_dlMeshes.erase(it);
+        return;
+    }
     DlMesh& m = *it->second;
     if (s_ret.vb == m.vb || s_ret.ib == m.ib) s_ret = {};
     RetireDl(m.vb);
@@ -3552,6 +3578,7 @@ void Render_DlDrop(uint32_t addr, uint32_t size)
     m.draws.clear();
     m.bv.clear();
     m.bi.clear();
+    g_dlMeshes.erase(it);
 }
 
 bool Render_DlQuickHit(void* mesh, const uint32_t bases[24], uint64_t head)
@@ -3837,34 +3864,70 @@ static void Flush()
         (void)s_xfDirtyBegin;
         (void)s_xfDirtyEnd;
         // The slow Aquarium stretch flushes with XF marked dirty several times
-        // per frame even when the matrix block did not change. The upload is
-        // still the full buffer; identical bytes are not sent again.
-        static uint8_t uploaded[0x680 * 4];
+        // per frame even when the matrix block did not change. Upload a
+        // seqlock snapshot: the guest thread writes these matrices while this
+        // thread reads them, and a torn matrix is a triangle explosion.
+        uint32_t snap[NativeTransform::kDrawBankWords];
+        static uint32_t uploaded[NativeTransform::kDrawBankWords];
+        static uint32_t uploadedSeq = 0xFFFFFFFFu;
         static bool have = false;
-        if (!have || std::memcmp(uploaded, g_gx.xfmem, sizeof(uploaded)) != 0)
+        const uint32_t seqNow = NativeTransform::WriteSeq();
+        // Dirty is set more often than the matrices change. The same even
+        // seqlock value means no write has landed since the last upload.
+        if (have && seqNow == uploadedSeq)
         {
-            g_ctx->UpdateSubresource(s_xfBuf, 0, nullptr, g_gx.xfmem, 0, 0);
-            std::memcpy(uploaded, g_gx.xfmem, sizeof(uploaded));
-            have = true;
-            if (SubmitProfOn())
+            s_xfDirty = false;
+            s_xfDirtyBegin = 0;
+            s_xfDirtyEnd = 0;
+        }
+        else
+        {
+        uint32_t seq = 0;
+        bool settled = false;
+        if (have && NativeTransform::DrawBankUnchanged(uploaded, &seq))
+        {
+            uploadedSeq = seq;
+            settled = true;
+        }
+        else
+        {
+            seq = NativeTransform::CopyDrawBank(snap);
+            // A writer that never left the odd seqlock state would hand us a
+            // torn bank. Keep the previous upload and leave the dirty flag set.
+            if (seq != 0xFFFFFFFFu)
             {
-                s_submit.updateSubN++;
-                s_submit.xfUploadN++;
+                settled = true;
+                if (!have || std::memcmp(uploaded, snap, sizeof(snap)) != 0)
+                {
+                    g_ctx->UpdateSubresource(s_xfBuf, 0, nullptr, snap, 0, 0);
+                    std::memcpy(uploaded, snap, sizeof(snap));
+                    have = true;
+                    if (SubmitProfOn())
+                    {
+                        s_submit.updateSubN++;
+                        s_submit.xfUploadN++;
+                    }
+                }
             }
         }
-        s_xfDirty = false;
-        s_xfDirtyBegin = 0;
-        s_xfDirtyEnd = 0;
-        if (t0)
+        if (settled)
         {
-            const uint64_t freq = Platform_PerfFrequency();
-            if (freq)
+            s_xfDirty = false;
+            s_xfDirtyBegin = 0;
+            s_xfDirtyEnd = 0;
+            if (t0)
             {
-                const uint64_t dt = (Platform_PerfCounter() - t0) * 1000000000ull / freq;
-                if (MidProfOn()) s_midXfUploadNs += dt;
-                if (FrameProfOn()) s_frameXfUploadNs += dt;
-                if (SubmitProfOn()) s_submit.updateSubNs += dt;
+                const uint64_t freq = Platform_PerfFrequency();
+                if (freq)
+                {
+                    const uint64_t dt = (Platform_PerfCounter() - t0) * 1000000000ull / freq;
+                    if (MidProfOn()) s_midXfUploadNs += dt;
+                    if (FrameProfOn()) s_frameXfUploadNs += dt;
+                    if (SubmitProfOn()) s_submit.updateSubNs += dt;
+                }
             }
+            if (seq != 0xFFFFFFFFu) uploadedSeq = seq;
+        }
         }
     }
 

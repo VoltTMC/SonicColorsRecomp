@@ -73,6 +73,12 @@ static void GenLightGLSL(std::string& s, const LightChannel& ch, int light, bool
         W(s, std::format("\t\tdistAttn = {1}(xf3({0} + 7));\n", b, diffuse == 0 ? "" : "normalize"));
         W(s, "\t\tattn = max(0.0, dot(cosAttn, vec3(1.0, attn, attn * attn))) / dot(distAttn, vec3(1.0, attn, attn * attn));\n");
     }
+    else if (attn == 2)
+    {
+        W(s, std::format("\t\tldir = normalize(xf3({0} + 13));\n", b));
+        W(s, "\t\tattn = 1.0;\n");
+        W(s, "\t\tif (length(ldir) == 0.0) ldir = n;\n");
+    }
     else if (attn == 3)
     {
         W(s, std::format("\t\tldir = xf3({0} + 10) - pos.xyz;\n", b));
@@ -86,6 +92,10 @@ static void GenLightGLSL(std::string& s, const LightChannel& ch, int light, bool
         W(s, "\t\tattn = 1.0;\n");
         W(s, "\t\tif (length(ldir) == 0.0) ldir = n;\n");
     }
+    W(s, "\t\tif (isnan(ldir.x) || isnan(ldir.y) || isnan(ldir.z)) ldir = vec3(0.0, 0.0, 1.0);\n");
+    W(s, "\t\t{\n\t\t\tuint ab = floatBitsToUint(attn) & 0x7FFFFFFFu;\n");
+    W(s, "\t\t\tif (ab > 0x7F800000u) attn = 0.0;\n");
+    W(s, "\t\t\telse if (ab == 0x7F800000u) attn = 255.0;\n\t\t}\n");
     if (diffuse == 0)
         W(s, std::format("\t\tlacc.{0} += {1}(round(attn * {2}(lightColor({3}).{0})));\n", swz, ity, fty, light));
     else
@@ -155,6 +165,7 @@ std::string NativeShader::GenerateVertexGlsl(const VertexProgram& k)
     if (hasN)
     {
         W(s, "\tvec3 n = normalize(vec3(dot(nrow(nb), inNrm), dot(nrow(nb + 3u), inNrm), dot(nrow(nb + 6u), inNrm)));\n");
+        W(s, "\tif (isnan(n.x) || isnan(n.y) || isnan(n.z)) n = vec3(0.0, 0.0, 1.0);\n");
         if (hasNbt)
         {
             W(s, "\tvec3 _t = vec3(dot(nrow(nb), inTan), dot(nrow(nb + 3u), inTan), dot(nrow(nb + 6u), inTan));\n");
@@ -209,7 +220,15 @@ std::string NativeShader::GenerateVertexGlsl(const VertexProgram& k)
         }
         else if (tg.type == TexGenType::Emboss)
         {
-            W(s, std::format("\t\tvec3 ldir = normalize(xf3(0x{:X} + 10) - pos.xyz);\n", 0x600 + tg.embossLight * 16));
+            bool embossDir = false;
+            const LightChannel* embossCh[4] = { &k.color[0], &k.color[1], &k.alpha[0], &k.alpha[1] };
+            for (const LightChannel* c : embossCh)
+                if (c->attnMode == 2 && (c->lightMask & (1u << tg.embossLight))) embossDir = true;
+            if (embossDir)
+                W(s, std::format("\t\tvec3 ldir = normalize(xf3(0x{:X} + 13));\n", 0x600 + tg.embossLight * 16));
+            else
+                W(s, std::format("\t\tvec3 ldir = normalize(xf3(0x{:X} + 10) - pos.xyz);\n", 0x600 + tg.embossLight * 16));
+            W(s, "\t\tif (length(ldir) == 0.0) ldir = n;\n");
             W(s, std::format("\t\tr = outTex{} + vec3(dot(ldir, _t), dot(ldir, _b), 0.0);\n", tg.embossSrc < i ? tg.embossSrc : 0));
         }
         else if (tg.type == TexGenType::Color0)
@@ -491,8 +510,6 @@ ivec4 sampleTex(uint m, ivec2 uv)
             W(s, std::format("\tif (!({}{}{})) discard;\n", a0, lg[k.alphaLogic], a1));
         }
     }
-    W(s, "\tif (prev.a == 1) prev.a = 0;\n");
-
     W(s, "\tint zCoord = int(ps.depthParams.x) + int((inClipPos.z / inClipPos.w) * ps.depthParams.y);\n");
     W(s, "\tzCoord = clamp(zCoord, 0, 16777215);\n");
     if (k.zTexOp != 0 && k.numTevStages > 0)

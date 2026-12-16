@@ -86,6 +86,16 @@ inline bool OverlapsNrm(uint32_t addr, uint32_t count)
 
 inline bool IsRegAbs(uint32_t absAddr) { return absAddr >= kXfRegBase && absAddr < kXfRegEnd; }
 
+// Consistent copy of the draw bank (0..kDrawBankWords). Safe against a guest
+// thread writing matrices while the GPU thread uploads them.
+// Copies the draw bank. Returns the even seqlock value that matches dst,
+// or 0xFFFFFFFF if the copy gave up while a write was in progress.
+uint32_t CopyDrawBank(uint32_t* dst);
+uint32_t WriteSeq();
+// True when the live draw bank matches `uploaded` for a stable seqlock value.
+// False if they differ or a writer did not settle within the spin limit.
+bool DrawBankUnchanged(const uint32_t* uploaded, uint32_t* seqOut);
+
 // Host-endian XF words → authoritative store; mirrors into g_gx.xfmem[addr].
 // Returns true if any word differed (caller should dirty / OnXF).
 bool WriteWords(uint32_t addr, uint32_t count, const uint32_t* hostWords);

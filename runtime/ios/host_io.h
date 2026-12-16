@@ -28,6 +28,10 @@ struct HostIoStats
 // Cache key is `key` (typically a stable path string). Returns nullptr on failure.
 FILE* HostIo_OpenRead(const std::string& key, const std::filesystem::path& hostPath);
 
+// Drop one OpenRead reference. The file stays cached until it is idle and the
+// cache is over its cap. Required after every successful OpenRead.
+void HostIo_Release(FILE* f);
+
 // Close every cached file (call from Disc_Open / shutdown).
 void HostIo_CloseAll();
 

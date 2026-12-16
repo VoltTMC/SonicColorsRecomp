@@ -52,14 +52,12 @@ static void GenerateDSPInterrupt(uint64_t delayTicks = 0)
 
 void DSP_PushMail(uint32_t mail, bool interrupt, uint64_t delayTicks)
 {
-    if (interrupt)
-    {
-        if (s_mails.empty())
-            GenerateDSPInterrupt(delayTicks);
-        else
-            s_mails.front().interrupt = true;
-    }
-    s_mails.push_back({ mail, false });
+    // The interrupt belongs to this message. It fires when the message becomes
+    // the one the CPU can read, not by borrowing the flag of whatever is in front.
+    const bool visible = s_mails.empty();
+    s_mails.push_back({ mail, interrupt });
+    if (visible && interrupt)
+        GenerateDSPInterrupt(delayTicks);
 }
 
 static uint16_t ReadMailHigh()
@@ -74,9 +72,10 @@ static uint16_t ReadMailLow()
     if (!s_halted && !s_mails.empty())
     {
         s_lastMail = s_mails.front().value;
-        bool irq = s_mails.front().interrupt;
         s_mails.pop_front();
-        if (irq)
+        // The mail just read already raised its interrupt when it became visible.
+        // The next one raises now, if it asked for one.
+        if (!s_mails.empty() && s_mails.front().interrupt)
             GenerateDSPInterrupt();
     }
     s_lastMail &= ~0x80000000u;
@@ -233,9 +232,13 @@ static void AIDmaEvent(uint64_t, int64_t)
         for (uint32_t i = 0; i < len; i += 4) h = (h ^ *(const uint32_t*)(p + i)) * 1099511628211ull;
         bool silent = true;
         for (uint32_t i = 0; i < len && silent; i++) silent = p[i] == 0;
-        repeat = h == lastHash && !silent;
+        // AID still set means the game never ran since the last block, so these
+        // bytes are the block already played. A loop the game submitted — the
+        // interrupt was acknowledged — is played even when the samples match.
+        const bool gameServiced = (s_control & CTL_AID) == 0;
+        repeat = h == lastHash && !silent && !gameServiced;
         if (repeat) g_audioRepeats++;
-        lastHash = h;
+        if (!repeat) lastHash = h;
     }
     if (!repeat)
         AudioOut_PushDSP(PhysPtr(s_aiCurAddr), len, s_aiSampleRate);

@@ -83,16 +83,18 @@ void RemovePad(SDL_JoystickID id)
             break;
         }
         if (slot < 0) return;
-        CompactPads();
+        // Leave the hole. Compacting first slides player 2 into slot 0, and the
+        // pad that never left is then reopened as player 2.
     }
     // XInput and hidraw both post REMOVED while the controller is still plugged in,
-    // then list it again under a new id. Reopen before telling the player it is gone.
+    // then list it again under a new id. Reopen into the hole before packing slots.
     ReopenListed();
     std::lock_guard lk(s_mu);
     int after = 0;
     for (SDL_Gamepad* p : s_pads)
         if (p) after++;
     if (after >= before) return;
+    CompactPads();
     LOG_INFO("controller {} disconnected", slot + 1);
     if (slot == 0)
     {

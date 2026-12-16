@@ -304,6 +304,7 @@ bool Disc_ReadPartition(uint64_t offset, uint32_t length, uint8_t* out)
         FILE* f = GetFile(sl.path, sl.host);
         if (!f) continue;
         HostIo_ReadAt(f, sl.hostOff, out + sl.outOff, sl.n);
+        HostIo_Release(f);
         if (sl.path.find("sonic2010_0.cpk") != std::string::npos)
             MusicMod_OnCpkHostRead(sl.path, sl.hostOff, (uint32_t)sl.n, out + sl.outOff);
         any = true;
@@ -323,6 +324,7 @@ bool Disc_ReadRaw(uint64_t offset, uint32_t length, uint8_t* out)
     }
     if (!f) return false;
     HostIo_ReadAt(f, offset, out, length);
+    HostIo_Release(f);
     return true;
 }
 
