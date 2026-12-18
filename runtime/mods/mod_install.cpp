@@ -14,6 +14,7 @@
 #include <format>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <set>
 #include <tuple>
 #ifdef _WIN32
@@ -29,6 +30,11 @@ namespace
 // archive bombs: a mod for this game is well below these
 constexpr uint64_t kMaxUnpacked = 4ull << 30;
 constexpr size_t kMaxEntries = 100000;
+
+// mods/gamebanana.json is read, changed and written back: one writer at a time (an install
+// runs on a worker thread while the Mods tab can remove mods). Recursive:
+// ModInstall_RemoveFolder calls ModInstall_Remove.
+std::recursive_mutex s_recordsMutex;
 
 std::string Lower(std::string s)
 {
@@ -286,15 +292,16 @@ std::string FileName(const std::string& rel)
 bool IsGenericFolder(const std::string& name)
 {
     static const std::set<std::string> generic = { "files", "data", "mod", "mods", "extracted", "root", "disc",
-                                                   "dvd", "game", "partition", "content", "install", "rene8p",
-                                                   "renp8p", "renj8p" };
+                                                   "dvd", "game", "partition", "content", "install", "sncp8p",
+                                                   "snce8p", "sncj8p" };
     return generic.count(Lower(name)) != 0;
 }
 
 bool IsGameIdFolder(const std::string& name)
 {
     std::string l = Lower(name);
-    for (const char* id : { "rene8p", "renp8p", "renj8p", "rene", "renp", "renj", "ren" })
+    // Dolphin's texture folder names for this game: the game ID, its first four or three characters
+    for (const char* id : { "sncp8p", "snce8p", "sncj8p", "sncp", "snce", "sncj", "snc" })
         if (l == id) return true;
     return false;
 }
@@ -775,6 +782,9 @@ InstallResult ModInstall_Archive(const fs::path& archive, const InstallSource& s
         r.date = Today();
         r.mods = res.modFolders;
         r.textures = res.textureFolders;
+        // read again: another install may have written the file since (prev is stale from here)
+        std::lock_guard lk(s_recordsMutex);
+        recs = ModInstall_Records(t.modsDir);
         std::erase_if(recs, [&](const InstalledMod& x) { return x.modId == src.modId; });
         recs.push_back(r);
         WriteRecords(t.modsDir, recs);
@@ -790,6 +800,7 @@ InstallResult ModInstall_Archive(const fs::path& archive, const InstallSource& s
 
 bool ModInstall_Remove(const InstallTargets& t, uint64_t modId, std::string& message)
 {
+    std::lock_guard lk(s_recordsMutex);
     std::vector<InstalledMod> recs = ModInstall_Records(t.modsDir);
     auto it = std::find_if(recs.begin(), recs.end(), [&](const InstalledMod& r) { return r.modId == modId; });
     if (it == recs.end()) { message = "not installed"; return false; }
@@ -807,6 +818,7 @@ bool ModInstall_Remove(const InstallTargets& t, uint64_t modId, std::string& mes
 
 bool ModInstall_RemoveFolder(const InstallTargets& t, const std::string& folder, std::string& message)
 {
+    std::lock_guard lk(s_recordsMutex);
     if (folder.empty() || folder == "." || folder == ".." || folder.find_first_of("/\\:") != std::string::npos)
     {
         message = "not a mod folder: " + folder;

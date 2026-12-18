@@ -466,6 +466,7 @@ struct TexEntry
 {
     ID3D11Texture2D* tex = nullptr;
     ID3D11ShaderResourceView* srv = nullptr;
+    ID3D11RenderTargetView* rtv = nullptr;   // EFB copy targets only
     uint32_t w = 0, h = 0;
     uint64_t hash = 0;
     uint32_t lastFrame = 0;
@@ -505,8 +506,10 @@ static std::vector<uint32_t> s_decodeBuf;
 
 static void ReleaseTex(TexEntry& e)
 {
+    if (e.rtv) e.rtv->Release();
     if (e.srv) e.srv->Release();
     if (e.tex) e.tex->Release();
+    e.rtv = nullptr;
     e.srv = nullptr;
     e.tex = nullptr;
 }
@@ -536,6 +539,8 @@ static void CreateTexture(TexEntry& e, uint32_t w, uint32_t h, uint32_t levels, 
     }
     g_device->CreateTexture2D(&td, data ? init.data() : nullptr, &e.tex);
     g_device->CreateShaderResourceView(e.tex, nullptr, &e.srv);
+    if (renderTarget && e.tex)
+        g_device->CreateRenderTargetView(e.tex, nullptr, &e.rtv);
     e.w = w;
     e.h = h;
 }
@@ -642,9 +647,6 @@ static bool InitDevice()
     g_device->CreateTexture2D(&td, nullptr, &s_efbColor);
     g_device->CreateRenderTargetView(s_efbColor, nullptr, &s_efbRTV);
     g_device->CreateShaderResourceView(s_efbColor, nullptr, &s_efbSRV);
-    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    g_device->CreateTexture2D(&td, nullptr, &s_efbColorCopy);
-    g_device->CreateShaderResourceView(s_efbColorCopy, nullptr, &s_efbColorCopySRV);
     // EFB depth
     td.Format = DXGI_FORMAT_R32_TYPELESS;
     td.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
@@ -658,9 +660,8 @@ static bool InitDevice()
     srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
     srvd.Texture2D.MipLevels = 1;
     g_device->CreateShaderResourceView(s_efbDepth, &srvd, &s_efbDepthSRV);
-    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    g_device->CreateTexture2D(&td, nullptr, &s_efbDepthCopy);
-    g_device->CreateShaderResourceView(s_efbDepthCopy, &srvd, &s_efbDepthCopySRV);
+    // s_efbColorCopy / s_efbDepthCopy are created on first use by the replay-isolation
+    // EFB copy path (EnsureEfbCopySources); the live path samples the EFB directly.
 
     // input layout from a representative vertex shader
     VSKey k{};
@@ -702,10 +703,13 @@ static bool InitDevice()
     bd.ByteWidth = 80;
     g_device->CreateBuffer(&bd, nullptr, &s_utilCB);
 
-    // XF memory buffer (0x680 floats)
+    // XF memory buffer (0x680 floats). Dynamic: it changes between draws, and
+    // UpdateSubresource on a DEFAULT buffer that queued draws still read makes the
+    // driver version it (and can make DXVK end the render pass for the transfer).
     D3D11_BUFFER_DESC xb{};
     xb.ByteWidth = 0x680 * 4;
-    xb.Usage = D3D11_USAGE_DEFAULT;
+    xb.Usage = D3D11_USAGE_DYNAMIC;
+    xb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     xb.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     g_device->CreateBuffer(&xb, nullptr, &s_xfBuf);
     D3D11_SHADER_RESOURCE_VIEW_DESC xs{};
@@ -2237,6 +2241,30 @@ static uint32_t HashTextureContents(ID3D11Texture2D* tex, bool everyPixel)
     return h ? h : 1u;
 }
 
+// Copies of the EFB for the replay-isolation EFB→texture path, whose scratch targets
+// have no SRVs. Created on first use; the live path samples s_efbSRV / s_efbDepthSRV.
+static bool EnsureEfbCopySources()
+{
+    if (s_efbColorCopySRV && s_efbDepthCopySRV) return true;
+    if (!g_device || !s_efbColor || !s_efbDepth) return false;
+    D3D11_TEXTURE2D_DESC td{};
+    s_efbColor->GetDesc(&td);
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    if (!s_efbColorCopy && FAILED(g_device->CreateTexture2D(&td, nullptr, &s_efbColorCopy))) return false;
+    if (!s_efbColorCopySRV && FAILED(g_device->CreateShaderResourceView(s_efbColorCopy, nullptr, &s_efbColorCopySRV)))
+        return false;
+    s_efbDepth->GetDesc(&td);   // R32_TYPELESS
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    if (!s_efbDepthCopy && FAILED(g_device->CreateTexture2D(&td, nullptr, &s_efbDepthCopy))) return false;
+    D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
+    srvd.Format = DXGI_FORMAT_R32_FLOAT;
+    srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    srvd.Texture2D.MipLevels = 1;
+    if (!s_efbDepthCopySRV && FAILED(g_device->CreateShaderResourceView(s_efbDepthCopy, &srvd, &s_efbDepthCopySRV)))
+        return false;
+    return true;
+}
+
 static bool EnsureScratchTargets()
 {
     if (!s_ready || !g_device || !s_efbColor || !s_efbDepth) return false;
@@ -2850,11 +2878,13 @@ uint32_t Render_CompareQueueDepth() { return s_asyncCmpDepth; }
 
 // ------------------------------------------------------------------ flush
 static uint32_t s_drawCalls = 0;
-static std::atomic<uint64_t> s_flushNs{ 0 };
+static std::atomic<uint64_t> s_flushTicks{ 0 };   // Platform_PerfCounter ticks; Perf_GxTimingOn only
 
 uint64_t Render_TakeFlushNs()
 {
-    return s_flushNs.exchange(0, std::memory_order_relaxed);
+    const uint64_t ticks = s_flushTicks.exchange(0, std::memory_order_relaxed);
+    const uint64_t freq = Platform_PerfFrequency();
+    return freq ? (uint64_t)((double)ticks * 1e9 / (double)freq) : 0;
 }
 
 void Render_Flush();
@@ -3800,15 +3830,14 @@ static void Flush()
     GfxNative_NoteFlushBegin(s_flushFromIndexedXf, false, vcBegin, (uint32_t)s_indices.size());
     if (FlushVulkan())
         return;
+    // Status-line `flush`. Raw ticks, converted when the status line takes them.
     struct FlushClock
     {
-        uint64_t t = Platform_PerfCounter();
+        uint64_t t = Perf_GxTimingOn() ? Platform_PerfCounter() : 0;
         ~FlushClock()
         {
-            const uint64_t freq = Platform_PerfFrequency();
-            if (freq)
-                s_flushNs.fetch_add((Platform_PerfCounter() - t) * 1000000000ull / freq,
-                                     std::memory_order_relaxed);
+            if (t)
+                s_flushTicks.fetch_add(Platform_PerfCounter() - t, std::memory_order_relaxed);
         }
     } flushClock;
     const bool a5kProf = GfxNative_ProfEnabled();
@@ -3899,14 +3928,22 @@ static void Flush()
                 settled = true;
                 if (!have || std::memcmp(uploaded, snap, sizeof(snap)) != 0)
                 {
-                    g_ctx->UpdateSubresource(s_xfBuf, 0, nullptr, snap, 0, 0);
-                    std::memcpy(uploaded, snap, sizeof(snap));
-                    have = true;
-                    if (SubmitProfOn())
+                    static_assert(sizeof(snap) == 0x680 * 4, "XF SRV is 0x680 floats");
+                    D3D11_MAPPED_SUBRESOURCE xm;
+                    if (SUCCEEDED(g_ctx->Map(s_xfBuf, 0, D3D11_MAP_WRITE_DISCARD, 0, &xm)))
                     {
-                        s_submit.updateSubN++;
-                        s_submit.xfUploadN++;
+                        std::memcpy(xm.pData, snap, sizeof(snap));
+                        g_ctx->Unmap(s_xfBuf, 0);
+                        std::memcpy(uploaded, snap, sizeof(snap));
+                        have = true;
+                        if (SubmitProfOn())
+                        {
+                            s_submit.updateSubN++;   // now a Map(WRITE_DISCARD), counted as before
+                            s_submit.xfUploadN++;
+                        }
                     }
+                    else
+                        settled = false;   // keep the dirty flag; retry on the next Flush
                 }
             }
         }
@@ -4683,6 +4720,27 @@ static void DrawQuad(ID3D11PixelShader* ps, const UtilCB& cb, ID3D11BlendState* 
 static ID3D11BlendState* s_clearBS[4];
 static ID3D11DepthStencilState* s_clearDS[2];
 
+// Blend/depth states shared by EFB clears and EFB copies.
+static void EnsureClearStates()
+{
+    if (s_clearBS[0]) return;
+    for (int i = 0; i < 4; i++)
+    {
+        D3D11_BLEND_DESC d{};
+        d.RenderTarget[0].RenderTargetWriteMask = ((i & 1) ? (D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE) : 0) |
+                                                  ((i & 2) ? D3D11_COLOR_WRITE_ENABLE_ALPHA : 0);
+        g_device->CreateBlendState(&d, &s_clearBS[i]);
+    }
+    for (int i = 0; i < 2; i++)
+    {
+        D3D11_DEPTH_STENCIL_DESC d{};
+        d.DepthEnable = i ? TRUE : FALSE;
+        d.DepthWriteMask = i ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO;
+        d.DepthFunc = D3D11_COMPARISON_ALWAYS;
+        g_device->CreateDepthStencilState(&d, &s_clearDS[i]);
+    }
+}
+
 static void ClearEFB(int x0, int y0, int x1, int y1)
 {
     // A3u player-only mid: scratch already holds retained pre-player colour+depth.
@@ -4731,24 +4789,7 @@ static void ClearEFB(int x0, int y0, int x1, int y1)
     bool colorUpd = (BP(0x41) >> 3) & 1;
     bool alphaUpd = ((BP(0x41) >> 4) & 1) && PixelFormat() == 1;
     bool zUpd = (BP(0x40) >> 4) & 1;
-    if (!s_clearBS[0])
-    {
-        for (int i = 0; i < 4; i++)
-        {
-            D3D11_BLEND_DESC d{};
-            d.RenderTarget[0].RenderTargetWriteMask = ((i & 1) ? (D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE) : 0) |
-                                                      ((i & 2) ? D3D11_COLOR_WRITE_ENABLE_ALPHA : 0);
-            g_device->CreateBlendState(&d, &s_clearBS[i]);
-        }
-        for (int i = 0; i < 2; i++)
-        {
-            D3D11_DEPTH_STENCIL_DESC d{};
-            d.DepthEnable = i ? TRUE : FALSE;
-            d.DepthWriteMask = i ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO;
-            d.DepthFunc = D3D11_COMPARISON_ALWAYS;
-            g_device->CreateDepthStencilState(&d, &s_clearDS[i]);
-        }
-    }
+    EnsureClearStates();
     uint32_t ar = BP(0x4F), gb = BP(0x50);
     UtilCB cb{};
     cb.color[0] = (ar & 0xFF) / 255.0f;
@@ -5421,9 +5462,12 @@ static void DoEFBCopy()
             ReleaseTex(e);
             CreateTexture(e, rw, rh, 1, nullptr, true);
         }
-        ID3D11RenderTargetView* rtv = nullptr;
-        g_device->CreateRenderTargetView(e.tex, nullptr, &rtv);
-        g_ctx->OMSetRenderTargets(1, &rtv, nullptr);
+        if (!e.rtv && e.tex)
+            g_device->CreateRenderTargetView(e.tex, nullptr, &e.rtv);
+        EnsureClearStates();
+        // Binding only the copy target also unbinds the EFB RTV and DSV, so the
+        // live EFB can be sampled below without an intermediate copy.
+        g_ctx->OMSetRenderTargets(1, &e.rtv, nullptr);
         D3D11_VIEWPORT vp{ 0, 0, (float)rw, (float)rh, 0, 1 };
         g_ctx->RSSetViewports(1, &vp);
         D3D11_RECT sr{ 0, 0, (LONG)rw, (LONG)rh };
@@ -5439,18 +5483,38 @@ static void DoEFBCopy()
         cb.iparams[1] = intensity && fmt < 4 ? 1 : 0;
         cb.iparams[2] = depthSrc ? 1 : 0;
         cb.iparams[3] = half ? 1 : 0;
-        ID3D11Texture2D* srcColor = (s_replayIsolation && s_scratchColor) ? s_scratchColor : s_efbColor;
-        ID3D11Texture2D* srcDepth = (s_replayIsolation && s_scratchDepth) ? s_scratchDepth : s_efbDepth;
-        g_ctx->CopyResource(s_efbColorCopy, srcColor);
-        g_ctx->CopyResource(s_efbDepthCopy, srcDepth);
-        ID3D11ShaderResourceView* srvs[2] = { s_efbColorCopySRV, s_efbDepthCopySRV };
+        // The copy shader reads either colour (t0) or depth (t1), never both. The live
+        // EFB is sampled in place; it used to be duplicated whole (colour and depth,
+        // at the internal scale) before every copy. The isolated replay path renders
+        // into scratch targets that have no SRVs, so it still copies, and only the
+        // surface the shader reads.
+        ID3D11ShaderResourceView* srvs[2] = { nullptr, nullptr };
+        const bool scratchSrc = s_replayIsolation && (s_scratchColor || s_scratchDepth);
+        if (!scratchSrc)
+        {
+            if (depthSrc) srvs[1] = s_efbDepthSRV;
+            else srvs[0] = s_efbSRV;
+        }
+        else if (EnsureEfbCopySources())
+        {
+            ID3D11Texture2D* srcColor = s_scratchColor ? s_scratchColor : s_efbColor;
+            ID3D11Texture2D* srcDepth = s_scratchDepth ? s_scratchDepth : s_efbDepth;
+            if (depthSrc)
+            {
+                g_ctx->CopyResource(s_efbDepthCopy, srcDepth);
+                srvs[1] = s_efbDepthCopySRV;
+            }
+            else
+            {
+                g_ctx->CopyResource(s_efbColorCopy, srcColor);
+                srvs[0] = s_efbColorCopySRV;
+            }
+        }
         g_ctx->PSSetShaderResources(0, 2, srvs);
-        g_ctx->PSSetSamplers(0, 1, half ? &s_linearClamp : &s_linearClamp);
-        if (!s_clearBS[0]) ClearEFB(0, 0, 0, 0);   // creates helper states
+        g_ctx->PSSetSamplers(0, 1, &s_linearClamp);
         DrawQuad(s_copyPS, cb, s_clearBS[3], s_clearDS[0]);
         ID3D11ShaderResourceView* nulls[2] = { nullptr, nullptr };
         g_ctx->PSSetShaderResources(0, 2, nulls);
-        rtv->Release();
         // remember the RAM content so later CPU-side uploads invalidate the copy
         static const uint32_t bppTable[16] = { 4, 8, 8, 16, 16, 16, 32, 8, 8, 8, 8, 16, 16, 16, 16, 16 };
         e.ramSize = std::max<uint32_t>(32, tw * th * bppTable[fmt & 15] / 8);
@@ -5552,9 +5616,6 @@ static void ResizeEfb(int newScale)
     g_device->CreateTexture2D(&td, nullptr, &s_efbColor);
     g_device->CreateRenderTargetView(s_efbColor, nullptr, &s_efbRTV);
     g_device->CreateShaderResourceView(s_efbColor, nullptr, &s_efbSRV);
-    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    g_device->CreateTexture2D(&td, nullptr, &s_efbColorCopy);
-    g_device->CreateShaderResourceView(s_efbColorCopy, nullptr, &s_efbColorCopySRV);
     td.Format = DXGI_FORMAT_R32_TYPELESS;
     td.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
     g_device->CreateTexture2D(&td, nullptr, &s_efbDepth);
@@ -5567,9 +5628,6 @@ static void ResizeEfb(int newScale)
     srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
     srvd.Texture2D.MipLevels = 1;
     g_device->CreateShaderResourceView(s_efbDepth, &srvd, &s_efbDepthSRV);
-    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    g_device->CreateTexture2D(&td, nullptr, &s_efbDepthCopy);
-    g_device->CreateShaderResourceView(s_efbDepthCopy, &srvd, &s_efbDepthCopySRV);
     LOG_INFO("dynscale: EFB {}x -> {}x after sustained unique_xfb under 50", prev, s_scale);
 }
 

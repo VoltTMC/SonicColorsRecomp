@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <vector>
 
 namespace
 {
@@ -751,6 +752,16 @@ void A3i_OverlayLine(char* buf, size_t bufSize)
 // change when the parent matrix, the local matrix, the scale, or an animation
 // or callback changes. When none of those changed, the previous result is the
 // one this function would write again.
+//
+// That holds only while the output arrays still hold that result. A model that
+// is freed and built again at the same address (set objects leave and re-enter
+// range, a stage restarts) has the same pointers and inputs but arrays that
+// nothing has written yet. Skipping its first run leaves heap garbage in the
+// attribute array, and CalcView (fn_805AE340) calls through its billboard
+// table with that byte as the index: "indirect call to invalid address"
+// (issue #22). So a skip also needs the outputs to be the bytes the last full
+// run left: the world matrices (+0xEC), the attribute words (+0xF0), and the
+// locked-cache bit CalcWorld sets in +0x104.
 struct WorldStill
 {
     uint32_t self = 0;
@@ -764,16 +775,20 @@ struct WorldStill
     uint32_t resSel = 0;
     uint32_t vout = 0;
     uint8_t voutOk = 0;
+    uint32_t lcBit = 0;
+    uint32_t numMtx = 0;
     uint32_t scale[3]{};
     uint32_t local[12]{};
     uint32_t parentMtx[12]{};
     uint32_t world[12]{};
+    std::vector<uint8_t> out;   // numMtx world matrices, then numMtx attribute words
 };
 static WorldStill s_still[4096];
 static std::atomic<uint32_t> s_stillSkip{ 0 };
 static std::atomic<uint32_t> s_stillRun{ 0 };
 static std::atomic<uint32_t> s_whyCb{ 0 }, s_whyMdl{ 0 }, s_whyChr{ 0 }, s_whyVis{ 0 }, s_whyPat{ 0 };
 static std::atomic<uint32_t> s_whyId{ 0 }, s_whyLocal{ 0 }, s_whyScale{ 0 }, s_whyWorld{ 0 }, s_whyParent{ 0 };
+static std::atomic<uint32_t> s_whyOut{ 0 };
 
 static bool StillBytes(uint32_t ea, const void* cached, uint32_t n)
 {
@@ -810,6 +825,52 @@ static bool ReadResSel(uint32_t res, uint32_t& out)
     if (!HostBytesMapped(g_base + ea, 4)) return false;
     out = Read32(ea);
     return true;
+}
+
+// CalcWorld writes resSel world matrices and attribute words. CalcView reads
+// the count in +0x102 of each array. Check whichever range is larger.
+static bool OutputSpan(uint32_t self, uint32_t resSel, uint32_t& n, const uint8_t*& mtx, const uint8_t*& attr)
+{
+    const uint32_t viewN = Read16(self + 0x102);
+    n = resSel > viewN ? resSel : viewN;
+    if (n == 0 || n > 1024u) return false;
+    const uint32_t m = Read32(self + 0xEC);
+    const uint32_t a = Read32(self + 0xF0);
+    if (!m || !a) return false;
+    mtx = g_base + m;
+    attr = g_base + a;
+    return HostBytesMapped(mtx, n * 48u) && HostBytesMapped(attr, n * 4u);
+}
+
+static bool CalcWorldOutputsStill(uint32_t self, const WorldStill& s)
+{
+    uint32_t n = 0;
+    const uint8_t* mtx = nullptr;
+    const uint8_t* attr = nullptr;
+    if (!OutputSpan(self, s.resSel, n, mtx, attr)) return false;
+    if (n == s.numMtx && s.out.size() == n * 52u && (Read32(self + 0x104) & 1u) == s.lcBit &&
+        std::memcmp(mtx, s.out.data(), n * 48u) == 0 && std::memcmp(attr, s.out.data() + n * 48u, n * 4u) == 0)
+        return true;
+    const uint32_t k = s_whyOut.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (k <= 8)
+    {
+        // The low byte of each attribute word is CalcView's billboard mode;
+        // its table at 0x807476D0 has six entries after the unused zero.
+        uint32_t bad = 0, mtxDiff = 0, attrDiff = 0;
+        const bool sized = n == s.numMtx && s.out.size() == n * 52u;
+        for (uint32_t i = 0; i < n; i++)
+        {
+            if (attr[i * 4u + 3u] > 6u) bad++;
+            if (!sized) continue;
+            if (std::memcmp(mtx + i * 48u, s.out.data() + i * 48u, 48u)) mtxDiff++;
+            if (std::memcmp(attr + i * 4u, s.out.data() + n * 48u + i * 4u, 4u)) attrDiff++;
+        }
+        LOG_INFO("calcworld: model {:08x} has the inputs of its last run but not its outputs "
+                 "({} of {} matrices and {} attribute words changed, {} hold no billboard mode, "
+                 "locked-cache bit {}); running the original",
+                 self, mtxDiff, n, attrDiff, bad, (Read32(self + 0x104) & 1u) == s.lcBit ? "same" : "changed");
+    }
+    return false;
 }
 
 static bool CalcWorldInputsStill(const PPCContext& ctx)
@@ -946,6 +1007,19 @@ static void CalcWorldRemember(uint32_t self, uint32_t parent, uint32_t gate, uin
     s.resSel = resSel;
     s.vout = vout;
     s.voutOk = voutOk ? 1 : 0;
+    s.lcBit = Read32(self + 0x104) & 1u;
+    uint32_t n = 0;
+    const uint8_t* mtx = nullptr;
+    const uint8_t* attr = nullptr;
+    if (!OutputSpan(self, resSel, n, mtx, attr))
+    {
+        s.self = 0;
+        return;
+    }
+    s.numMtx = n;
+    s.out.resize(n * 52u);
+    std::memcpy(s.out.data(), mtx, n * 48u);
+    std::memcpy(s.out.data() + n * 48u, attr, n * 4u);
     if (!CopyStillBytes(self + 0xC, s.local, sizeof(s.local)) ||
         !CopyStillBytes(self + 0xDC, s.scale, sizeof(s.scale)) ||
         !CopyStillBytes(self + 0x3C, s.world, sizeof(s.world)) ||
@@ -969,13 +1043,15 @@ PPC_OVERRIDE(ScnMdlSimpleCalcWorld)
             WorldStill& slot = s_still[(ctx.r[3] >> 4) & 4095u];
             if (!(slot.voutOk && ReadVirtOut(ctx, base, ctx.r[3], vout) && vout == slot.vout))
                 goto calc_full;
+            if (!CalcWorldOutputsStill(ctx.r[3], slot))
+                goto calc_full;
             const uint32_t n = ++s_stillSkip;
             if (n == 1024 || n == 4096 || (n & 0x3ffffu) == 0)
                 LOG_INFO("calcworld: skipped {} unchanged models ({} still calculated) "
-                         "cb {} mdl {} chr {} vis {} pat {} id {} local {} scale {} world {} parent {}",
+                         "cb {} mdl {} chr {} vis {} pat {} id {} local {} scale {} world {} parent {} out {}",
                          n, s_stillRun.load(), s_whyCb.load(), s_whyMdl.load(), s_whyChr.load(), s_whyVis.load(),
                          s_whyPat.load(), s_whyId.load(), s_whyLocal.load(), s_whyScale.load(), s_whyWorld.load(),
-                         s_whyParent.load());
+                         s_whyParent.load(), s_whyOut.load());
             return;
         }
     calc_full:

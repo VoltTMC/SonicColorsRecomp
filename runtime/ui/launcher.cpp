@@ -131,7 +131,7 @@ struct State
     fs::path data;
     DataStatus status = DataStatus::Missing;
     std::string problem;
-    std::string release;            // "USA (RENE8P)" once installed
+    std::string release;            // "Europe (SNCP8P)" once installed
     std::string releaseError;       // this build cannot play the installed release
     bool promptInstall = false;     // ask for the disc image after the window is shown
     std::thread verifyThread;
@@ -414,7 +414,7 @@ void DrawHome(State& st, bool& play, const std::string& isoPath, const fs::path&
     ImGui::SeparatorText("Current settings");
     {
         const char* fps =
-            g_config.frameRate == 30 ? "30 FPS" : g_config.frameRate == 60 ? "60 FPS" : "Uncapped";
+            g_config.frameRate == 30 ? "30 FPS" : g_config.frameRate == 60 ? "60 FPS" : "Unlocked";
         const int scaleShown = Config_ResolveInternalScale(g_config.internalScale);
         if (g_config.internalScale == 0)
             ImGui::Text("Display: %s · internal Auto (%dx) · %s · UI %.0f%%", fps, scaleShown,

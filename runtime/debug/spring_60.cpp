@@ -27,8 +27,8 @@ bool EnvOn(const char* name)
 
 bool GateEnabled()
 {
-    // Default on for frame_rate 60 / --guest-60; SCR_SPRING_CD_GATE still forces on;
-    // SCR_SPRING_CD_GATE=0 disables even at 60.
+    // Default on for frame_rate 60 / unlocked (0) / --guest-60; SCR_SPRING_CD_GATE
+    // still forces on; SCR_SPRING_CD_GATE=0 disables even at 60.
     static int c = -1;
     if (c < 0)
     {
@@ -38,7 +38,7 @@ bool GateEnabled()
         else c = -2;  // derive from fps / guest-60
     }
     if (c >= 0) return c != 0;
-    return g_cfgFrameRate >= 60 || Perf_Guest60Forced();
+    return g_cfgFrameRate == 0 || g_cfgFrameRate >= 60 || Perf_Guest60Forced();
 }
 
 bool DiagEnabled()
@@ -62,47 +62,44 @@ float ReadF32(uint32_t addr)
     return f;
 }
 
-// Match CObjSpring native +0x188 hold (0.5s). Guest frames ≈ 0.5 / (wait/60).
-uint32_t WideHoldFrames()
-{
-    const uint32_t w = std::max(1u, Perf_WaitFields());
-    return (30u + w - 1u) / w;
-}
+// Match CObjSpring native +0x188 hold (0.5s) in game time, so the hold is the same
+// at 30, 60 and an unlocked (variable) step rate. The epsilon keeps fixed-rate
+// modes on exactly 15 / 30 steps despite the float sum.
+constexpr double kWideHoldSeconds = 0.5 - 1e-4;
 
 std::atomic<uint32_t> s_colN{ 0 }, s_actN{ 0 }, s_actBlocked{ 0 }, s_launchN{ 0 }, s_updN{ 0 };
 std::atomic<uint32_t> s_wideCol{ 0 }, s_wideAct{ 0 }, s_wideBlocked{ 0 }, s_wideUpd{ 0 }, s_poleCol{ 0 };
 std::atomic<uint32_t> s_aliveLogged{ 0 };
 
-struct WideCdSlot { uint32_t ea; uint64_t fr; };
+struct WideCdSlot { uint32_t ea; double t; };
 WideCdSlot s_wideCd[16]{};
 
-bool WideActivateBlocked(uint32_t self, uint64_t fr)
+bool WideActivateBlocked(uint32_t self, double t)
 {
-    const uint32_t hold = WideHoldFrames();
     for (WideCdSlot& s : s_wideCd)
     {
         if (s.ea == self)
-            return fr < s.fr + hold;
+            return t < s.t + kWideHoldSeconds;
     }
     return false;
 }
 
-void WideActivateArmed(uint32_t self, uint64_t fr)
+void WideActivateArmed(uint32_t self, double t)
 {
     for (WideCdSlot& s : s_wideCd)
     {
-        if (s.ea == self) { s.fr = fr; return; }
+        if (s.ea == self) { s.t = t; return; }
     }
     for (WideCdSlot& s : s_wideCd)
     {
-        if (!s.ea) { s.ea = self; s.fr = fr; return; }
+        if (!s.ea) { s.ea = self; s.t = t; return; }
     }
     // Evict oldest.
     WideCdSlot* victim = &s_wideCd[0];
     for (WideCdSlot& s : s_wideCd)
-        if (s.fr < victim->fr) victim = &s;
+        if (s.t < victim->t) victim = &s;
     victim->ea = self;
-    victim->fr = fr;
+    victim->t = t;
 }
 
 void Diag(const char* tag, uint32_t self, uint32_t other, float cd, uint32_t flags,
@@ -267,23 +264,24 @@ PPC_OVERRIDE(ObjWideSpringActivate)
     const uint32_t other = ctx.r[4];
     uint32_t flags = IsGuestEa(self) ? Read32(self + 0xA8) : 0;
     const uint64_t fr = Perf_GuestFrameIndex();
+    const double simT = Perf_GuestSimSeconds();
 
     // Guest-60 soft-lock: collide re-enters activate every frame while overlapped.
     // Native WideSpring has no activate cooldown (unlike CObjSpring +0x188).
-    if (GateEnabled() && IsGuestEa(self) && WideActivateBlocked(self, fr))
+    if (GateEnabled() && IsGuestEa(self) && WideActivateBlocked(self, simT))
     {
         s_wideBlocked.fetch_add(1, std::memory_order_relaxed);
         static uint64_t lastBlockLog = 0;
         if (fr >= lastBlockLog + 30)
         {
             lastBlockLog = fr;
-            Diag("wact-block", self, other, 0.f, flags, WideHoldFrames());
+            Diag("wact-block", self, other, 0.f, flags, (uint32_t)(kWideHoldSeconds * 1000.0));
         }
         return;
     }
 
     if (GateEnabled() && IsGuestEa(self))
-        WideActivateArmed(self, fr);
+        WideActivateArmed(self, simT);
 
     Diag(GateEnabled() ? "wact+gate" : "wact", self, other, 0.f, flags);
     PPC_ORIGINAL(ObjWideSpringActivate);

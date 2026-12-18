@@ -138,8 +138,11 @@ static void PrintUsage()
         "  --verbose               Extra log detail\n"
         "\n"
         "Display / pacing:\n"
-        "  --frame-rate 30|60|0    Pacing (0 = uncapped). Also --60fps\n"
+        "  --frame-rate 30|60|0    Pacing (0 = unlocked). Also --60fps\n"
         "                          60 = true 60 Hz guest + spring cooldown gate.\n"
+        "                          0 = one guest step per host frame, variable dt, paced to\n"
+        "                          host_fps_cap or the display refresh rate. SCR_UNLOCKED_LEGACY=1\n"
+        "                          keeps the old fixed 60 Hz sim with re-Presents.\n"
         "  --guest-60              Force wait=1 (implied by --60fps)\n"
         "  --vsync / --no-vsync    Override config VSync for this run\n"
         "  --show-fps              Show on-screen FPS overlay for this run\n"
@@ -554,6 +557,10 @@ int main(int argc, char** argv)
         const uint32_t wf = Perf_WaitFields();
         if (g_cfgFrameRate >= 60 || Perf_Guest60Forced())
             LOG_INFO("guest 60 Hz (wait={}): spring cooldown gate on (WideSpring hold)", wf);
+        else if (g_cfgFrameRate == 0)
+            LOG_INFO("unlocked frame rate: {} (spring cooldown gate on)",
+                     Perf_UnlockedVariableDt() ? "variable timestep, one guest step per host frame"
+                                               : "legacy fixed 60 Hz sim + re-Present");
         if (const char* g = std::getenv("SCR_SPRING_CD_GATE"); g && g[0] == '0')
             LOG_WARN("SCR_SPRING_CD_GATE=0: spring cooldown gate disabled");
         if (std::getenv("SCR_SPRING_DIAG"))

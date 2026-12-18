@@ -20,6 +20,14 @@ std::wstring Wide(const std::string& s)
     return w;
 }
 
+std::string Narrow(const std::wstring& w)
+{
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+    std::string s(n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), s.data(), n, nullptr, nullptr);
+    return s;
+}
+
 struct Handle
 {
     HINTERNET h = nullptr;
@@ -28,7 +36,7 @@ struct Handle
 }   // namespace
 
 bool Http_Fetch(const std::string& url, const std::function<bool(const uint8_t*, size_t)>& sink, std::string& error,
-                HttpProgress* progress, uint64_t maxBytes)
+                HttpProgress* progress, uint64_t maxBytes, HttpRange* range)
 {
     std::wstring wurl = Wide(url);
     URL_COMPONENTS uc{};
@@ -58,7 +66,9 @@ bool Http_Fetch(const std::string& url, const std::function<bool(const uint8_t*,
         error = "cannot use the network (WinHTTP)";
         return false;
     }
-    WinHttpSetTimeouts(session.h, 10000, 10000, 15000, 30000);
+    // a part of a file waits 10 s for data, not 30: its connection cannot be interrupted while
+    // it waits, and Http_DownloadParallel tries the part again on a new one
+    WinHttpSetTimeouts(session.h, 10000, 10000, 15000, range ? 10000 : 30000);
     Handle conn{ WinHttpConnect(session.h, std::wstring(host, uc.dwHostNameLength).c_str(), uc.nPort, 0) };
     bool https = uc.nScheme == INTERNET_SCHEME_HTTPS;
     Handle req{ conn.h ? WinHttpOpenRequest(conn.h, L"GET", target.c_str(), nullptr, WINHTTP_NO_REFERER,
@@ -67,7 +77,11 @@ bool Http_Fetch(const std::string& url, const std::function<bool(const uint8_t*,
     // never follow a redirect from https to plain http (WinHTTP's default, made explicit)
     DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
     if (req.h) WinHttpSetOption(req.h, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy));
-    if (!req.h || !WinHttpSendRequest(req.h, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+    // a part of the file: the header goes along on redirects
+    std::wstring rangeHeader = range ? std::format(L"Range: bytes={}-{}", range->first, range->last) : std::wstring();
+    if (!req.h ||
+        !WinHttpSendRequest(req.h, range ? rangeHeader.c_str() : WINHTTP_NO_ADDITIONAL_HEADERS, range ? (DWORD)-1L : 0,
+                            WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(req.h, nullptr))
     {
         error = std::format("cannot reach {} (error {})", std::string(url.substr(0, url.find('/', 8))), GetLastError());
@@ -76,7 +90,31 @@ bool Http_Fetch(const std::string& url, const std::function<bool(const uint8_t*,
     DWORD status = 0, len = sizeof(status);
     WinHttpQueryHeaders(req.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
                         &status, &len, WINHTTP_NO_HEADER_INDEX);
-    if (status != 200)
+    if (range)
+    {
+        wchar_t effective[4096] = {};
+        DWORD n = sizeof(effective) - sizeof(wchar_t);   // stays null-terminated
+        if (WinHttpQueryOption(req.h, WINHTTP_OPTION_URL, effective, &n)) range->effectiveUrl = Narrow(std::wstring(effective));
+        if (status == 200)
+        {
+            range->acceptsRanges = false;   // the whole file: not wanted
+            error = std::format("{} does not send parts of files", url);
+            return false;
+        }
+        wchar_t buf[128];
+        n = sizeof(buf);
+        uint64_t first = 0, last = 0, total = 0;
+        if (status == 206 &&
+            (!WinHttpQueryHeaders(req.h, WINHTTP_QUERY_CUSTOM, L"Content-Range", buf, &n, WINHTTP_NO_HEADER_INDEX) ||
+             !Http_ParseContentRange(Narrow(std::wstring(buf, n / sizeof(wchar_t))), first, last, total) ||
+             first != range->first || last > range->last))
+        {
+            error = std::format("{} sent another part of the file than the one asked for", url);
+            return false;
+        }
+        range->total = total;
+    }
+    if (status != (range ? 206u : 200u))
     {
         error = std::format("{} answered with status {}", url, status);
         return false;
@@ -91,7 +129,7 @@ bool Http_Fetch(const std::string& url, const std::function<bool(const uint8_t*,
     }
     auto tooLarge = [&] { error = std::format("{} is larger than {} MB", url, maxBytes >> 20); return false; };
     if (length > maxBytes) return tooLarge();
-    if (progress) progress->total = length;
+    if (progress && !range) progress->total = length;
     uint64_t received = 0;
     std::vector<uint8_t> chunk(1 << 16);
     for (;;)

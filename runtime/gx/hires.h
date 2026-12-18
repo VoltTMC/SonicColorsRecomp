@@ -6,7 +6,8 @@ struct ID3D11ShaderResourceView;
 
 // Dolphin-compatible custom texture packs: files named
 //   tex1_<w>x<h>[_m]_<xxh64 of data>[_<xxh64 of used palette>|_$]_<fmt>.png/.dds
-// anywhere under <pack dir>/<game ID> (the layout of Dolphin's Load/Textures), e.g. RENE8P.
+// anywhere under <pack dir>/<game ID> (the layout of Dolphin's Load/Textures), e.g. SNCP8P or SNC;
+// packs in another release's folder (SNCE8P, SNCJ8P) load too, after the installed release's.
 void HiRes_Init(const std::string& configuredDir);
 bool HiRes_Enabled();
 size_t HiRes_LoadedCount();

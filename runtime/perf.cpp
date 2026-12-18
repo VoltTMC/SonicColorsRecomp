@@ -73,6 +73,108 @@ static std::atomic<uint64_t> s_repeatN{ 0 };
 void Perf_SetHostFpsCap(int cap) { s_hostFpsCap.store(std::clamp(cap, 0, 1000), std::memory_order_relaxed); }
 int Perf_HostFpsCap() { return s_hostFpsCap.load(std::memory_order_relaxed); }
 
+// ---- Unlocked frame rate (frame_rate 0): variable timestep --------------------------
+//
+// fn_803E19B0 publishes dt = wait / divisor, where the divisor is the SDA float
+// 0x808F2D90 (60.0) and nothing else reads it. MainFrameUpdate (fn_800115BC) calls
+// fn_803E19B0(obj+8) itself and hands that dt to the whole update tree. With wait
+// pinned to 1, writing divisor = 1/dt before each step gives the game the real time
+// the last loop took, so it runs one update + one picture per host frame.
+//
+// Logic that counts updates instead of using dt still runs once per host frame, as
+// it already runs twice per original frame at 60. Known cases (springs) are gated by
+// game time: see Perf_GuestSimSeconds and runtime/debug/spring_60.cpp.
+//
+// SCR_UNLOCKED_LEGACY=1 keeps the old mode: fixed 60 Hz simulation and re-Presents of
+// the last picture between steps. The decoupled-present experiments need that mode.
+static constexpr uint32_t kFrameDtDivisorEa = 0x808F2D90u;   // SNCP8P lbl_808F2D90
+static constexpr float kVarDtMin = 1.0f / 480.0f;
+static constexpr float kVarDtMax = 1.0f / 30.0f;   // the original game's step
+static uint64_t s_varPrevTicks = 0;
+static float s_varDt = 1.0f / 60.0f;      // dt the next guest step is given
+static float s_lastStepDt = 1.0f / 60.0f; // dt the last guest step was given
+static double s_guestSimSeconds = 0.0;    // guest thread only
+
+bool Perf_UnlockedVariableDt()
+{
+    static int cached = -1;
+    if (cached < 0)
+    {
+        const char* e = std::getenv("SCR_UNLOCKED_LEGACY");
+        const bool legacy = (e && e[0] && e[0] != '0') || DecoupledPresent_Enabled();
+        cached = legacy ? 0 : 1;
+    }
+    return g_cfgFrameRate == 0 && cached != 0;
+}
+
+double Perf_GuestSimSeconds() { return s_guestSimSeconds; }
+float Perf_LastGuestDt() { return s_lastStepDt; }
+
+static void WriteGuestF32(uint32_t ea, float f)
+{
+    uint32_t u;
+    std::memcpy(&u, &f, 4);
+    Write32(ea, u);
+}
+
+// Host frames per second the unlocked mode aims for: host_fps_cap when set,
+// otherwise the display refresh rate (VSync on or off). 0 = no pacing.
+static float UnlockedTargetHz()
+{
+    const int cap = s_hostFpsCap.load(std::memory_order_relaxed);
+    if (cap > 0) return (float)cap;
+    const float hz = Video_DisplayRefreshHz();
+    return hz >= 30.0f ? hz : 0.0f;
+}
+
+// Holds the guest thread to the target rate. Pumps the scheduler and interrupts
+// while it waits so AI DMA / AX stay fed (as the VI spins it replaces did).
+static void PaceUnlocked(PPCContext& ctx, uint8_t* base)
+{
+    const uint64_t freq = Platform_PerfFrequency();
+    const float targetHz = UnlockedTargetHz();
+    uint64_t now = Platform_PerfCounter();
+    if (!freq || targetHz <= 0.0f)
+    {
+        s_nextSimDeadline = 0;
+        return;
+    }
+    const uint64_t period = (uint64_t)((double)freq / targetHz);
+    if (!s_nextSimDeadline)
+    {
+        s_nextSimDeadline = now + period;
+        return;
+    }
+    const uint64_t sleepTicks = freq / 500;   // sleep while more than 2 ms remain
+    while (now < s_nextSimDeadline)
+    {
+        Sched_RunDue();
+        Irq_Update();
+        if (g_ppcIrqPending)
+            ppc_check_irq(ctx, base);
+        InputEdges_SamplePads();
+        Platform_SleepMs((s_nextSimDeadline - now) > sleepTicks ? 1 : 0);
+        now = Platform_PerfCounter();
+    }
+    s_nextSimDeadline += period;
+    // Fell behind (load, heavy scene): restart from now instead of bursting to catch up.
+    if (now > s_nextSimDeadline + period)
+        s_nextSimDeadline = now + period;
+}
+
+// Measures the loop that just ended and stores the dt for the next guest step.
+static void MeasureUnlockedDt()
+{
+    const uint64_t freq = Platform_PerfFrequency();
+    const uint64_t now = Platform_PerfCounter();
+    if (freq && s_varPrevTicks)
+    {
+        const float dt = (float)((double)(now - s_varPrevTicks) / (double)freq);
+        s_varDt = std::clamp(dt, kVarDtMin, kVarDtMax);
+    }
+    s_varPrevTicks = now;
+}
+
 // Uncapped: fixed-timestep sim at 60 Hz (same as wait=1 / --60fps).
 //
 // VSync off: latest-frame Present at display_refresh_hz (or host_fps_cap) — not a 1000 Hz
@@ -210,6 +312,10 @@ PPC_OVERRIDE(FrameLoopWait)
     InputEdges_SamplePads();
     const uint32_t w = WaitFields();
     const uint32_t dt = Perf_DtFields();
+    const bool varDt = (w == 0) && Perf_UnlockedVariableDt();
+    // Game time the step that just ran was given (variable: the dt published last loop).
+    s_lastStepDt = varDt ? s_varDt : (float)dt / 60.0f;
+    s_guestSimSeconds += s_lastStepDt;
     const uint32_t obj = ctx.r[3];
     if (obj) Write32(obj + 8, w == 0 ? 1u : w);
     {
@@ -223,12 +329,24 @@ PPC_OVERRIDE(FrameLoopWait)
     PPC_ORIGINAL(FrameLoopWait);
     s_uncappedThread = nullptr;
     MusicMod_Tick();
-    if (w == 0)
+    if (varDt)
+    {
+        // MainFrameUpdate re-runs E19B0(obj+8 = 1) before the next step, so the
+        // divisor written here becomes that step's dt.
+        PaceUnlocked(ctx, base);
+        MeasureUnlockedDt();
+        WriteGuestF32(kFrameDtDivisorEa, 1.0f / s_varDt);
+    }
+    else if (w == 0)
         PaceUncappedHost(ctx, base);
     Perf_OnGuestFrameEnd();
 }
 
 static bool s_on = false;
+bool g_perfGxTiming = [] {
+    const char* e = std::getenv("SCR_GX_TIMING");
+    return e && e[0] && e[0] != '0';
+}();
 
 static std::atomic<uint64_t> s_guestFrameIndex{ 0 };
 static std::atomic<uint64_t> s_xfbTotal{ 0 }, s_presentTotal{ 0 };  // always-on
@@ -366,7 +484,11 @@ void Perf_MarkGuestThread() { g_sampleThread = pthread_self(); }
 void Perf_SetEnabled(bool on)
 {
     s_on = on;
-    if (on) StartGuestSampler();
+    if (on)
+    {
+        g_perfGxTiming = true;
+        StartGuestSampler();
+    }
 }
 bool Perf_Enabled() { return s_on; }
 

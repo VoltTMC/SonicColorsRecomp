@@ -26,9 +26,10 @@ constexpr int kOptWriteData = 10001, kOptUrl = 10002, kOptErrorBuffer = 10010, k
               kOptFollowLocation = 52, kOptMaxRedirs = 68, kOptConnectTimeout = 78, kOptNoSignal = 99,
               kOptXferInfoData = 10057, kOptXferInfoFunction = 20219, kOptSslVerifyPeer = 64, kOptSslVerifyHost = 81,
               kOptProtocols = 181, kOptRedirProtocols = 182, kOptMaxFileSizeLarge = 30117,
-              kOptProtocolsStr = 10318, kOptRedirProtocolsStr = 10319;
+              kOptProtocolsStr = 10318, kOptRedirProtocolsStr = 10319, kOptRange = 10007, kOptHeaderFunction = 20079,
+              kOptHeaderData = 10029;
 constexpr long kProtoHttps = 1 << 1;
-constexpr int kInfoResponseCode = 0x200000 + 2;
+constexpr int kInfoResponseCode = 0x200000 + 2, kInfoEffectiveUrl = 0x100000 + 1;
 constexpr long kGlobalDefault = 3;
 constexpr CurlCode kWriteError = 23, kAbortedByCallback = 42, kFileSizeExceeded = 63;
 constexpr size_t kErrorSize = 256;
@@ -82,13 +83,34 @@ struct Transfer
     long status = 0;
     bool sinkFailed = false;
     bool tooLarge = false;
+    HttpRange* range = nullptr;
+    bool rangeSeen = false;        // the final answer's Content-Range
+    uint64_t rangeFirst = 0, rangeLast = 0, rangeTotal = 0;
+    bool wrongRange = false;
 };
+
+// the headers of every answer (redirects too): only the last one's Content-Range counts
+size_t OnHeader(char* p, size_t size, size_t n, void* user)
+{
+    auto& t = *(Transfer*)user;
+    std::string line(p, size * n);
+    if (line.rfind("HTTP/", 0) == 0) t.rangeSeen = false;
+    else if (line.size() > 14 && _strnicmp(line.c_str(), "content-range:", 14) == 0)
+        t.rangeSeen = Http_ParseContentRange(line.substr(14), t.rangeFirst, t.rangeLast, t.rangeTotal);
+    return size * n;
+}
 
 size_t OnData(char* p, size_t size, size_t n, void* user)
 {
     auto& t = *(Transfer*)user;
     if (!t.status) t.curl->easy_getinfo(t.h, kInfoResponseCode, &t.status);
-    if (t.status != 200) return 0;   // the body of an error page
+    if (t.range && t.status == 200) t.range->acceptsRanges = false;   // the whole file: not wanted
+    if (t.status != (t.range ? 206 : 200)) return 0;   // the body of an error page
+    if (t.range && (!t.rangeSeen || t.rangeFirst != t.range->first || t.rangeLast > t.range->last))
+    {
+        t.wrongRange = true;   // another part than the one asked for
+        return 0;
+    }
     if (t.progress && t.progress->cancel) return 0;
     t.received += size * n;
     if (t.received > t.maxBytes)
@@ -108,13 +130,13 @@ size_t OnData(char* p, size_t size, size_t n, void* user)
 int OnProgress(void* user, CurlOffT total, CurlOffT, CurlOffT, CurlOffT)
 {
     auto& t = *(Transfer*)user;
-    if (t.progress && total > 0) t.progress->total = (uint64_t)total;
+    if (t.progress && total > 0 && !t.range) t.progress->total = (uint64_t)total;
     return t.progress && t.progress->cancel ? 1 : 0;
 }
 }   // namespace
 
 bool Http_Fetch(const std::string& url, const std::function<bool(const uint8_t*, size_t)>& sink, std::string& error,
-                HttpProgress* progress, uint64_t maxBytes)
+                HttpProgress* progress, uint64_t maxBytes, HttpRange* range)
 {
     const Curl* c = Load();
     if (!c)
@@ -129,6 +151,8 @@ bool Http_Fetch(const std::string& url, const std::function<bool(const uint8_t*,
         return false;
     }
     Transfer t{ c, h, &sink, progress, maxBytes };
+    t.range = range;
+    std::string rangeText = range ? std::format("{}-{}", range->first, range->last) : std::string();
     char message[kErrorSize] = {};
     std::string agent = std::string("SonicColorsRecomp/") + g_version;
     c->easy_setopt(h, kOptUrl, url.c_str());
@@ -155,8 +179,20 @@ bool Http_Fetch(const std::string& url, const std::function<bool(const uint8_t*,
     c->easy_setopt(h, kOptXferInfoFunction, (XferFn)OnProgress);
     c->easy_setopt(h, kOptXferInfoData, &t);
     c->easy_setopt(h, kOptNoProgress, 0L);
+    if (range)
+    {
+        c->easy_setopt(h, kOptRange, rangeText.c_str());
+        c->easy_setopt(h, kOptHeaderFunction, (WriteFn)OnHeader);
+        c->easy_setopt(h, kOptHeaderData, &t);
+    }
     CurlCode rc = c->easy_perform(h);
     if (!t.status) c->easy_getinfo(h, kInfoResponseCode, &t.status);
+    if (range)
+    {
+        const char* effective = nullptr;
+        if (c->easy_getinfo(h, kInfoEffectiveUrl, &effective) == 0 && effective) range->effectiveUrl = effective;
+        if (t.rangeSeen) range->total = t.rangeTotal;
+    }
     c->easy_cleanup(h);
     if (progress && progress->cancel)
     {
@@ -173,7 +209,17 @@ bool Http_Fetch(const std::string& url, const std::function<bool(const uint8_t*,
         error = "cannot write the download";
         return false;
     }
-    if (t.status && t.status != 200)
+    if (range && !range->acceptsRanges)
+    {
+        error = std::format("{} does not send parts of files", url);
+        return false;
+    }
+    if (t.wrongRange)
+    {
+        error = std::format("{} sent another part of the file than the one asked for", url);
+        return false;
+    }
+    if (t.status && t.status != (range ? 206 : 200))
     {
         error = std::format("{} answered with status {}", url, t.status);
         return false;

@@ -46,9 +46,10 @@ std::string Config_Text(const Config& c)
     s += "; SonicColorsRecomp settings (also editable in the launcher and in game: View button / F1)\n\n";
     s += "[Video]\n";
     s += "; 30 = original (wait 2). 60 = true 60 Hz guest (wait=1) with spring cooldown gate.\n";
-    s += "; 0 = uncapped present (sim fixed 60 Hz). See docs/FRAME_RATE.md\n";
+    s += "; 0 = unlocked: one game step per host frame with a variable timestep (experimental).\n";
+    s += ";     See docs/FRAME_RATE.md\n";
     s += std::format("frame_rate = {}\n", c.frameRate);
-    s += "; when frame_rate is 0: max re-present rate (0 ≈ unlimited; sim stays 60 Hz)\n";
+    s += "; when frame_rate is 0: max frames per second (0 = display refresh rate)\n";
     s += std::format("host_fps_cap = {}\n", c.hostFpsCap);
     s += "; internal resolution: 0 = Auto (from primary display, capped at 2x for playability); 1 = 640x528, 3 = 1920x1584\n";
     s += std::format("internal_scale = {}\n", c.internalScale);

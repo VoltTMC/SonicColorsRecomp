@@ -10,8 +10,8 @@
 struct Config
 {
     // [Video]
-    int frameRate = 30;          // 30 (original), 60, or 0 (uncapped present / 60 Hz sim)
-    int hostFpsCap = 0;          // when uncapped: max re-present rate (0 ≈ unlimited)
+    int frameRate = 30;          // 30 (original), 60, or 0 (unlocked: variable timestep)
+    int hostFpsCap = 0;          // when unlocked: max frames/s (0 = display refresh rate)
     int internalScale = 0;       // EFB multiplier: 0 = Auto from primary display; 1 = 640x528
     int windowWidth = 1280;
     int windowHeight = 720;

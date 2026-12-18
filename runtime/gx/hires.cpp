@@ -85,6 +85,9 @@ void Scan(const fs::path& dir)
         if (ext != ".png" && ext != ".dds") continue;
         std::string stem = Lower(it->path().stem().string());
         if (stem.rfind("tex1_", 0) != 0 || stem.find("_mip") != std::string::npos) continue;
+        // Dolphin's "_arb" suffix marks arbitrary (hand-made) mipmap levels in _mip<n> files: the
+        // name is the texture's without it (the levels are not read: mipmaps are generated)
+        if (stem.size() > 4 && stem.ends_with("_arb")) stem.resize(stem.size() - 4);
         // .dds preferred over .png when both exist
         auto [pos, inserted] = s_files.emplace(stem, it->path());
         if (!inserted && ext == ".dds") pos->second = it->path();
@@ -227,15 +230,19 @@ void HiRes_Init(const std::string& configuredDir)
         if (fs::path dolphin = Platform_DolphinTextureDir(); !dolphin.empty()) roots.push_back(dolphin);
     }
     // the installed release's pack (Dolphin's folder names: game ID, its first four or three
-    // characters); else another release's: the textures are the same
+    // characters), then packs made for the game's other releases (most textures are the same
+    // in all of them; a texture is found by its content's hash, so one that differs is simply
+    // never asked for). Folders scanned first win where two have the same texture. The
+    // releases are listed here, not taken from kReleases: that holds only the supported one,
+    // and packs are often made on the US release (the launcher's HD textures: SNCE8P).
     std::error_code ec;
     std::string id = Region_Current().gameId;
     std::vector<std::string> ids = { id, id.substr(0, 4), id.substr(0, 3) };
-    for (auto& r : kReleases)
-        if (r.gameId != id) ids.push_back(r.gameId);
-    for (size_t own = 3, i = 0; i < ids.size() && (i < own || s_files.empty()); i++)
+    for (const char* other : { "SNCE8P", "SNCP8P", "SNCJ8P" })   // Sonic Colors: US, Europe, Japan
+        if (std::find(ids.begin(), ids.end(), other) == ids.end()) ids.push_back(other);
+    for (auto& i : ids)
         for (auto& r : roots)
-            if (fs::is_directory(r / ids[i], ec)) Scan(r / ids[i]);
+            if (fs::is_directory(r / i, ec)) Scan(r / i);
     if (s_files.empty()) return;
     Image_Init();
     LOG_INFO("texture pack: {} replacement textures", s_files.size());

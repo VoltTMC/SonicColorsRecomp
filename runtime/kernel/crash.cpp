@@ -119,7 +119,7 @@ static void WatchdogThread()
             extern uint64_t g_audioFrames;
             static uint64_t lastAudio = 0;
             static uint64_t lastSim = 0, lastXfb = 0, lastUniquePres = 0, lastPresent = 0;
-            const char* tgt = g_cfgFrameRate == 0 ? "uncapped"
+            const char* tgt = g_cfgFrameRate == 0 ? (Perf_UnlockedVariableDt() ? "unlocked" : "uncapped-legacy")
                               : (g_cfgFrameRate >= 60 || Perf_Guest60Forced() ? "60/guest" : "30");
             const uint64_t sim = Perf_GuestFrameIndex();
             const uint64_t xfb = Perf_XfbFrameIndex();
@@ -140,6 +140,7 @@ static void WatchdogThread()
             const double simSteps = (double)(sim - lastSim);
             const double gxMs = simSteps > 0.0 ? ((double)gxWaitNs / 1e6) / simSteps : 0.0;
             const double flushMs = simSteps > 0.0 ? ((double)flushNs / 1e6) / simSteps : 0.0;
+            const std::string flushStr = Perf_GxTimingOn() ? std::format("{:.2f} ms", flushMs) : std::string("off");
             uint64_t gapNs = 0, waitNs = 0, gapCpuNs = 0;
             Perf_TakeLiveFrameNs(gapNs, waitNs, gapCpuNs);
             const double gapMs = simSteps > 0.0 ? ((double)gapNs / 1e6) / simSteps : 0.0;
@@ -164,7 +165,7 @@ static void WatchdogThread()
                      "unique_frames_presented {:.1f} | present_calls {:.1f} | "
                      "unique_mid {:.1f} | mid_poseOk {:.1f} | mid_gx {:.1f} | mid_ms {:.2f} | "
                      "guest_vi_hz {:.2f} | display_refresh_hz {:.0f} | vsync {}{} | "
-                     "present {:.2f} ms | GPU blit {:.2f} ms | gx {:.2f} ms | flush {:.2f} ms | "
+                     "present {:.2f} ms | GPU blit {:.2f} ms | gx {:.2f} ms | flush {} | "
                      "gap {:.2f}/{:.2f} ms | wait {:.2f} ms | guest {:08X}x{} host {:x} | draws/xfb {} | RSS {} MiB | "
                      "audio peak {} underruns {} drops {} repeats {} rate {:.0f} Hz",
                      tgt,
@@ -180,7 +181,7 @@ static void WatchdogThread()
                      dispHz,
                      g_videoConfig.vsync ? "on" : "off",
                      Video_AllowTearing() ? "+tear" : "",
-                     Perf_PresentMsSmooth(), Perf_GpuMsSmooth(), gxMs, flushMs, gapMs, gapCpuMs, waitMs,
+                     Perf_PresentMsSmooth(), Perf_GpuMsSmooth(), gxMs, flushStr, gapMs, gapCpuMs, waitMs,
                      guestMode, guestModeN, (unsigned long long)hostMode, Perf_LastXfbDraws(),
                      Platform_ProcessRssMb(),
                      g_audioPeak, g_audioUnderruns, g_audioDrops, g_audioRepeats,

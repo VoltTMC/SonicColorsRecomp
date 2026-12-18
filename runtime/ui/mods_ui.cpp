@@ -264,7 +264,8 @@ void StartInstall(const GbMod& m, const GbFile& f)
         fs::path file = dir / std::format("{}_{}", src.fileId, safe);
         InstallResult res;
         std::string error;
-        if (!Http_Download(url, file, error, &job->progress, maxBytes))
+        // GameBanana's file servers are slow per connection: several at once
+        if (!Http_DownloadParallel(url, file, error, &job->progress, maxBytes))
             res.message = std::format("Download of {} failed: {}", src.name, error);
         else if (!Md5Matches(file, md5))
             res.message = std::format("The download of {} is damaged (checksum differs); try again.", src.name);

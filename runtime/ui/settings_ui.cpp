@@ -284,18 +284,18 @@ void VideoTab(SettingsHost host)
         }
     }
     const int fps[] = { 30, 60, 0 };
-    const char* fpsNames[] = { "30 (original)", "60", "Uncapped" };
+    const char* fpsNames[] = { "30 (original)", "60", "Unlocked (experimental)" };
     if (Combo(host, "Frame rate", c.frameRate, fps, fpsNames, 3, true,
               "30 = native wait=2. 60 = true 60 Hz guest (wait=1) with spring cooldown gate. "
-              "0 = uncapped present (sim stays 60 Hz). Optional present cap below."))
+              "Unlocked = one game step per frame with the real frame time as the step, up to "
+              "the limit below. Experimental: some gimmicks may behave differently."))
         Changed(host, true);
     {
         const int caps[] = { 0, 60, 120, 144, 165, 240 };
-        const char* capNames[] = { "Off (display Hz)", "60", "120", "144", "165", "240" };
-        if (Combo(host, "Uncapped present FPS limit", c.hostFpsCap, caps, capNames, 6, false,
-                  "Only when Frame rate is Uncapped: max Present calls/sec of the latest XFB. "
-                  "Off = match the host display refresh (not a 1000 Hz spam). Sim stays 60 Hz. "
-                  "present_calls ≠ unique game frames. 30/60 modes ignore this."))
+        const char* capNames[] = { "Display refresh rate", "60", "120", "144", "165", "240" };
+        if (Combo(host, "Unlocked FPS limit", c.hostFpsCap, caps, capNames, 6, false,
+                  "Only when Frame rate is Unlocked: the most frames per second the game runs at. "
+                  "Display refresh rate = match the monitor. 30/60 modes ignore this."))
         {
             Perf_SetHostFpsCap(c.hostFpsCap);
             Changed(host, false);
@@ -366,7 +366,8 @@ void VideoTab(SettingsHost host)
           "Avoids hitches when new effects appear; an object may then show up a frame late.");
     Check(host, "Graphics on a second CPU core", c.gpuThread, true, "Like Dolphin's dual core mode. Leave on unless debugging.");
     Check(host, "HD texture packs", c.texturePack, true,
-          "Dolphin-format packs in textures/<game ID> (e.g. RENE8P) next to the game, game/textures or Dolphin's Load/Textures.");
+          "Dolphin-format packs in textures/<game ID> (e.g. SNCP8P, SNCE8P or SNC) next to the game, game/textures or Dolphin's "
+          "Load/Textures.");
 }
 
 void InputTab(SettingsHost host)

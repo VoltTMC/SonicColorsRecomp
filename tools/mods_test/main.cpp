@@ -21,6 +21,7 @@
 #include "mods/mod_install.h"
 #include "mods/mods.h"
 #include "net/http.h"
+#include "platform/http.h"
 #include "platform/image.h"
 
 #include <nlohmann/json.hpp>
@@ -29,6 +30,9 @@
 #include <archive_entry.h>
 
 #include <algorithm>
+#include <thread>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -290,7 +294,7 @@ static void InstallTests()
     InstallTargets t;
     t.modsDir = tmp / "mods";
     t.texturesDir = tmp / "textures";
-    t.gameId = "RENE8P";
+    t.gameId = "SNCP8P";
     t.discFiles = { "a.bin", "dir/b.bin", "dir/c.one", "d.bin", "sonic.one", "adx/sng_stg11.adx" };
     t.recycle = false;
     auto src = [](uint64_t id, const char* name) {
@@ -337,31 +341,31 @@ static void InstallTests()
     CHECK(ReadText(t.modsDir / "Music Mod" / "mod.ini") == "title=Music\n");
 
     // Dolphin texture pack (game ID folder) with Dolphin settings next to it
-    WriteArchive(arc / "tex.zip", false, { { "Load/Textures/RENE8P/hud/tex1_64x64_0123456789abcdef_5.png", "PNG" },
-                                           { "Load/Textures/RENE8P/tex1_32x32_fedcba9876543210_14.dds", "DDS" },
+    WriteArchive(arc / "tex.zip", false, { { "Load/Textures/SNCP8P/hud/tex1_64x64_0123456789abcdef_5.png", "PNG" },
+                                           { "Load/Textures/SNCP8P/tex1_32x32_fedcba9876543210_14.dds", "DDS" },
                                            { "Config/Profiles/Wiimote/Xbox.ini", "[Profile]\nButtons/A = `Button A`\n" } });
     r = ModInstall_Archive(arc / "tex.zip", src(4, "HD Pack"), t);
     printf("  -> %s\n", r.message.c_str());
-    CHECK(r.ok && r.modFolders.empty() && r.textureFolders.size() == 1 && r.textureFolders[0] == "RENE8P/HD Pack");
-    CHECK(fs::exists(t.texturesDir / "RENE8P" / "HD Pack" / "hud" / "tex1_64x64_0123456789abcdef_5.png"));
-    CHECK(fs::exists(t.texturesDir / "RENE8P" / "HD Pack" / "tex1_32x32_fedcba9876543210_14.dds"));
+    CHECK(r.ok && r.modFolders.empty() && r.textureFolders.size() == 1 && r.textureFolders[0] == "SNCP8P/HD Pack");
+    CHECK(fs::exists(t.texturesDir / "SNCP8P" / "HD Pack" / "hud" / "tex1_64x64_0123456789abcdef_5.png"));
+    CHECK(fs::exists(t.texturesDir / "SNCP8P" / "HD Pack" / "tex1_32x32_fedcba9876543210_14.dds"));
     CHECK(r.notes.size() == 1 && r.notes[0].find("Dolphin settings") != std::string::npos);
 
     // a texture pack without a game ID folder goes to the installed release's folder
     WriteArchive(arc / "tex2.zip", false, { { "pack/tex1_8x8_00000000000000aa_3.png", "P" } });
     // nested game ID folders: the innermost one is the pack
-    WriteArchive(arc / "tex3.zip", false, { { "rene8p/RENE8P/tex1_8x8_00000000000000bb_3.png", "P" } });
+    WriteArchive(arc / "tex3.zip", false, { { "snc/SNCP8P/tex1_8x8_00000000000000bb_3.png", "P" } });
     r = ModInstall_Archive(arc / "tex3.zip", src(13, "Nested"), t);
-    CHECK(r.ok && fs::exists(t.texturesDir / "RENE8P" / "Nested" / "tex1_8x8_00000000000000bb_3.png"));
+    CHECK(r.ok && fs::exists(t.texturesDir / "SNCP8P" / "Nested" / "tex1_8x8_00000000000000bb_3.png"));
     r = ModInstall_Archive(arc / "tex2.zip", src(5, "Small Pack"), t);
-    CHECK(r.ok && r.textureFolders.size() == 1 && r.textureFolders[0] == "RENE8P/Small Pack");
+    CHECK(r.ok && r.textureFolders.size() == 1 && r.textureFolders[0] == "SNCP8P/Small Pack");
 
     // code mods are refused, Dolphin-only archives too
     WriteArchive(arc / "code.zip", false, { { "Knights/sys/main.dol", "DOL" }, { "Knights/a.bin", "A" } });
     r = ModInstall_Archive(arc / "code.zip", src(6, "Knights"), t);
     printf("  -> %s\n", r.message.c_str());
     CHECK(!r.ok && r.message.find("code") != std::string::npos && !fs::exists(t.modsDir / "Knights"));
-    WriteArchive(arc / "gecko.zip", false, { { "GameSettings/RENE8P.ini", "[Gecko]\n$Moon jump\n" } });
+    WriteArchive(arc / "gecko.zip", false, { { "GameSettings/SNCP8P.ini", "[Gecko]\n$Moon jump\n" } });
     r = ModInstall_Archive(arc / "gecko.zip", src(7, "Codes"), t);
     printf("  -> %s\n", r.message.c_str());
     CHECK(!r.ok && r.message.find("Dolphin settings or codes") != std::string::npos);
@@ -419,7 +423,7 @@ static void InstallTests()
     CHECK(!rec(6) && !rec(7) && !rec(8) && !rec(9));
 
     // what the game makes of it
-    std::vector<ModInfo> list = Mods_Scan({ t.modsDir }, {}, "RENE8P");
+    std::vector<ModInfo> list = Mods_Scan({ t.modsDir }, {}, "SNCP8P");
     bool sawMusic = false, sawStaging = false;
     for (auto& m : list)
     {
@@ -433,7 +437,7 @@ static void InstallTests()
 
     // removal
     std::string msg;
-    CHECK(ModInstall_Remove(t, 4, msg) && !fs::exists(t.texturesDir / "RENE8P" / "HD Pack"));
+    CHECK(ModInstall_Remove(t, 4, msg) && !fs::exists(t.texturesDir / "SNCP8P" / "HD Pack"));
     CHECK(ModInstall_RemoveFolder(t, "Cool Skin", msg) && !fs::exists(t.modsDir / "Cool Skin"));
     CHECK(!ModInstall_RemoveFolder(t, "", msg) && !ModInstall_RemoveFolder(t, "..", msg) && fs::exists(t.modsDir));
     recs = ModInstall_Records(t.modsDir);
@@ -758,7 +762,7 @@ static int InstallCommand(int argc, char** argv)
     InstallTargets t;
     t.modsDir = mods;
     t.texturesDir = textures;
-    t.gameId = "RENE8P";
+    t.gameId = "SNCP8P";
     t.discFiles = ModInstall_DiscFiles(data);
     t.recycle = false;   // a test folder: replaced files are deleted
     printf("disc: %zu files\n", t.discFiles.size());
@@ -799,6 +803,56 @@ static int InstallCommand(int argc, char** argv)
     return r.ok ? 0 : 1;
 }
 
+// --download <https url> <file> [connections]: Http_DownloadParallel on a real server (by hand:
+// the tests do not use the network), with the speed it reached
+static int DownloadCommand(int argc, char** argv)
+{
+    if (argc < 4)
+    {
+        printf("usage: scr_mods_test --download <https url> <file> [connections]\n");
+        return 2;
+    }
+    int connections = argc > 4 ? atoi(argv[4]) : 8;
+    HttpProgress progress;
+    std::string error;
+    auto start = std::chrono::steady_clock::now();
+    std::atomic<bool> finished{ false };
+    std::thread timeline([&] {   // the speed every 5 s: where the time goes
+        uint64_t last = 0;
+        for (int t = 5; !finished; t += 5)
+        {
+            for (int i = 0; i < 50 && !finished; i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            uint64_t d = progress.done;
+            printf("  %3d s: %6.1f MB, %5.2f MB/s\n", t, d / 1e6, (d - last) / 5e6);
+            last = d;
+        }
+    });
+    bool ok = Http_DownloadParallel(argv[2], argv[3], error, &progress, kHttpMaxDownload, connections);
+    finished = true;
+    timeline.join();
+    double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    if (!ok)
+    {
+        printf("failed after %.1f s: %s\n", s, error.c_str());
+        return 1;
+    }
+    printf("%llu bytes in %.1f s: %.2f MB/s\n", (unsigned long long)progress.done.load(), s, progress.done / 1e6 / s);
+    return 0;
+}
+
+// Content-Range values (ranged downloads)
+static void RangeTests()
+{
+    uint64_t a = 0, b = 0, t = 0;
+    CHECK(Http_ParseContentRange(" bytes 0-1048575/371958506\r\n", a, b, t) && a == 0 && b == 1048575 && t == 371958506);
+    CHECK(Http_ParseContentRange("Bytes 100-199/200", a, b, t) && a == 100 && b == 199 && t == 200);
+    CHECK(!Http_ParseContentRange("bytes 0-99/*", a, b, t));        // size unknown
+    CHECK(!Http_ParseContentRange("bytes */200", a, b, t));         // unsatisfiable
+    CHECK(!Http_ParseContentRange("bytes 50-10/200", a, b, t));     // backwards
+    CHECK(!Http_ParseContentRange("bytes 0-200/200", a, b, t));     // past the end
+    CHECK(!Http_ParseContentRange("items 0-9/10", a, b, t) && !Http_ParseContentRange("", a, b, t));
+}
+
 int main(int argc, char** argv)
 {
     setvbuf(stdout, nullptr, _IONBF, 0);
@@ -810,6 +864,7 @@ int main(int argc, char** argv)
     s_exeDir = fs::absolute(argv[0]).parent_path();
     for (int i = 1; i < argc; i++)
         if (!strcmp(argv[i], "--install")) return InstallCommand(argc, argv);
+    if (argc > 1 && !strcmp(argv[1], "--download")) return DownloadCommand(argc, argv);
     printf("== disc overlay\n");
     OverlayTests();
     printf("== install\n");
@@ -820,6 +875,8 @@ int main(int argc, char** argv)
     ParseTests();
     printf("== preview images\n");
     ImageTests();
+    printf("== Content-Range\n");
+    RangeTests();
     printf("%s (%d failed)\n", s_failed ? "FAILED" : "ALL PASSED", s_failed);
     return s_failed ? 1 : 0;
 }

@@ -34,6 +34,12 @@ Record for ~60s in a quiet stage (e.g. Tropical Resort Act 1):
 | Memory | `ps -o rss= -p <pid>` |
 | Startup | Log line `startup: guest entry ready in N ms` (process start → guest entry) |
 
+The status line's `flush` (graphics-thread D3D11 flush ms per guest step) and the
+`dl-mesh` hash/replay/stamp/run ms are measured only with `--perf` or
+`SCR_GX_TIMING=1`. Otherwise the status line prints `flush off`: those timers read
+the clock for every draw and display list, which is slow on machines whose OS clock
+is HPET or the ACPI timer.
+
 ## Windows
 
 - Cross-build: `./scripts/cmake.sh --build --preset windows-mingw`

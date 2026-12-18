@@ -6,6 +6,13 @@
 
 void Perf_SetEnabled(bool on);
 bool Perf_Enabled();
+// GX-thread wall-clock timers: the status line's `flush` and the dl-mesh
+// hash/replay/stamp/run ms. They read the clock for every draw and display list,
+// which costs about a microsecond a read where the OS clock is HPET or the ACPI
+// timer. On with --perf or SCR_GX_TIMING=1; otherwise the status line prints
+// `flush off` and the dl-mesh ms stay 0.
+extern bool g_perfGxTiming;
+inline bool Perf_GxTimingOn() { return g_perfGxTiming; }
 bool Perf_UncappedFrameWaitActive();   // true during FrameLoopWait when --frame-rate 0
 // VI wait fields published each FrameLoopWait (0=uncapped, 1=guest-60, 2=native 30Hz).
 extern "C" uint32_t Perf_WaitFields();
@@ -13,6 +20,14 @@ extern "C" uint32_t Perf_WaitFields();
 extern "C" uint32_t Perf_DtFields();
 // True only when SCR_GUEST_60 / --guest-60 forces wait=1.
 extern "C" bool Perf_Guest60Forced();
+// Unlocked (frame_rate 0) with a variable timestep: one guest step per host frame,
+// dt = measured frame time. False under SCR_UNLOCKED_LEGACY=1 (fixed 60 Hz sim with
+// re-Presents) or the decoupled-present experiments.
+bool Perf_UnlockedVariableDt();
+// Game time in seconds: the sum of the dt every guest step was given. Use it for
+// holds / cooldowns that must not depend on how many steps run per second.
+double Perf_GuestSimSeconds();
+float Perf_LastGuestDt();   // dt (seconds) the last guest step was given
 void Renderer_RepeatLastXfb();
 
 void Perf_OnGuestFrameBegin();

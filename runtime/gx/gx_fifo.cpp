@@ -12,6 +12,7 @@
 #include "../hw/hw.h"
 #include "../kernel/memory.h"
 #include "../log.h"
+#include "../perf.h"
 #include "../platform/platform.h"
 #include "../render/native_transform.h"
 #include "../render/native_bp.h"
@@ -689,11 +690,14 @@ static void CallDisplayList(uint32_t addr, uint32_t size)
     // A177: hash-keyed IR replay — hit skips opcode parse; miss compiles then RunCommands.
     if (!GxDl_TryReplay(addr, size))
     {
-        const uint64_t t0 = Platform_PerfCounter();
+        const uint64_t t0 = (Perf_GxTimingOn() || GfxNative_ProfEnabled()) ? Platform_PerfCounter() : 0;
         RunCommands(p, size, true);
-        const uint64_t freq = Platform_PerfFrequency();
-        if (freq)
-            GxDl_NoteRunNs((Platform_PerfCounter() - t0) * 1000000000ull / freq);
+        if (t0)
+        {
+            const uint64_t freq = Platform_PerfFrequency();
+            if (freq)
+                GxDl_NoteRunNs((Platform_PerfCounter() - t0) * 1000000000ull / freq);
+        }
     }
     --s_dlDepth;
 }

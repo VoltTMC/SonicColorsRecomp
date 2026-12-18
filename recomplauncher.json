@@ -58,11 +58,11 @@
     {
       "id": "frame_rate",
       "label": "Frame rate",
-      "help": "30 is the original Wii pace. 60 doubles guest updates (some stages may behave differently). Uncapped removes the VI wait.",
+      "help": "30 is the original Wii pace. 60 doubles guest updates (some stages may behave differently). Unlocked (experimental) runs one game step per frame up to your display refresh rate.",
       "choices": [
         { "label": "30 FPS (original)", "set": { "frame_rate": "30" } },
         { "label": "60 FPS", "set": { "frame_rate": "60" } },
-        { "label": "Uncapped", "set": { "frame_rate": "0" } }
+        { "label": "Unlocked (experimental)", "set": { "frame_rate": "0" } }
       ],
       "defaults": { "frame_rate": "30" }
     },

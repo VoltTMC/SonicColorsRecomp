@@ -6,6 +6,7 @@
 #include "vertex_loader.h"
 #include "../kernel/memory.h"
 #include "../log.h"
+#include "../perf.h"
 #include "../platform/platform.h"
 #include "../render/native_bp.h"
 
@@ -1399,6 +1400,17 @@ static uint64_t BaseStampOf(const Entry& e, const uint32_t* bases, bool replaySp
     return h;
 }
 
+// Wall-clock split for the dl-mesh log line (hash, stamp, replay, run). A list
+// would otherwise read the clock four to six times, about 900 lists a frame, so
+// it is off unless --perf, SCR_GX_TIMING or A5k profiling asks for it.
+static inline uint64_t DlClock(bool on) { return on ? Platform_PerfCounter() : 0; }
+static inline void DlAddNs(uint64_t& acc, uint64_t t0)
+{
+    if (!t0) return;
+    static const uint64_t freq = Platform_PerfFrequency();
+    if (freq) acc += (Platform_PerfCounter() - t0) * 1000000000ull / freq;
+}
+
 bool GxDl_TryReplay(uint32_t addr, uint32_t size)
 {
     if (!GxDl_ReplayEnabled() || !size) return false;
@@ -1406,6 +1418,7 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
     if (!p) return false;
 
     const bool prof = GfxNative_ProfEnabled();
+    const bool timing = prof || Perf_GxTimingOn();
     const uint64_t freq = prof ? Platform_PerfFrequency() : 0;
     auto nsSince = [&](uint64_t t) -> uint64_t {
         if (!freq || !t) return 0;
@@ -1424,10 +1437,9 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
     // The list is hashed on every call. Direct vertices and per-vertex matrix
     // indices live in those bytes. Skipping the hash drew the previous mesh.
 
-    const uint64_t hashFreq = Platform_PerfFrequency();
-    const uint64_t tHash = Platform_PerfCounter();
+    const uint64_t tHash = DlClock(timing);
     const uint64_t hash = Fnv1a(p, size);
-    if (hashFreq) s_stats.hashNs += (Platform_PerfCounter() - tHash) * 1000000000ull / hashFreq;
+    DlAddNs(s_stats.hashNs, tHash);
     s_stats.hashBytes += size;
 
     if (e && e->state == St::Ready && e->hash == hash)
@@ -1435,8 +1447,7 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
         e->lastUse = ++s_useGen;
         e->churn = 0;
         s_stats.hits++;
-        const uint64_t t0 = Platform_PerfCounter();
-        const uint64_t freqAll = Platform_PerfFrequency();
+        const uint64_t t0 = DlClock(timing);
         void* mesh = nullptr;
         bool gpu = false;
         if (MeshOn())
@@ -1445,9 +1456,9 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
             // vertices. Hashing it again cannot create a mesh.
             if (e->noDraw)
             {
-                const uint64_t tReplay = Platform_PerfCounter();
+                const uint64_t tReplay = DlClock(timing);
                 Replay(addr, p, e->ir, false, false, nullptr);
-                if (freqAll) s_stats.replayNs += (Platform_PerfCounter() - tReplay) * 1000000000ull / freqAll;
+                DlAddNs(s_stats.replayNs, tReplay);
                 if (prof) s_stats.replayCmds += e->ir.size();
                 return true;
             }
@@ -1592,10 +1603,10 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
                 s_stats.rebuild++;
             }
             if (gpu) s_stats.reuse++;
-            if (freqAll) s_stats.stampNs += (Platform_PerfCounter() - tStamp) * 1000000000ull / freqAll;
-            const uint64_t tReplay = Platform_PerfCounter();
+            DlAddNs(s_stats.stampNs, tStamp);
+            const uint64_t tReplay = DlClock(timing);
             Replay(addr, p, e->ir, gpu, !gpu && !quick, mesh);
-            if (freqAll) s_stats.replayNs += (Platform_PerfCounter() - tReplay) * 1000000000ull / freqAll;
+            DlAddNs(s_stats.replayNs, tReplay);
             if (!gpu && !quick && mesh)
             {
                 Render_DlCommit(mesh, stamp);
@@ -1645,10 +1656,9 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
             e->haveVert = 0;
             e->haveMtx = 0;
             DropSpans(*e);
-            const uint64_t tReplay = Platform_PerfCounter();
-            const uint64_t freqAll = Platform_PerfFrequency();
+            const uint64_t tReplay = DlClock(timing);
             Replay(addr, p, e->ir, false, false, nullptr, true);
-            if (freqAll) s_stats.replayNs += (Platform_PerfCounter() - tReplay) * 1000000000ull / freqAll;
+            DlAddNs(s_stats.replayNs, tReplay);
             if ((s_stats.hits & 1048575u) == 0)
                 LOG_INFO("dl-mesh: reuse {} rebuild {} hashMs {:.1f} replayMs {:.1f} runMs {:.1f} stampMs {:.1f} hashMB {:.1f} spanReplay {} spanWalk {} spanOverflow {} spanTape {} spanSeenMax {}", s_stats.reuse,
                          s_stats.rebuild, s_stats.hashNs / 1e6, s_stats.replayNs / 1e6, s_stats.runNs / 1e6, s_stats.stampNs / 1e6, s_stats.hashBytes / 1e6,
@@ -1683,10 +1693,9 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
             e->churn = 0;
             s_stats.hits++;
             s_stats.compiles++;
-            const uint64_t tReplay = Platform_PerfCounter();
-            const uint64_t freqAll = Platform_PerfFrequency();
+            const uint64_t tReplay = DlClock(timing);
             Replay(addr, p, e->ir, false, false, nullptr, true);
-            if (freqAll) s_stats.replayNs += (Platform_PerfCounter() - tReplay) * 1000000000ull / freqAll;
+            DlAddNs(s_stats.replayNs, tReplay);
             return true;
         }
         e->state = St::Volatile;
@@ -1746,10 +1755,9 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
             e->noCp = IrHasCp(e->ir) ? 0 : 1;
             e->state = St::Ready;
             e->lastUse = ++s_useGen;
-            const uint64_t tReplay = Platform_PerfCounter();
-            const uint64_t freqAll = Platform_PerfFrequency();
+            const uint64_t tReplay = DlClock(timing);
             Replay(addr, p, e->ir, false, false, nullptr, false);
-            if (freqAll) s_stats.replayNs += (Platform_PerfCounter() - tReplay) * 1000000000ull / freqAll;
+            DlAddNs(s_stats.replayNs, tReplay);
             return true;
         }
         s_stats.misses++;
@@ -1824,10 +1832,9 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
     slot->noCp = IrHasCp(slot->ir) ? 0 : 1;
     s_stats.compiles++;
     s_stats.hits++;
-    const uint64_t tReplay = Platform_PerfCounter();
-    const uint64_t freqAll = Platform_PerfFrequency();
+    const uint64_t tReplay = DlClock(timing);
     Replay(addr, p, slot->ir, false, false, nullptr, false);
-    if (freqAll) s_stats.replayNs += (Platform_PerfCounter() - tReplay) * 1000000000ull / freqAll;
+    DlAddNs(s_stats.replayNs, tReplay);
     return true;
 }
 

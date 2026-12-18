@@ -7,7 +7,8 @@ Guest VI wait fields and derived `dt` (`fn_803E19B0` → SDA `0x808F2D98` / `lbl
 | `frame_rate=30` | 2 | 30 Hz | ~1∶1 with sim | Original pacing |
 | `frame_rate=60` / `--60fps` | 1 | 60 Hz | ~1∶1 with sim | Spring cooldown gate on by default |
 | `--guest-60` / `SCR_GUEST_60=1` | 1 | 60 Hz | ~1∶1 with sim | Forces wait=1 even if `frame_rate` is 30 |
-| `frame_rate=0` | 0 (VI waits skipped) | **60 Hz fixed** | Latest-frame at display refresh | Optional `host_fps_cap` |
+| `frame_rate=0` (Unlocked) | 1 published, VI waits skipped | **One step per host frame**, dt = measured frame time | 1∶1 with sim, paced to `host_fps_cap` or display refresh | Experimental. Spring gate on |
+| `frame_rate=0` + `SCR_UNLOCKED_LEGACY=1` | 0 (VI waits skipped) | **60 Hz fixed** | Latest-frame re-Present at display refresh | Old uncapped mode; decoupled-present experiments force it |
 
 `SCR_SPRING_CD_GATE=0` disables the WideSpring activate hold.
 
@@ -62,9 +63,48 @@ PaceUncappedHost (uncapped, VSync off)
 
 VI bypasses, fixed `dt`, and the sim/present split are **necessary** for correct wall-clock gameplay and audio. Removing them without a new architecture reintroduces speedup or re-locks presentation to VI.
 
-## Uncapped mode (`--frame-rate 0`)
+## Unlocked mode (`--frame-rate 0`) — variable timestep (2026-12-18)
 
-### Current architecture (presentation uncapped only)
+The default for `frame_rate = 0`. The guest runs one update + one picture per host frame
+and is told how long that frame took, so unique game frames rise above 60.
+
+```
+each FrameLoopWait (unlocked):
+  publish wait=1 (obj+8, SDA 0x808F2D94) and skip VI EQ / flush / retrace waits
+  PaceUnlocked: hold to host_fps_cap, else display refresh (pump Sched/IRQs for audio)
+  dt = wall time since the previous loop, clamped to [1/480, 1/30] s
+  write SDA 0x808F2D90 (dt divisor, 60.0 natively) = 1/dt
+  → next MainFrameUpdate (fn_800115BC) runs E19B0(obj+8=1) → lbl_808F2D98 = dt
+```
+
+Why the divisor: `fn_803E19B0` computes `dt = wait / lbl_808F2D90`, and `lbl_808F2D90`
+is read nowhere else (decomp). `fn_800115BC` passes `{dt, frames=wait}` to the whole
+update tree, so this is the single place the step length enters the game.
+
+What still scales with the step rate: anything that counts updates (`frames`, one-shot
+flags, per-update collide→activate) rather than using dt — the same class of bug 60 FPS
+already has, now at the host rate. Known fixes:
+
+| System | Fix |
+|--------|-----|
+| WideSpring re-activate soft-lock | `spring_60.cpp` hold is 0.5 s of **game time** (`Perf_GuestSimSeconds`), gate on in unlocked |
+
+Evidence (TR1 `tools/a5q_tr1_enter.txt`, RTX 3080, 120 Hz panel, `--no-vsync --scale 2`):
+
+| Mode | simulation_hz | unique_xfb | draws/xfb | underruns |
+|------|--------------:|-----------:|----------:|----------:|
+| `--frame-rate 60` | 60.0 | 60.0 | ~2100 | 0 |
+| `--frame-rate 0` (unlocked) | ~120 | ~120 | ~1850 | 0 |
+
+Game speed: HUD stage timer advances 20.0 s per 20 s wall in both modes, and Sonic
+reaches the same spots on the wall-clock input script (screenshots every 10 s at
+matching wall time). Not yet covered: VSync on (scripted vsync runs stall on Wayland
+when the fullscreen window is not shown, in 60 mode too), rates above 120, other
+stages, boss fights, and every gimmick in the 60 FPS audit.
+
+## Legacy uncapped mode (`SCR_UNLOCKED_LEGACY=1`)
+
+### Architecture (presentation uncapped only)
 
 ```
 each FrameLoopWait (uncapped):
