@@ -3,6 +3,7 @@ BoostPluginSnBoost
 BoostPluginTick
 CModelImplCreateWrap
 CameraManagerTick
+EffectManagerCalc
 EventSet
 EventWait
 FrameLoopWait
@@ -55,7 +56,10 @@ ObjSpringUpdate
 ObjWideSpringActivate
 ObjWideSpringCollide
 ObjWideSpringUpdate
+OptionMenuUpdate
 PADRead
+PathLateralCorrect
+PauseMenuUpdate
 PictureFrameBegin
 PictureFrameDriver
 PictureFrameUpdate

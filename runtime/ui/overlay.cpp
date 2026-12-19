@@ -1,4 +1,6 @@
 #include "overlay.h"
+#include "game_menu.h"
+#include "game_ui_assets_gpu.h"
 #include "settings_ui.h"
 #include "ui_image.h"
 #include "ui_shot.h"
@@ -179,6 +181,8 @@ static void CommonInit(void* window)
     std::string font = Platform_UiFont();
     if (!font.empty()) io.Fonts->AddFontFromFileTTF(font.c_str(), 18.0f);
     SettingsUI_AddFallbackFonts();
+    // the in-game settings page draws its text large (game_menu.cpp)
+    if (!font.empty()) GameMenu_SetFont(io.Fonts->AddFontFromFileTTF(font.c_str(), 44.0f));
     SettingsUI_ApplyStyle();
     UiBackend_Init(window);
 }
@@ -193,6 +197,7 @@ void Overlay_Init(void* window, ID3D11Device* device, ID3D11DeviceContext* ctx)
     s_vulkan = false;
     ImGui_ImplDX11_Init(device, ctx);
     UiImage_SetDevice(device);
+    GameUiAssets_SetD3D11Device(device);
     s_ready = true;
 }
 
@@ -217,6 +222,7 @@ void Overlay_InitVulkan(void* window)
 void Overlay_Shutdown()
 {
     if (!s_ready) return;
+    GameUiAssets_ReleaseGpu();
     if (s_vulkan) OverlayVk_Shutdown();
     else ImGui_ImplDX11_Shutdown();
     UiBackend_Shutdown();
@@ -266,7 +272,7 @@ void Overlay_BuildFrame(float w, float h)
     }
     const bool showFps = g_config.showFpsOverlay;
     const bool showHints = g_config.showInputHints;
-    if (!s_open && toastMsg.empty() && !showFps && !showHints)
+    if (!s_open && toastMsg.empty() && !showFps && !showHints && !GameMenu_WantsDraw())
     {
         // Still need a NewFrame/Render pair for backends that expect it — skip draw data.
         if (s_vulkan) ImGui_ImplVulkan_NewFrame();
@@ -654,6 +660,8 @@ void Overlay_BuildFrame(float w, float h)
         if (!open) s_open = false;
         if (SettingsUI_TakeRestartRequest()) App_Restart();
     }
+
+    GameMenu_Draw(w, h);
 
     if (!toastMsg.empty())
     {

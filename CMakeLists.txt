@@ -252,6 +252,29 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
 
+    # scr_game_ui_assets_test: the game UI art loader (CPK / U8 / TPL / CSD), and PNG dumps of
+    # the options and pause menu art when game/ is present (tools/game_ui_assets_test)
+    add_executable(scr_game_ui_assets_test EXCLUDE_FROM_ALL tools/game_ui_assets_test/main.cpp
+                                           runtime/ui/game_ui_assets.cpp runtime/gx/texture_decode.cpp)
+    target_include_directories(scr_game_ui_assets_test PRIVATE runtime)
+    target_compile_definitions(scr_game_ui_assets_test PRIVATE
+        SCR_GAME_UI_DEFAULT_CPK="${CMAKE_SOURCE_DIR}/game/SNCP8P/files/sonic2010_0.cpk"
+        SCR_GAME_UI_DEFAULT_OUT="${CMAKE_BINARY_DIR}/game_ui_assets_test")
+    if(LINUX)
+        target_compile_options(scr_game_ui_assets_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(scr_game_ui_assets_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    if(MINGW)
+        target_compile_options(scr_game_ui_assets_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(scr_game_ui_assets_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    if(MSVC_FRONTEND)
+        target_compile_options(scr_game_ui_assets_test PRIVATE /EHsc /utf-8)
+    endif()
+    set_target_properties(scr_game_ui_assets_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                             RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                             RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+
     add_executable(scr_music_manifest_test EXCLUDE_FROM_ALL tools/music_manifest_test/main.cpp
                                            runtime/audio/music_manifest.cpp runtime/audio/wav_file.cpp)
     target_include_directories(scr_music_manifest_test PRIVATE runtime)

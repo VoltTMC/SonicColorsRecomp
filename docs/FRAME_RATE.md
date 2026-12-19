@@ -88,6 +88,8 @@ already has, now at the host rate. Known fixes:
 | System | Fix |
 |--------|-----|
 | WideSpring re-activate soft-lock | `spring_60.cpp` hold is 0.5 s of **game time** (`Perf_GuestSimSeconds`), gate on in unlocked |
+| Particles (NW4R EF) ran at the host rate | `effect_60.cpp`: EffectManager_Scene update (`fn_800B425C`) runs `EffectSystem::Calc` once per whole 1/60 s of game time (remainder carried). `SCR_EFFECT_60=0` disables |
+| AP1 opening loop fling (`stg510`) | `path_correct_60.cpp`: the path lateral correction `fn_80187880` sets lateral velocity = offset / dt, which overshoots and diverges at small dt; it now runs with dt = 1/30 (same position fix, 30 FPS lateral speed, band timer still advances by real dt). `SCR_PATH_CORRECT_30=0` disables |
 
 Evidence (TR1 `tools/a5q_tr1_enter.txt`, RTX 3080, 120 Hz panel, `--no-vsync --scale 2`):
 
@@ -1388,9 +1390,15 @@ Override applies only under `Render_ReplayIsolationActive`; primary A2f compare 
 
 See `runtime/debug/spring_60.cpp`.
 
-## Aquarium Park Act 1 spiral (`stg510`) — DEFERRED
+## Aquarium Park Act 1 opening loop (`stg510`) — FIXED (2026-12-19)
 
-Do not investigate or re-introduce spiral gates. Prefer other PC / 60 FPS work.
+Not a spiral pipe: the opening loop is a DashPanel (set id 3, 900 u/s, 4 s OOC) whose path
+state calls the shared path lateral correction `fn_80187880` every step. It snaps the body
+back into a shrinking band and writes the lateral velocity as `excess / dt`. At 240 FPS the
+lateral velocity alternated ±370 → ±1140 over 22 steps at the loop top until Sonic left the
+ground; at 30 FPS the corrections stay under 2 units. See `runtime/debug/path_correct_60.cpp`.
+Still different above 30: Sonic keeps more speed round the loop (~700 vs ~450 u/s at the top),
+since per-step turning on the loop loses less speed with smaller steps.
 
 ## Broader 60 FPS compatibility
 

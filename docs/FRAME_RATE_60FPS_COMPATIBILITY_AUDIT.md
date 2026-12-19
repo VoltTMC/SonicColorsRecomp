@@ -74,15 +74,14 @@ Relevant guest systems (DOL strings):
 
 | Field | Detail |
 |-------|--------|
-| **Status** | **DEFERRED** — do not investigate or patch |
+| **Status** | **FIXED** 2026-12-19 (`runtime/debug/path_correct_60.cpp`, see FRAME_RATE.md) |
 | **Severity** | High (death / out-of-bounds; progression) |
 | **Stage** | Aquarium Park Act 1 — **`stg510`** (BGM `qua`; was mislabeled `stg410`) |
 | **Source** | Dolphin 60FPS wiki; Colors Ultimate TCRF; recomp playtest |
 | **Observed (recomp, wait=1)** | Stuck in first loop and/or void death |
 | **DX note** | Spawn-skip — **rejected**; not used |
-| **Root cause** | Incomplete; prior experimental gates removed from the tree |
-| **Fix** | None active. `spiral_60.cpp` and spiral overrides removed. |
-| **Scope** | Deferred indefinitely; prefer other 60 FPS / PC work. |
+| **Root cause** | Path lateral correction `fn_80187880` writes lateral velocity = offset / dt; diverges at small dt |
+| **Fix** | Run that correction with dt = 1/30 above 30 FPS (`SCR_PATH_CORRECT_30=0` disables) |
 
 ---
 

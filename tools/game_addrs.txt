@@ -59,6 +59,9 @@ ObjWideSpringUpdate          func 800B9710
 ObjWideSpringActivate        func 800B9768
 # CObjSpringPole collide (TR1 set places SpringPole; update slot is blr)
 ObjSpringPoleCollide         func 800CEFFC
+# EffectManager_Scene task update (fn_800B425C): runs NW4R EF EffectSystem::Calc
+# (fn_80570950) for groups 0..6, `frames` times. Unlocked: runtime/debug/effect_60.cpp
+EffectManagerCalc            func 800B425C
 # Boost plugin path that references sn_boost (0x80714bbc) at 80088B14 — Phase 9 diagnostics
 BoostPluginSnBoost           func 800888CC
 # Boost plugin per-frame/state tick (vtable @ 8075e0a8); +0x1C state → 80088D28 / 80088F0C
@@ -162,3 +165,48 @@ SelectThread                 func 80343140
 # A148: OSSetThreadPriority and the queue update it calls.
 OSSetThreadPriority          func 80344080
 OSChangeThreadPriority       func 80342F40
+# In-game Options menu (docs/INGAME_OPTIONS_RE.md). Title-side sequence that creates the
+# Options menu at owner +0xF0 and waits for its state +0x8C to reach 5.
+TitleMenuSequenceUpdate      func 8015A8C8
+OptionMenuCreate             func 8027E100  # (holder*, parent task, arg): new 0x18C + ctor
+OptionMenuPollDone           func 8027E198  # (holder*): 1 and frees it once the menu is done
+OptionMenuCtor               func 8027E2DC  # vtable 80778988
+OptionMenuInit               func 8027EC28  # vtable slot: loads arcs, reads flags/values
+OptionMenuSetup              func 8027E4EC  # state 0 → after arcs load: builds the CSD scene
+OptionMenuUpdate             func 8027F04C  # (this, float* dt): state machine at +0x8C
+OptionMenuPageUpdate         func 80280AB8  # dispatches tab +0xFC to the four page handlers
+OptionMenuGamePage           func 8027F638  # tab 0: the six choices at +0x108[0..5]
+OptionMenuLoadValues         func 80280BD0  # game options block → +0x108[0..5]
+OptionMenuStoreValues        func 80280C6C  # +0x108[0..5] → game options block
+GameOptionsBlock             func 8015F96C  # (save handle*) → &save[+0x195C0]
+# Pause menu (3 fixed rows; picks send cursor+1 to the parent)
+PauseMenuInit                func 8007447C  # vtable 8075D3A8
+PauseMenuUpdate              func 80074F68  # (this, float* dt): state +0xA8, cursor +0xA4
+# Shared UI helpers
+UiPlaySe                     func 802CD694  # (handle out*, owner, const char* name, f1 volume)
+UiPadPressed                 func 802E85AC  # (pad*, player, mask, 1, 0xF) → pressed this frame
+UiPadStep                    func 802E85BC  # (pad*, f1 dt): updates the pressed-this-frame bits
+UiSceneStep                  func 805E7CD8  # (scene, f1 dt): steps a CSD scene's animations
+UiSeRelease                  func 801233FC  # (handle*, -1): releases a UiPlaySe handle
+OptionMenuSeTable            data 80778938  # const char*[5]: decide, cursor, cancel, ng, unlock
+OptionMenuSeVolume           data 808F9D8C  # float
+PauseMenuSeTable             data 8075D398  # const char*[4]: titlebar, cancel, decide, cursor
+PauseMenuSeVolume            data 808F4EC8  # float
+# Options back-out path (fn_8027F04C state 3, mask 0x800), replayed by our tab's B
+OptionMenuBackFade           func 80123730  # (this+0x16C, f1)
+UiScreenFadeOut              func 802CD584  # (f1)
+UiTransitionCreate           func 80216224  # (out*, owner, 3) → transition kept at this+0x184
+OptionMenuFadeTime           data 808F9D90  # float, f1 of the two fades
+# CSD scene helpers the Options menu uses on its tab glow (option_icon_cursor at menu +0x64)
+UiSceneHandleGet             func 805E9CE8  # (handle*) → scene, or 0
+UiSceneSetAnim               func 805EA53C  # (scene, const char* name)
+UiSceneStop                  func 805EBEB4  # (scene)
+UiScenePlay                  func 805EBEC0  # (scene)
+UiSceneSetHold               func 805EBD1C  # (scene, 1 = hold / hidden, 0 = run): tab open / page close
+# The screen fade (fn_802CD584 out / fn_802CD5EC in): a pointer to the fade object; its byte
+# +0x64 is the drawn black opacity (fn_801366FC), +0x5C the level before gamma
+ScreenFadePtr                data 808F35EC
+# Path lateral correction (fn_80187880): (owner, body, path, prm {T, tol, t}, flag, f1 dt).
+# Snaps the body back toward the path and sets its lateral velocity to offset / dt; above 30 FPS
+# that overshoots every step and diverges (AP1 opening loop). runtime/debug/path_correct_60.cpp
+PathLateralCorrect           func 80187880

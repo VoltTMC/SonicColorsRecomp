@@ -38554,6 +38554,7 @@ static const PPCFunc Originals[] = {
 	fn_800B9710_impl,   // ObjWideSpringUpdate
 	fn_800B9768_impl,   // ObjWideSpringActivate
 	fn_800CEFFC_impl,   // ObjSpringPoleCollide
+	fn_800B425C_impl,   // EffectManagerCalc
 	fn_800888CC_impl,   // BoostPluginSnBoost
 	fn_80088CB8_impl,   // BoostPluginTick
 	fn_80033C78_impl,   // PlayerGetWorldMtxPtr
@@ -38616,6 +38617,40 @@ static const PPCFunc Originals[] = {
 	fn_80343140_impl,   // SelectThread
 	fn_80344080_impl,   // OSSetThreadPriority
 	fn_80342F40_impl,   // OSChangeThreadPriority
+	nullptr,   // TitleMenuSequenceUpdate
+	nullptr,   // OptionMenuCreate
+	nullptr,   // OptionMenuPollDone
+	nullptr,   // OptionMenuCtor
+	nullptr,   // OptionMenuInit
+	nullptr,   // OptionMenuSetup
+	fn_8027F04C_impl,   // OptionMenuUpdate
+	nullptr,   // OptionMenuPageUpdate
+	nullptr,   // OptionMenuGamePage
+	nullptr,   // OptionMenuLoadValues
+	nullptr,   // OptionMenuStoreValues
+	nullptr,   // GameOptionsBlock
+	nullptr,   // PauseMenuInit
+	fn_80074F68_impl,   // PauseMenuUpdate
+	nullptr,   // UiPlaySe
+	nullptr,   // UiPadPressed
+	nullptr,   // UiPadStep
+	nullptr,   // UiSceneStep
+	nullptr,   // UiSeRelease
+	nullptr,   // OptionMenuSeTable
+	nullptr,   // OptionMenuSeVolume
+	nullptr,   // PauseMenuSeTable
+	nullptr,   // PauseMenuSeVolume
+	nullptr,   // OptionMenuBackFade
+	nullptr,   // UiScreenFadeOut
+	nullptr,   // UiTransitionCreate
+	nullptr,   // OptionMenuFadeTime
+	nullptr,   // UiSceneHandleGet
+	nullptr,   // UiSceneSetAnim
+	nullptr,   // UiSceneStop
+	nullptr,   // UiScenePlay
+	nullptr,   // UiSceneSetHold
+	nullptr,   // ScreenFadePtr
+	fn_80187880_impl,   // PathLateralCorrect
 };
 
 // this release's g_ppcDelta
@@ -38625,6 +38660,6 @@ static const uint32_t Deltas[] = {
 
 // last three: the HOME menu module recompiled at its boot-time link address (tools/rso.py),
 // text begin, end and FNV-1a hash; used only once the module in memory matches
-extern const PPCRegionCode Code = { "SNCP8P", 0, FuncMappings, Originals, 99, Deltas, 0, 0, 0 };
+extern const PPCRegionCode Code = { "SNCP8P", 0, FuncMappings, Originals, 134, Deltas, 0, 0, 0 };
 
 }   // namespace sncp8p

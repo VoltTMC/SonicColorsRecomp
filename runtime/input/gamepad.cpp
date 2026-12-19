@@ -5,6 +5,7 @@
 #include "../config.h"
 #include "../perf.h"
 #include "../tas/tas.h"
+#include "../ui/game_menu.h"
 #include "../ui/overlay.h"
 #include "../platform/input.h"
 #include "../platform/platform.h"
@@ -339,7 +340,8 @@ void Gamepad_Poll(int index, GamepadState& out)
             }
             else if (viewHeld)
             {
-                if (!viewCombo) Overlay_Toggle();
+                // in the pause menu, View opens the settings page there (game_menu.h) instead
+                if (!viewCombo && (Overlay_IsOpen() || !GameMenu_RequestPausePage())) Overlay_Toggle();
                 viewHeld = viewCombo = false;
             }
             if (Overlay_IsOpen())

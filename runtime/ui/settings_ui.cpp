@@ -1,4 +1,5 @@
 #include "settings_ui.h"
+#include "settings_model.h"
 #include "music_ui.h"
 #include "overlay.h"
 #include "update_check.h"
@@ -7,8 +8,6 @@
 #include "../audio/audio_out.h"
 #include "../env.h"
 #include "../gx/video.h"
-#include "../gx/vk/vk_device.h"
-#include "../gx/vk/vk_gx.h"
 #include "../perf.h"
 #include "../input/gamepad.h"
 #include "../ios/nand_paths.h"
@@ -36,9 +35,6 @@
 
 namespace fs = std::filesystem;
 
-extern bool g_asyncShaders;
-void Renderer_ResetSamplers();
-
 namespace
 {
 bool s_restartRequested = false;
@@ -49,36 +45,12 @@ bool s_captureArmed = false;   // all keys were released since "Set" was clicked
 bool s_askRestart = false;          // open the "needs a restart" prompt next frame
 const char* s_help = nullptr;      // description of the hovered setting
 
-// Applies settings that can change while the game runs (called on the render thread).
-void ApplyLive()
-{
-    g_videoConfig.vsync = g_config.vsync;
-    g_videoConfig.widescreen = g_config.widescreen;
-    g_videoConfig.integerScale = g_config.integerScale;
-    g_asyncShaders = g_config.asyncShaders;
-    // Re-apply fullscreen so exclusive↔borderless mode changes take effect live.
-    Video_SetFullscreen(g_config.fullscreen);
-    Video_SetWindowSize(g_config.windowWidth, g_config.windowHeight);
-    Renderer_ResetSamplers();      // anisotropy (D3D11 + Vulkan)
-    if (VkGx_IsActive())
-    {
-        std::string err;
-        if (!Vk_SetPresentVsync(g_config.vsync, err))
-            LOG_WARN("vulkan: live vsync apply failed: {}", err);
-    }
-    Gamepad_ReloadBindings();
-    AudioOut_ApplyVolumes(g_config.masterVolume, g_config.speakerVolume);
-    AudioOut_SetDevice(g_config.audioDevice);
-    // rumble, remote speaker and pause-on-focus-loss read g_config directly
-}
-
 // A setting changed: save it, then apply it live or (in game) offer a restart.
 void Changed(SettingsHost host, bool needsRestart)
 {
-    Config_Save();
-    if (host != SettingsHost::InGame) return;
-    if (needsRestart) s_askRestart = true;
-    else ApplyLive();
+    const bool inGame = host == SettingsHost::InGame;
+    SettingsModel_Commit(inGame, needsRestart);
+    if (inGame && needsRestart) s_askRestart = true;
 }
 
 void Help(const char* text)
@@ -124,81 +96,40 @@ bool Combo(SettingsHost host, const char* label, T& value, const T* values, cons
     return changed;   // the caller saves (Changed) once the new value is in g_config
 }
 
+// Draws a shared setting descriptor (settings_model.h): a checkbox for on/off settings, a
+// combo for the others. Saves and applies (or asks to restart) on change.
+void Setting(SettingsHost host, const char* key)
+{
+    const SettingDesc* d = SettingsModel_Find(key);
+    if (!d) return;
+    std::string l = std::string(d->label) + RestartTag(host, d->needsRestart && d->restartTag);
+    bool changed = false;
+    if (d->kind == SettingKind::Toggle)
+    {
+        bool v = SettingsModel_GetIndex(*d) != 0;
+        if (ImGui::Checkbox(l.c_str(), &v)) changed = SettingsModel_SetIndex(*d, v ? 1 : 0);
+    }
+    else
+    {
+        const int cur = SettingsModel_GetIndex(*d);
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+        if (ImGui::BeginCombo(l.c_str(), SettingsModel_ChoiceLabel(*d, cur)))
+        {
+            for (int i = 0, n = SettingsModel_PickableCount(*d); i < n; i++)
+                if (ImGui::Selectable(SettingsModel_ChoiceLabel(*d, i), i == cur) && i != cur)
+                    changed |= SettingsModel_SetIndex(*d, i);
+            ImGui::EndCombo();
+        }
+    }
+    Help(d->help);
+    if (changed) Changed(host, d->needsRestart);
+}
+
 void VideoTab(SettingsHost host)
 {
     Config& c = g_config;
     ImGui::SeparatorText("Quick presets");
-    {
-        // Match by the knobs a preset owns (does not touch frame rate / window size).
-        auto isLow = [&] {
-            return c.internalScale == 1 && c.anisotropy == 1 && c.asyncShaders && c.gpuThread &&
-                   !c.vsync && !c.integerScale;
-        };
-        auto isPerf = [&] {
-            return c.internalScale == 2 && c.anisotropy == 1 && c.asyncShaders && c.gpuThread &&
-                   !c.vsync && !c.integerScale;
-        };
-        auto isBalanced = [&] {
-            return c.internalScale == 3 && c.anisotropy == 4 && c.asyncShaders && c.gpuThread &&
-                   !c.vsync && !c.integerScale;
-        };
-        auto isQuality = [&] {
-            return c.internalScale == 4 && c.anisotropy == 16 && c.asyncShaders && c.gpuThread &&
-                   c.vsync && !c.integerScale;
-        };
-        int cur = isLow() ? 0 : isPerf() ? 1 : isBalanced() ? 2 : isQuality() ? 3 : 4;
-        const char* names[] = { "Low-end", "Performance", "Balanced", "Quality", "Custom" };
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
-        if (ImGui::BeginCombo("Graphics preset", names[cur]))
-        {
-            for (int i = 0; i < 4; i++)
-            {
-                if (ImGui::Selectable(names[i], i == cur) && i != cur)
-                {
-                    if (i == 0)
-                    {
-                        c.internalScale = 1;
-                        c.anisotropy = 1;
-                        c.asyncShaders = true;
-                        c.gpuThread = true;
-                        c.vsync = false;
-                        c.integerScale = false;
-                    }
-                    else if (i == 1)
-                    {
-                        c.internalScale = 2;
-                        c.anisotropy = 1;
-                        c.asyncShaders = true;
-                        c.gpuThread = true;
-                        c.vsync = false;
-                        c.integerScale = false;
-                    }
-                    else if (i == 2)
-                    {
-                        c.internalScale = 3;
-                        c.anisotropy = 4;
-                        c.asyncShaders = true;
-                        c.gpuThread = true;
-                        c.vsync = false;
-                        c.integerScale = false;
-                    }
-                    else
-                    {
-                        c.internalScale = 4;
-                        c.anisotropy = 16;
-                        c.asyncShaders = true;
-                        c.gpuThread = true;
-                        c.vsync = true;
-                        c.integerScale = false;
-                    }
-                    Changed(host, true); // resolution / vsync need a restart prompt path
-                }
-            }
-            ImGui::EndCombo();
-        }
-        Help("Applies internal resolution, anisotropic filtering, VSync and related options. "
-             "Frame rate and window size are unchanged. Further tweaks switch to Custom.");
-    }
+    Setting(host, "graphics_preset");
 
     ImGui::SeparatorText("Video profiles");
     Help("Save or load display/rendering sets under user_data/video_profiles/ (includes frame rate and window size).");
@@ -247,77 +178,19 @@ void VideoTab(SettingsHost host)
     }
 
     ImGui::SeparatorText("Display");
-    Check(host, "Fullscreen", c.fullscreen, false,
-          "Enter fullscreen. Host fullscreen hotkey (default F11) or Alt+Enter also toggle it.");
-    Check(host, "Exclusive fullscreen", c.exclusiveFullscreen, false,
-          "Linux: change the monitor mode (lower latency on some setups). Off = borderless desktop fullscreen. Windows stays borderless.");
-    Check(host, "VSync", c.vsync, false,
-          "Synchronise Present with the host display refresh (60/120/165/…), not emulated VI. "
-          "Off allows faster presentation (tearing possible). Restart may be needed after changing.");
-    Check(host, "Widescreen (16:9)", c.widescreen, true, "16:9 like the Wii's widescreen setting. Off: 4:3.");
-    Check(host, "Integer scaling", c.integerScale, false,
-          "Present at the largest whole-number multiple of 640×360 (16:9) or 640×480 (4:3) that fits; letterbox the rest. Off = fill the window while keeping aspect.");
-    static const int sizes[][2] = { { 1280, 720 }, { 1600, 900 }, { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 } };
-    int sizeIdx = 0;
-    const int sizeIds[] = { 0, 1, 2, 3, 4 };
-    const char* sizeNames[] = { "1280 x 720", "1600 x 900", "1920 x 1080", "2560 x 1440", "3840 x 2160" };
-    for (int i = 0; i < 5; i++)
-        if (sizes[i][0] == c.windowWidth && sizes[i][1] == c.windowHeight) sizeIdx = i;
-    if (Combo(host, "Window size", sizeIdx, sizeIds, sizeNames, 5, false, "Size of the window when not fullscreen."))
-    {
-        c.windowWidth = sizes[sizeIdx][0];
-        c.windowHeight = sizes[sizeIdx][1];
-        Changed(host, false);
-    }
+    Setting(host, "fullscreen");
+    Setting(host, "exclusive_fullscreen");
+    Setting(host, "vsync");
+    Setting(host, "widescreen");
+    Setting(host, "integer_scale");
+    Setting(host, "window_size");
 
     ImGui::SeparatorText("Rendering");
-    {
-        // A202: D3D11 is the product renderer (DX11 heavy TR perf). Vulkan is not offered.
-        int cur = 0;
-        const int ids[] = { 0 };
-        const char* names[] = { "D3D11 (DXVK on Linux)" };
-        if (Combo(host, "Renderer", cur, ids, names, 1, true,
-                  "D3D11 is the only product GPU path (Linux: DXVK). Applied on next game start."))
-        {
-            c.renderer = "d3d11";
-            Changed(host, true);
-        }
-    }
-    const int fps[] = { 30, 60, 0 };
-    const char* fpsNames[] = { "30 (original)", "60", "Unlocked (experimental)" };
-    if (Combo(host, "Frame rate", c.frameRate, fps, fpsNames, 3, true,
-              "30 = native wait=2. 60 = true 60 Hz guest (wait=1) with spring cooldown gate. "
-              "Unlocked = one game step per frame with the real frame time as the step, up to "
-              "the limit below. Experimental: some gimmicks may behave differently."))
-        Changed(host, true);
-    {
-        const int caps[] = { 0, 60, 120, 144, 165, 240 };
-        const char* capNames[] = { "Display refresh rate", "60", "120", "144", "165", "240" };
-        if (Combo(host, "Unlocked FPS limit", c.hostFpsCap, caps, capNames, 6, false,
-                  "Only when Frame rate is Unlocked: the most frames per second the game runs at. "
-                  "Display refresh rate = match the monitor. 30/60 modes ignore this."))
-        {
-            Perf_SetHostFpsCap(c.hostFpsCap);
-            Changed(host, false);
-        }
-    }
-    {
-        const int autoScale = Config_ResolveInternalScale(0);
-        static char autoName[64];
-        std::snprintf(autoName, sizeof(autoName), "Auto (%dx · %d x %d)", autoScale, 640 * autoScale,
-                      528 * autoScale);
-        const int scales[] = { 0, 1, 2, 3, 4, 5, 6 };
-        const char* scaleNames[] = { autoName, "1x (640 x 528)", "2x (1280 x 1056)", "3x (1920 x 1584)",
-                                     "4x (2560 x 2112)", "5x (3200 x 2640)", "6x (3840 x 3168)" };
-        if (Combo(host, "Internal resolution", c.internalScale, scales, scaleNames, 7, true,
-                  "Auto matches the primary display (capped at 2x for playability). "
-                  "Use Balanced/Quality or a fixed multiple for sharper EFB."))
-            Changed(host, true);
-    }
-    const int anis[] = { 1, 2, 4, 8, 16 };
-    const char* anisNames[] = { "Off (as the game sets it)", "2x", "4x", "8x", "16x" };
-    if (Combo(host, "Anisotropic filtering", c.anisotropy, anis, anisNames, 5, false, "Sharper textures at grazing angles."))
-        Changed(host, false);
+    Setting(host, "renderer");
+    Setting(host, "frame_rate");
+    Setting(host, "unlocked_fps_limit");
+    Setting(host, "internal_resolution");
+    Setting(host, "anisotropy");
     {
         static std::vector<VideoGpuAdapter> adapters;
         static bool loaded = false;
@@ -362,19 +235,16 @@ void VideoTab(SettingsHost host)
         Help("Select which DXGI/DXVK adapter the game uses (next start). "
              "Automatic picks the default adapter.");
     }
-    Check(host, "Compile shaders in the background", c.asyncShaders, false,
-          "Avoids hitches when new effects appear; an object may then show up a frame late.");
-    Check(host, "Graphics on a second CPU core", c.gpuThread, true, "Like Dolphin's dual core mode. Leave on unless debugging.");
-    Check(host, "HD texture packs", c.texturePack, true,
-          "Dolphin-format packs in textures/<game ID> (e.g. SNCP8P, SNCE8P or SNC) next to the game, game/textures or Dolphin's "
-          "Load/Textures.");
+    Setting(host, "async_shaders");
+    Setting(host, "gpu_thread");
+    Setting(host, "texture_packs");
 }
 
 void InputTab(SettingsHost host)
 {
     Config& c = g_config;
     ImGui::SeparatorText("Controller");
-    Check(host, "Rumble", c.rumble, false, "Vibrate the controller where the Wii Remote would rumble.");
+    Setting(host, "rumble");
     ImGui::TextDisabled("View (Back) opens these settings. View + Start is the Wii HOME button.");
 
     ImGui::SeparatorText("Stick dead zones");
@@ -648,8 +518,7 @@ void AudioTab(SettingsHost host)
         }
         Help("Linux: pick a playback device (SDL). Windows uses the system default output.");
     }
-    Check(host, "Wii Remote speaker sounds", c.remoteSpeaker, false,
-          "Play the sounds the game sends to the Wii Remote speaker through the PC.");
+    Setting(host, "remote_speaker");
 }
 
 void SystemTab(SettingsHost host)
@@ -662,8 +531,7 @@ void SystemTab(SettingsHost host)
         Changed(host, true);
     Check(host, "Pause when the window is in the background", c.pauseOnFocusLoss, false,
           "Freeze the game while another window has focus or the game is minimized. Audio is muted and rumble stops until focus returns.");
-    Check(host, "Show FPS overlay", c.showFpsOverlay, false,
-          "Draw FPS, frame time, Present ms, draws/XFB, guest Hz, memory and audio underruns while playing.");
+    Setting(host, "fps_overlay");
     Check(host, "Show input hints", c.showInputHints, false,
           "Corner prompts with pad/key glyphs for Jump / Slash / Pause while playing.");
     Check(host, "Backup saves when starting the game", c.autoBackupSavesOnLaunch, false,
@@ -1259,10 +1127,15 @@ void Footer()
         if (ImGui::Button("Restart now"))
         {
             s_restartRequested = true;
+            SettingsModel_ClearRestartNeeded();
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button("Later")) ImGui::CloseCurrentPopup();
+        if (ImGui::Button("Later"))
+        {
+            SettingsModel_ClearRestartNeeded();
+            ImGui::CloseCurrentPopup();
+        }
         ImGui::EndPopup();
     }
 }
