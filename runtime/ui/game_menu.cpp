@@ -12,6 +12,7 @@
 #include "../gx/present_layout.h"
 #include "../gx/video.h"
 #include "../log.h"
+#include "../perf.h"
 #include "../platform/platform.h"
 
 #include <imgui.h>
@@ -42,7 +43,8 @@ double s_introAt = -1e9;   // render thread: when the Options icons' intro start
 // the game's own, whatever the frame rate.
 std::atomic<double> s_gameClock{ 0.0 };
 double GameClock() { return s_gameClock.load(std::memory_order_relaxed); }
-std::atomic<uint64_t> s_whereMs{ 0 };   // when a hook last set s_where
+std::atomic<uint64_t> s_whereMs{ 0 };      // when a hook last set s_where
+std::atomic<uint64_t> s_whereFrame{ 0 };   // the guest step it was set in
 ImFont* s_font = nullptr;
 
 // render thread only
@@ -855,11 +857,18 @@ void GameMenu_SetWhere(GameMenuWhere where)
 {
     s_where = (uint32_t)where;
     s_whereMs = Platform_TickMs();
+    s_whereFrame = Perf_GuestFrameIndex();
 }
 GameMenuWhere GameMenu_Where()
 {
-    // the hooks set it every frame; a menu the game has deleted stops calling them
-    if (Platform_TickMs() - s_whereMs.load() > 300) return GameMenuWhere::None;
+    // The hooks set it every guest step; a menu the game has deleted stops calling them. Count
+    // the steps the game took without a hook call, not wall time: a hitch, or the game paused
+    // while the window is in the background, must not close the page. The time limit only
+    // covers a game that stopped stepping on its own (a load that does not use the frame loop).
+    extern std::atomic<bool> g_pauseRequested;
+    const uint64_t steps = Perf_GuestFrameIndex() - s_whereFrame.load();
+    if (steps >= 3) return GameMenuWhere::None;
+    if (!g_pauseRequested.load() && Platform_TickMs() - s_whereMs.load() > 2000) return GameMenuWhere::None;
     return (GameMenuWhere)s_where.load();
 }
 void GameMenu_SetGameTabs(int tabs) { s_gameTabs = tabs; }

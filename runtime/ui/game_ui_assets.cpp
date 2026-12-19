@@ -146,6 +146,9 @@ bool ParseUtf(std::vector<uint8_t> b, UtfTable& out)
         cols[i].type = flags & 0x0F;
         if (cols[i].storage == 0x30 && !read(p, cols[i].type, cols[i].constant)) return false;
     }
+    // every row must fit in the table before space is set aside for them (a damaged or
+    // modded file could claim billions); a table of constants only has no row bytes to check
+    if (rowLen ? (uint64_t)nrows * rowLen > (uint64_t)size - rowsOff : nrows > 0x10000) return false;
     out.rows.assign(nrows, std::vector<UtfValue>(ncol));
     for (uint32_t r = 0; r < nrows; r++)
     {

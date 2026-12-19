@@ -40,16 +40,36 @@ bool IsGuestEa(uint32_t ea)
     return ea && (top == 0x8 || top == 0x9);
 }
 
-double s_tickAcc = 0.0;   // guest thread only: 1/60 s ticks not yet run
+// 1/60 s ticks not yet run, per EffectManager_Scene (guest thread only). Each manager gets
+// the whole step's game time; one count shared by two would split it between them.
+struct TickAcc { uint32_t self = 0; double acc = 0.0; uint64_t used = 0; };
+TickAcc s_tickAcc[8];
+uint64_t s_tickUse = 0;
+
+double& TickAccFor(uint32_t self)
+{
+    TickAcc* victim = &s_tickAcc[0];
+    for (TickAcc& a : s_tickAcc)
+    {
+        if (a.self == self)
+        {
+            a.used = ++s_tickUse;
+            return a.acc;
+        }
+        if (a.used < victim->used) victim = &a;   // the empty slots (used 0) go first
+    }
+    *victim = { self, 0.0, ++s_tickUse };
+    return victim->acc;
+}
 
 } // namespace
 
 PPC_OVERRIDE(EffectManagerCalc)
 {
-    const uint32_t info = ctx.r[4];
+    const uint32_t self = ctx.r[3], info = ctx.r[4];
     if (!Enabled() || !IsGuestEa(info))
     {
-        s_tickAcc = 0.0;
+        TickAccFor(self) = 0.0;
         PPC_ORIGINAL(EffectManagerCalc);
         return;
     }
@@ -65,10 +85,11 @@ PPC_OVERRIDE(EffectManagerCalc)
         return;
     }
 
-    s_tickAcc += (double)dt * 60.0;
-    int ticks = (int)std::floor(s_tickAcc + 1e-4);   // absorb float error at exact 60
-    if (ticks > 4) { ticks = 4; s_tickAcc = 0.0; }
-    else s_tickAcc = std::max(0.0, s_tickAcc - ticks);
+    double& acc = TickAccFor(self);
+    acc += (double)dt * 60.0;
+    int ticks = (int)std::floor(acc + 1e-4);   // absorb float error at exact 60
+    if (ticks > 4) { ticks = 4; acc = 0.0; }
+    else acc = std::max(0.0, acc - ticks);
 
     Write32(info + 4, (uint32_t)ticks);
     PPC_ORIGINAL(EffectManagerCalc);
