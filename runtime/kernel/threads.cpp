@@ -8,6 +8,7 @@
 #include "../game_addrs.h"
 #include "../platform/fiber.h"
 #include "../platform/platform.h"
+#include "../perf.h"
 
 #include <algorithm>
 #include <atomic>
@@ -109,9 +110,68 @@ void ThreadSlice_Take(uint32_t* entries, uint64_t* ns, uint32_t* n, int cap)
     s_sliceStart = 0;
 }
 
+// SCR_CUTSCENE_DIAG: run time per guest thread, minus scheduler idle waits and the
+// unlocked pacing wait (both happen on whichever fiber is current).
+struct RunAcc { GuestThread* t; uint32_t osContext; uint32_t entry; uint64_t ticks; uint32_t n; };
+static RunAcc s_run[32]{};
+static uint64_t s_runStart = 0, s_runIdleMark = 0, s_runPaceMark = 0;
+static void NoteRun(GuestThread* self)
+{
+    if (!Perf_CutsceneDiag() || !self) return;
+    const uint64_t now = Platform_PerfCounter();
+    const uint64_t idle = g_diagIdleTicks.load(std::memory_order_relaxed);
+    const uint64_t pace = g_diagPaceTicks.load(std::memory_order_relaxed);
+    if (!s_runStart)
+    {
+        s_runStart = now; s_runIdleMark = idle; s_runPaceMark = pace;
+        return;
+    }
+    uint64_t dt = now - s_runStart;
+    const uint64_t off = (idle - s_runIdleMark) + (pace - s_runPaceMark);
+    dt = dt > off ? dt - off : 0;
+    s_runStart = now; s_runIdleMark = idle; s_runPaceMark = pace;
+    int slot = -1;
+    for (int i = 0; i < 32; i++)
+    {
+        if (s_run[i].t == self) { slot = i; break; }
+        if (slot < 0 && !s_run[i].t) slot = i;
+    }
+    if (slot < 0) return;
+    RunAcc& a = s_run[slot];
+    a.t = self;
+    a.osContext = self->osContext;
+    a.entry = self->entry;
+    a.ticks += dt;
+    a.n++;
+}
+int ThreadRun_Take(uint32_t* osContext, uint32_t* entry, uint64_t* ticks, uint32_t* n, int cap)
+{
+    NoteRun(g_curThread);   // charge the running thread up to now
+    int k = 0;
+    for (int i = 0; i < 32; i++)
+    {
+        RunAcc& a = s_run[i];
+        if (!a.t) continue;
+        if (k < cap)
+        {
+            osContext[k] = a.osContext;   // a.t may be freed (graveyard): never dereference
+            entry[k] = a.entry;
+            ticks[k] = a.ticks;
+            n[k] = a.n;
+            k++;
+        }
+        // A slot that ran nothing for a whole window is dropped (its thread may be gone).
+        if (!a.n) a = RunAcc{};
+        a.ticks = 0;
+        a.n = 0;
+    }
+    return k;
+}
+
 static void SwitchTo(GuestThread* t)
 {
     NoteSlice(g_curThread);
+    NoteRun(g_curThread);
     // the resumed thread may run with interrupts enabled: let it see deferred ones
     if (g_irqDeferred) g_ppcIrqPending = 1;
     GuestThread* self = g_curThread;

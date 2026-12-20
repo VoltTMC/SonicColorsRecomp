@@ -41,6 +41,15 @@ float Perf_LastGuestDt();   // dt (seconds) the last guest step was given
 float Perf_CurrentGuestDt();
 void Renderer_RepeatLastXfb();
 
+// Cutscene / pacing diagnostics (SCR_CUTSCENE_DIAG=1). Once a second: guest steps and
+// their dt, VI fields, XFBs, time in the unlocked pacing wait and how much of it had a
+// guest thread READY but not running, run time per guest thread, and .sfd bytes read.
+// Each host frame longer than SCR_CUTSCENE_DIAG_HITCH_MS (default 25) is logged.
+bool Perf_CutsceneDiag();
+extern std::atomic<uint64_t> g_diagIdleTicks;   // Sched_IdleWait (perf-counter ticks)
+extern std::atomic<uint64_t> g_diagPaceTicks;   // PaceUnlocked host waits (ticks)
+void Perf_NoteDiscRead(const char* path, size_t bytes);   // disc reader threads
+
 void Perf_OnGuestFrameBegin();
 void Perf_OnGuestFrameEnd();
 // Always-on split of one guest step: work between FrameLoopWait calls, and time

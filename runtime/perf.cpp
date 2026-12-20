@@ -19,6 +19,8 @@
 #include "kernel/memory.h"
 #include "kernel/scheduler.h"
 #include "kernel/threads.h"
+#include "kernel/guest_os_sched.h"
+#include "cpu/cpu.h"
 #include "cpu/ppc_context.h"
 #include "gx/video.h"
 #include "gx/gx_state.h"
@@ -51,12 +53,17 @@
 #include <cmath>
 #include <cstring>
 #include <cstdlib>
+#include <format>
+#include <mutex>
+#include <string>
 
 extern "C" uint32_t g_cfgFrameRate;
 extern "C" volatile uint32_t g_ppcIrqPending;
 // Recompiled SDK helper: publishes VI wait interval + derived delta (SDA globals).
 // Must match PPC_GEN_FUNC (__restrict) — MSVC/clang-cl ABI mangles restrict into the symbol.
 namespace ppc { PPC_GEN_FUNC(fn_803E19B0); }
+// OSSleepTicks(OSTime ticks) (SNCP8P 0x80344200): OSSetAlarm + suspend the current thread.
+namespace ppc { PPC_GEN_FUNC(fn_80344200); }
 
 // Set while FrameLoopWait runs under --frame-rate 0 so VIGetRetraceCount can
 // satisfy the EQ spin immediately (see hle_os.cpp).
@@ -177,6 +184,91 @@ static void PaceSleep(uint64_t leftTicks, uint64_t freq)
         Platform_SleepUs(0);
 }
 
+// ---- Cutscene / pacing diagnostics (SCR_CUTSCENE_DIAG=1) ---------------------------
+std::atomic<uint64_t> g_diagIdleTicks{ 0 };
+std::atomic<uint64_t> g_diagPaceTicks{ 0 };
+
+bool Perf_CutsceneDiag()
+{
+    static const bool on = [] {
+        const char* e = std::getenv("SCR_CUTSCENE_DIAG");
+        return e && e[0] && e[0] != '0';
+    }();
+    return on;
+}
+
+static std::atomic<uint64_t> s_diagMovieBytes{ 0 }, s_diagOtherBytes{ 0 };
+static std::atomic<uint64_t> s_diagMovieLastTicks{ 0 };
+static std::mutex s_diagMovieMu;
+static std::string s_diagMovieName;
+
+void Perf_NoteDiscRead(const char* path, size_t bytes)
+{
+    if (!Perf_CutsceneDiag() || !path) return;
+    const size_t len = std::strlen(path);
+    const bool sfd = len >= 4 && (path[len - 4] == '.') &&
+                     (path[len - 3] | 0x20) == 's' && (path[len - 2] | 0x20) == 'f' && (path[len - 1] | 0x20) == 'd';
+    if (!sfd)
+    {
+        s_diagOtherBytes.fetch_add(bytes, std::memory_order_relaxed);
+        return;
+    }
+    s_diagMovieBytes.fetch_add(bytes, std::memory_order_relaxed);
+    s_diagMovieLastTicks.store(Platform_PerfCounter(), std::memory_order_relaxed);
+    const char* slash = std::strrchr(path, '/');
+    const char* bs = std::strrchr(path, '\\');
+    if (bs && (!slash || bs > slash)) slash = bs;
+    std::lock_guard lk(s_diagMovieMu);
+    s_diagMovieName = slash ? slash + 1 : path;
+}
+
+// Pacing-wait samples (guest thread only).
+static uint64_t s_diagPaceReadyTicks = 0;   // pacing wait with a guest thread READY
+static uint32_t s_diagReadyBestPrio = 99;   // best (lowest number) READY priority seen
+static uint32_t s_diagReadyThread = 0;      // head of that priority's run queue
+static uint32_t s_diagGuestSleeps = 0, s_diagGuestSleepLate = 0;
+static uint64_t s_diagGuestSleepLateTicks = 0;
+
+static void DiagSampleReady(uint8_t* base, uint32_t sda, uint64_t ticks)
+{
+    if (!Perf_CutsceneDiag() || sda < 0x80000000u || sda >= 0x81800000u) return;
+    const uint32_t bitmap = ld32n(base, sda + kGuestPrioMapOff);
+    if (!bitmap) return;
+    s_diagPaceReadyTicks += ticks;
+    const uint32_t best = ppc_cntlzw(bitmap);
+    if (best < s_diagReadyBestPrio)
+    {
+        s_diagReadyBestPrio = best;
+        s_diagReadyThread = ld32n(base, kGuestRunQueueBase + best * 8u);
+    }
+}
+
+// SCR_UNLOCKED_GUEST_SLEEP=1: wait out the unlocked pacing period with the guest's own
+// OSSleepTicks instead of holding the main thread RUNNING in a host sleep. On hardware
+// (and in the locked modes) the main thread blocks in VIWaitNextRetrace / VIFlushAndWait
+// for part of every frame and the lower-priority threads (CRI Sofdec decode, ADX,
+// file system) run then. The unlocked FrameLoopWait skips those waits, so those threads
+// only run when the main thread blocks on the GX thread.
+static bool UnlockedGuestSleep()
+{
+    static const bool on = [] {
+        const char* e = std::getenv("SCR_UNLOCKED_GUEST_SLEEP");
+        return e && e[0] && e[0] != '0';
+    }();
+    return on;
+}
+
+static void GuestSleepTicks(PPCContext& ctx, uint8_t* base, uint64_t tbTicks)
+{
+    // Leaves every register as it was: the caller (FrameLoopWait) has already returned
+    // its value in r3, and OSSleepTicks clobbers the volatile ones.
+    PPCContext saved = ctx;
+    ctx.r[3] = (uint32_t)(tbTicks >> 32);
+    ctx.r[4] = (uint32_t)tbTicks;
+    ppc::fn_80344200(ctx, base);
+    ctx = saved;
+}
+
 // Holds the guest thread to the target rate. Pumps the scheduler and interrupts
 // while it waits so AI DMA / AX stay fed (as the VI spins it replaces did).
 static void PaceUnlocked(PPCContext& ctx, uint8_t* base)
@@ -195,6 +287,33 @@ static void PaceUnlocked(PPCContext& ctx, uint8_t* base)
         s_nextSimDeadline = now + period;
         return;
     }
+    const uint32_t sda = ctx.r[13];
+    const bool sdaOk = sda >= 0x80000000u && sda < 0x81800000u;
+    // Guest-level sleep for all but the last 0.5 ms: other guest threads get the CPU, and
+    // the decrementer alarm (scheduler-timed) resumes this thread. The host loop below
+    // takes the rest, so the deadline stays as precise as before.
+    if (UnlockedGuestSleep() && sdaOk && (ctx.msr & MSR_EE) &&
+        (int32_t)ld32n(base, sda + kGuestSchedOff) <= 0)
+    {
+        const uint64_t margin = freq / 2000;
+        if (s_nextSimDeadline > now + margin * 2)
+        {
+            const uint64_t hostLeft = s_nextSimDeadline - margin - now;
+            const uint64_t tb = (uint64_t)((double)hostLeft * (double)TB_FREQ / (double)freq);
+            DiagSampleReady(base, sda, 0);
+            GuestSleepTicks(ctx, base, tb);
+            now = Platform_PerfCounter();
+            if (Perf_CutsceneDiag())
+            {
+                s_diagGuestSleeps++;
+                if (now > s_nextSimDeadline)
+                {
+                    s_diagGuestSleepLate++;
+                    s_diagGuestSleepLateTicks += now - s_nextSimDeadline;
+                }
+            }
+        }
+    }
     while (now < s_nextSimDeadline)
     {
         Sched_RunDue();
@@ -202,8 +321,14 @@ static void PaceUnlocked(PPCContext& ctx, uint8_t* base)
         if (g_ppcIrqPending)
             ppc_check_irq(ctx, base);
         InputEdges_SamplePads();
+        const uint64_t w0 = Perf_CutsceneDiag() ? Platform_PerfCounter() : 0;
         PaceSleep(s_nextSimDeadline - now, freq);   // was Sleep(0) for the last 2 ms
         now = Platform_PerfCounter();
+        if (w0)
+        {
+            g_diagPaceTicks.fetch_add(now - w0, std::memory_order_relaxed);
+            if (sdaOk) DiagSampleReady(base, sda, now - w0);
+        }
     }
     s_nextSimDeadline += period;
     // Fell behind (load, heavy scene): restart from now instead of bursting to catch up.
@@ -351,6 +476,114 @@ extern "C" bool Perf_Guest60Forced() { return Guest60Forced(); }
 //   - Skip VI EQ spin + flush/retrace waits (no 60 Hz presentation lock).
 //   - Publish fixed wait=1 / dt=1/60 via E19B0 (same sim step as --60fps).
 //   - PaceUncappedHost holds the guest to 60 sim Hz and re-presents between steps.
+extern uint32_t g_viFieldCount;
+int ThreadRun_Take(uint32_t* osContext, uint32_t* entry, uint64_t* ticks, uint32_t* n, int cap);
+
+// Guest thread, once per FrameLoopWait (after pacing): hitch log + the per-second report.
+static void CutsceneDiag_OnFrame(uint8_t* base)
+{
+    static uint64_t prev = 0, windowStart = 0;
+    static uint32_t steps = 0, hitches = 0, hitchLogged = 0, viStart = 0;
+    static uint64_t xfbStart = 0;
+    static double dtSum = 0, dtMin = 1e9, dtMax = 0, frameMax = 0, worstHitch = 0;
+    static double hitchMs = -1;
+    if (hitchMs < 0)
+    {
+        const char* e = std::getenv("SCR_CUTSCENE_DIAG_HITCH_MS");
+        hitchMs = (e && e[0]) ? std::max(1.0, std::atof(e)) : 25.0;
+    }
+    const uint64_t freq = Platform_PerfFrequency();
+    const uint64_t now = Platform_PerfCounter();
+    if (!freq) return;
+    const double toMs = 1000.0 / (double)freq;
+    if (!windowStart)
+    {
+        windowStart = prev = now;
+        viStart = g_viFieldCount;
+        xfbStart = Perf_XfbFrameIndex();
+        return;
+    }
+    const double frameMs = (now - prev) * toMs;
+    prev = now;
+    const double stepDtMs = s_lastStepDt * 1000.0;
+    steps++;
+    dtSum += stepDtMs;
+    dtMin = std::min(dtMin, stepDtMs);
+    dtMax = std::max(dtMax, stepDtMs);
+    frameMax = std::max(frameMax, frameMs);
+    if (frameMs > hitchMs)
+    {
+        hitches++;
+        worstHitch = std::max(worstHitch, frameMs);
+        if (hitchLogged < 20)
+        {
+            hitchLogged++;
+            LOG_INFO("cutscene-hitch: frame {} took {:.1f} ms (step dt {:.2f} ms), vi {}, xfb {}",
+                     Perf_GuestFrameIndex(), frameMs, stepDtMs,
+                     g_viFieldCount, Perf_XfbFrameIndex());
+        }
+    }
+    const double winMs = (now - windowStart) * toMs;
+    if (winMs < 1000.0) return;
+
+    const double perSec = 1000.0 / winMs;
+    const uint64_t pace = g_diagPaceTicks.exchange(0, std::memory_order_relaxed);
+    const uint64_t xfb = Perf_XfbFrameIndex();
+    const uint64_t movieBytes = s_diagMovieBytes.exchange(0, std::memory_order_relaxed);
+    const uint64_t otherBytes = s_diagOtherBytes.exchange(0, std::memory_order_relaxed);
+    std::string movie = "-";
+    {
+        const uint64_t last = s_diagMovieLastTicks.load(std::memory_order_relaxed);
+        if (last && (now - last) * toMs < 3000.0)
+        {
+            std::lock_guard lk(s_diagMovieMu);
+            movie = s_diagMovieName;
+        }
+    }
+    LOG_INFO("cutscene-diag: {:.0f} steps/s (dt avg {:.2f} min {:.2f} max {:.2f} ms, longest frame {:.1f} ms), "
+             "vi +{}, xfb +{} | pacing wait {:.0f} ms/s, READY thread starved {:.0f} ms/s (best prio {} thread {:08x}) | "
+             "guest sleeps {} (late {} by {:.2f} ms avg) | hitches>{:.0f}ms {} (worst {:.1f}) | "
+             "movie {} {:.0f} KiB/s, other disc {:.0f} KiB/s, frame_rate {}",
+             steps * perSec, steps ? dtSum / steps : 0.0, steps ? dtMin : 0.0, dtMax, frameMax,
+             g_viFieldCount - viStart, xfb - xfbStart, pace * toMs * perSec,
+             s_diagPaceReadyTicks * toMs * perSec,
+             s_diagReadyBestPrio == 99 ? -1 : (int)s_diagReadyBestPrio, s_diagReadyThread,
+             s_diagGuestSleeps, s_diagGuestSleepLate,
+             s_diagGuestSleepLate ? s_diagGuestSleepLateTicks * toMs / s_diagGuestSleepLate : 0.0,
+             hitchMs, hitches, worstHitch, movie, movieBytes / 1024.0 * perSec,
+             otherBytes / 1024.0 * perSec, g_cfgFrameRate);
+    {
+        uint32_t oc[32], ent[32], nn[32];
+        uint64_t tk[32];
+        const int k = ThreadRun_Take(oc, ent, tk, nn, 32);
+        // Sort by run time, longest first.
+        int idx[32];
+        for (int i = 0; i < k; i++) idx[i] = i;
+        std::sort(idx, idx + k, [&](int a, int b) { return tk[a] > tk[b]; });
+        std::string line;
+        for (int j = 0; j < k; j++)
+        {
+            const int i = idx[j];
+            const bool okThread = oc[i] >= 0x80000000u && oc[i] < 0x81800000u - 0x300u;
+            const int prio = okThread ? (int)ld32n(base, oc[i] + 0x2D0u) : -1;
+            const int state = okThread ? (int)(ld32n(base, oc[i] + 0x2C8u) >> 16) : -1;
+            line += std::format(" {:08x}(entry {:08x} p{} s{}) {:.1f}ms/x{} |", oc[i], ent[i], prio, state,
+                                tk[i] * toMs * perSec, (uint32_t)(nn[i] * perSec));
+        }
+        LOG_INFO("cutscene-threads (run ms/s, switches/s; main excludes pacing + idle):{}", line);
+    }
+    windowStart = now;
+    viStart = g_viFieldCount;
+    xfbStart = xfb;
+    steps = hitches = hitchLogged = 0;
+    dtSum = 0; dtMin = 1e9; dtMax = 0; frameMax = 0; worstHitch = 0;
+    s_diagPaceReadyTicks = 0;
+    s_diagReadyBestPrio = 99;
+    s_diagReadyThread = 0;
+    s_diagGuestSleeps = s_diagGuestSleepLate = 0;
+    s_diagGuestSleepLateTicks = 0;
+}
+
 PPC_OVERRIDE(FrameLoopWait)
 {
     // I1: sample pads before the guest ticks so edges that arrived during the last
@@ -385,6 +618,8 @@ PPC_OVERRIDE(FrameLoopWait)
     }
     else if (w == 0)
         PaceUncappedHost(ctx, base);
+    if (Perf_CutsceneDiag())
+        CutsceneDiag_OnFrame(base);
     Perf_OnGuestFrameEnd();
 }
 

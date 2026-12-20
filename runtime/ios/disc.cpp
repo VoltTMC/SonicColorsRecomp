@@ -5,6 +5,7 @@
 #include "../audio/music_mod.h"
 #include "movie_mod.h"
 #include "../log.h"
+#include "../perf.h"
 #include "../mods/mods.h"
 #include "../tas/tas.h"
 
@@ -347,6 +348,7 @@ bool Disc_ReadPartition(uint64_t offset, uint32_t length, uint8_t* out)
         if (!f) continue;
         const size_t got = std::min(HostIo_ReadAt(f, sl.hostOff, out + sl.outOff, sl.n), sl.n);
         HostIo_Release(f);
+        Perf_NoteDiscRead(sl.path.c_str(), got);
         done = std::max(done, sl.outOff + got);
         fillTo(sl.outOff + sl.n);   // a short read's tail
         if (sl.path.find("sonic2010_0.cpk") != std::string::npos)

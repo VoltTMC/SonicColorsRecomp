@@ -158,6 +158,7 @@ void Sched_IdleWait()
     const uint64_t freq = Platform_PerfFrequency();
     if (freq)
     {
+        g_diagIdleTicks.fetch_add(Platform_PerfCounter() - t0, std::memory_order_relaxed);
         s_idleNs[cause].fetch_add((Platform_PerfCounter() - t0) * 1000000000ull / freq, std::memory_order_relaxed);
         s_idleN[cause].fetch_add(1, std::memory_order_relaxed);
     }
