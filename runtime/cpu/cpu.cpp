@@ -1,6 +1,7 @@
 // CPU-level runtime support for recompiled code: indirect calls, SPRs, timebase,
 // decrementer, MSR and assorted rarely used instructions.
 #include "ppc_context.h"
+#include "../gx/flush_track.h"
 #include "cpu.h"
 #include "../env.h"
 #include "../log.h"
@@ -288,7 +289,12 @@ extern "C" void ppc_mtspr(PPCContext& ctx, uint8_t* base, uint32_t spr, uint32_t
             if (v & 0x10)   // load: memory -> locked cache
                 memcpy(base + lcAddr, base + memAddr, len);
             else
+            {
                 memcpy(base + memAddr, base + lcAddr, len);
+                // A DMA store skips dcbf, so mark the lines for the display-list
+                // hash skip (runtime/gx/flush_track.h) as a device write would.
+                FlushTrack_MarkHostWrite(memAddr, len);
+            }
             ctx.dma_l &= ~2u;
         }
         break;
