@@ -107,11 +107,13 @@ check_portable() {
         || { echo "error: readelf/objdump (binutils) needed to check the binaries" >&2; exit 1; }
     while IFS= read -r -d '' f; do
         head -c4 "$f" 2>/dev/null | grep -q $'\x7fELF' || continue
-        isa=$(readelf -nW "$f" 2>/dev/null | sed -n 's/.*x86 ISA needed: //p')
+        # `|| true`: binutils 2.42 readelf exits 1 on a library with no notes (libSDL3), and
+        # under pipefail + set -e that ended the script with no message.
+        isa=$(readelf -nW "$f" 2>/dev/null | sed -n 's/.*x86 ISA needed: //p' || true)
         case "$isa" in
             *v4*) echo "error: ${f#$appdir/} needs x86-64-v4 (AVX-512): $isa" >&2; bad=1 ;;
         esac
-        need=$(objdump -T "$f" 2>/dev/null | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/GLIBC_//' | sort -uV | tail -1)
+        need=$(objdump -T "$f" 2>/dev/null | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/GLIBC_//' | sort -uV | tail -1 || true)
         if [ -n "$need" ] && [ "$(printf '%s\n%s\n' "$need" "$max_glibc" | sort -V | tail -1)" != "$max_glibc" ]; then
             echo "error: ${f#$appdir/} needs glibc $need (max $max_glibc)" >&2; bad=1
         fi
