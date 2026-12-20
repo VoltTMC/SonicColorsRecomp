@@ -95,3 +95,83 @@ void Perf_NotePresentSplit(uint64_t prepNs, uint64_t presentCallNs);
 
 // Watchdog / status line: append rates when --perf is on.
 void Perf_LogStatus(double secs);
+
+// GX stage profile (SCR_GX_STAGE_PROFILE=1 with --perf). Splits GX-thread time into
+// what a two-stage split would keep on the decode thread (stage A: FIFO decode, DL
+// replay, vertex loading, key building, texture hashing/decoding) and what would move
+// to a D3D11 submit thread (stage B: work on the immediate context). Only time on the
+// GX thread counts. Regions nest: a parent region's time excludes its children, so
+// a Flush inside an EFB copy is still split A/B. See docs/GX_TWO_STAGE_SPLIT_PLAN.md.
+enum GxStageKind : int
+{
+    // Stage A (would stay on the decode thread). Time in RunCommands and the GX loop
+    // outside every region below is reported as "rest" (opcode parse, CP loads, ring copy).
+    kGxStageFlushA = 0,   // D3D11 Flush minus its context work: keys, shaders, textures, hashes
+    kGxStageDlCheck,      // GxDl_TryReplay minus Replay: lookup, hash, stamp, rebuild bookkeeping
+    kGxStageDlReplay,     // Replay of a display list's IR, minus the work it calls into
+    kGxStageVtx,          // Render_Draw: vertex loading and batching, minus nested Flush
+    kGxStageBp,           // BP register runs from the FIFO (LoadBP)
+    kGxStageXf,           // XF loads, immediate and indexed
+    kGxStageTyped,        // typed BP/XF commands queued by the guest (GfxNative_DrainReady)
+    // Parts of kGxStageDlCheck (nested in it; dl-check's own time is what is left).
+    kGxStageDlLookup,     // FindEntry
+    kGxStageDlHash,       // the skip decision (flush lines) or the hash itself
+    kGxStageDlPrep,       // array bases, head bytes, MeshOf, base and VAT stamps
+    kGxStageDlStamp,      // vertex-source stamp, span bookkeeping, mesh quick check
+    kGxStageDlPost,       // after a rebuild replay: commit, first-draw note
+    // Stage B (would move to a D3D11 submit thread).
+    kGxStageXfUp,         // XF bank Map/memcpy/Unmap
+    kGxStageCbUp,         // constant buffer Map/memcpy/Unmap
+    kGxStageGeomDraw,     // VB/IB Map/memcpy, binds, DrawIndexed
+    kGxStageEfb,          // EFB copy / clear / XFB copy (context work)
+    kGxStagePresent,      // Video_Present on the GX thread
+    kGxStageCount,
+    kGxStageFirstB = kGxStageXfUp
+};
+extern bool g_gxStageProf;   // set once at start, read-only after
+inline thread_local bool t_gxStageThread = false;
+uint64_t Platform_PerfCounter();
+// Region clock: the TSC on x86-64 (a few ns a read; the profile has about ten reads
+// per draw), the platform counter elsewhere. Converted to ms against the platform
+// counter when logged.
+#if defined(__x86_64__) || defined(_M_X64)
+#if defined(_MSC_VER)
+#include <intrin.h>
+#else
+#include <x86intrin.h>
+#endif
+inline uint64_t GxStage_Now() { return __rdtsc(); }
+#else
+inline uint64_t GxStage_Now() { return Platform_PerfCounter(); }
+#endif
+void GxStage_Add(int kind, uint64_t ticks);
+void GxStage_BusyBegin();               // GX thread starts processing commands
+void GxStage_BusyEnd();
+void GxStage_NoteDraw();                // one D3D11 DrawIndexed batch
+void GxStage_NoteDlCall();              // one GxDl_TryReplay call
+void GxStage_FrameEnd();                // GX thread, at each XFB copy
+void GxStage_MarkGxThread();
+inline thread_local uint64_t t_gxStageInner = 0;   // ticks of finished regions on this thread
+struct GxStageRegion
+{
+    uint64_t t0 = 0, inner0 = 0;
+    int kind;
+    explicit GxStageRegion(int k) : kind(k)
+    {
+        if (g_gxStageProf && t_gxStageThread)
+        {
+            inner0 = t_gxStageInner;
+            t0 = GxStage_Now();
+        }
+    }
+    ~GxStageRegion()
+    {
+        if (!t0) return;
+        const uint64_t el = GxStage_Now() - t0;
+        const uint64_t inner = t_gxStageInner - inner0;
+        GxStage_Add(kind, el > inner ? el - inner : 0);
+        t_gxStageInner = inner0 + el;
+    }
+    GxStageRegion(const GxStageRegion&) = delete;
+    GxStageRegion& operator=(const GxStageRegion&) = delete;
+};

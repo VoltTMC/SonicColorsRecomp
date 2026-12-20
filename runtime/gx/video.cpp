@@ -339,6 +339,7 @@ void Video_Present(ID3D11ShaderResourceView* srv, float u0, float v0, float u1, 
     extern void Perf_OnPresentEnd();
     extern void Perf_NotePresentSplit(uint64_t prepNs, uint64_t presentCallNs);
     Perf_OnPresentBegin();
+    GxStageRegion gxStagePresent(kGxStagePresent);
     const uint64_t tPresent0 = Platform_PerfCounter();
     if (Window_TakeResized())
     {

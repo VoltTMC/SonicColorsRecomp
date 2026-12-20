@@ -42,6 +42,11 @@ static uint32_t BE32(const uint8_t* p)
 GXState g_gx{};
 uint8_t* g_base = nullptr;
 bool g_perfGxTiming = false;
+bool g_gxStageProf = false;
+void GxStage_Add(int, uint64_t) {}
+void GxStage_NoteDlCall() {}
+uint64_t FlushTrack_Advance() { return 1; }
+bool FlushTrack_RangeTouchedSince(uint32_t, uint32_t, uint64_t) { return true; }
 
 // ---- GX apply stubs ------------------------------------------------------------
 void GX_ApplyBpWord(uint32_t word) { s_bp.push_back(word); }

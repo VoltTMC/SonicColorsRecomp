@@ -1,5 +1,8 @@
 #include "kernel/scheduler.h"
 #include "perf.h"
+#include <algorithm>
+#include <mutex>
+#include <vector>
 #include "log.h"
 #include <ctime>
 #if !defined(_WIN32)
@@ -428,6 +431,148 @@ static uint64_t Freq() { return Platform_PerfFrequency(); }
 std::atomic<uint8_t> g_probeGuestBlocked{ 0 };
 std::atomic<uint8_t> g_probeGxBusy{ 0 };
 
+// ------------------------------------------------------------------ GX stage profile
+// See perf.h (GxStageRegion). Running totals are written only by the GX thread; each
+// XFB copy closes a frame record, which the status logger takes under s_gxStageMutex.
+bool g_gxStageProf = false;
+namespace
+{
+struct GxStageFrame
+{
+    uint64_t busy = 0;
+    uint64_t kind[kGxStageCount]{};
+    uint32_t draws = 0;
+    uint32_t dlCalls = 0;
+};
+GxStageFrame s_gxStageCur;                    // GX thread only
+thread_local uint64_t t_gxBusyStart = 0;      // ticks; 0 while the GX thread is idle
+std::mutex s_gxStageMutex;
+std::vector<GxStageFrame> s_gxStageFrames;    // closed frames since the last log
+uint64_t s_gxStageCal0Now = 0, s_gxStageCal0Pc = 0;   // region clock vs platform counter at start
+}
+
+static void GxStage_StartCalibration()
+{
+    s_gxStageCal0Pc = Platform_PerfCounter();
+    s_gxStageCal0Now = GxStage_Now();
+}
+
+void GxStage_MarkGxThread() { t_gxStageThread = true; }
+
+void GxStage_Add(int kind, uint64_t ticks) { s_gxStageCur.kind[kind] += ticks; }
+
+void GxStage_NoteDraw()
+{
+    if (g_gxStageProf && t_gxStageThread) s_gxStageCur.draws++;
+}
+
+void GxStage_NoteDlCall()
+{
+    if (g_gxStageProf && t_gxStageThread) s_gxStageCur.dlCalls++;
+}
+
+void GxStage_BusyBegin()
+{
+    if (g_gxStageProf) t_gxBusyStart = GxStage_Now();
+}
+
+void GxStage_BusyEnd()
+{
+    if (!t_gxBusyStart) return;
+    s_gxStageCur.busy += GxStage_Now() - t_gxBusyStart;
+    t_gxBusyStart = 0;
+}
+
+void GxStage_FrameEnd()
+{
+    if (!g_gxStageProf || !t_gxStageThread) return;
+    // Close the busy chunk in progress so this frame gets its own decode time.
+    if (t_gxBusyStart)
+    {
+        const uint64_t now = GxStage_Now();
+        s_gxStageCur.busy += now - t_gxBusyStart;
+        t_gxBusyStart = now;
+    }
+    {
+        std::lock_guard lk(s_gxStageMutex);
+        if (s_gxStageFrames.size() < 16384) s_gxStageFrames.push_back(s_gxStageCur);
+    }
+    s_gxStageCur = {};
+}
+
+static void GxStage_Log()
+{
+    if (!g_gxStageProf) return;
+    std::vector<GxStageFrame> f;
+    {
+        std::lock_guard lk(s_gxStageMutex);
+        f.swap(s_gxStageFrames);
+    }
+    if (f.empty()) return;
+    // Region-clock ticks per second, measured against the platform counter since start.
+    const uint64_t pcFreq = Platform_PerfFrequency();
+    const uint64_t pcNow = Platform_PerfCounter(), clkNow = GxStage_Now();
+    if (!pcFreq || pcNow <= s_gxStageCal0Pc || clkNow <= s_gxStageCal0Now) return;
+    const double clkPerSec =
+        (double)(clkNow - s_gxStageCal0Now) * (double)pcFreq / (double)(pcNow - s_gxStageCal0Pc);
+    const double toMs = 1000.0 / clkPerSec;
+    auto line = [&](const char* tag, const GxStageFrame* b, size_t n) {
+        double busy = 0, k[kGxStageCount]{}, draws = 0, dlCalls = 0;
+        for (size_t i = 0; i < n; i++)
+        {
+            busy += (double)b[i].busy;
+            for (int j = 0; j < kGxStageCount; j++) k[j] += (double)b[i].kind[j];
+            draws += b[i].draws;
+            dlCalls += b[i].dlCalls;
+        }
+        const double d = (double)n;
+        busy = busy * toMs / d;
+        for (double& v : k) v = v * toMs / d;
+        double stB = 0, aParts = 0;
+        for (int j = 0; j < kGxStageCount; j++) (j >= kGxStageFirstB ? stB : aParts) += k[j];
+        const double stA = busy > stB ? busy - stB : 0.0;
+        const double rest = stA > aParts ? stA - aParts : 0.0;
+        const double dpf = draws / d;
+        LOG_INFO("gx-stage {} ({} frames): busy {:.2f} ms = A {:.2f} + B {:.2f} | B share {:.0f}% | draws {:.0f} | "
+                 "A {:.2f} us/draw, B {:.2f} us/draw",
+                 tag, n, busy, stA, stB, busy > 0 ? 100.0 * stB / busy : 0.0, dpf,
+                 dpf > 0 ? stA * 1000.0 / dpf : 0.0, dpf > 0 ? stB * 1000.0 / dpf : 0.0);
+        const double dlOwn = k[kGxStageDlCheck];
+        const double dlCheck = dlOwn + k[kGxStageDlLookup] + k[kGxStageDlHash] + k[kGxStageDlPrep] +
+                               k[kGxStageDlStamp] + k[kGxStageDlPost];
+        LOG_INFO("gx-stage {}  A: dl-check {:.2f} dl-replay {:.2f} vtx {:.2f} flush-translate {:.2f} bp {:.2f} xf {:.2f} "
+                 "typed {:.2f} rest {:.2f} ms | B: xf {:.2f} cb {:.2f} geom+draw {:.2f} efb {:.2f} present {:.2f} ms",
+                 tag, dlCheck, k[kGxStageDlReplay], k[kGxStageVtx], k[kGxStageFlushA], k[kGxStageBp],
+                 k[kGxStageXf], k[kGxStageTyped], rest, k[kGxStageXfUp], k[kGxStageCbUp], k[kGxStageGeomDraw],
+                 k[kGxStageEfb], k[kGxStagePresent]);
+        const double calls = dlCalls / d;
+        LOG_INFO("gx-stage {}  dl-check: {:.0f} calls | lookup {:.2f} hash {:.2f} prep {:.2f} stamp {:.2f} post {:.2f} "
+                 "other {:.2f} ms | {:.2f} us/call",
+                 tag, calls, k[kGxStageDlLookup], k[kGxStageDlHash], k[kGxStageDlPrep], k[kGxStageDlStamp],
+                 k[kGxStageDlPost], dlOwn, calls > 0 ? dlCheck * 1000.0 / calls : 0.0);
+    };
+    line("all", f.data(), f.size());
+    // Heaviest tenth by GX busy time: these frames set the frame rate.
+    std::sort(f.begin(), f.end(), [](const GxStageFrame& a, const GxStageFrame& b) { return a.busy > b.busy; });
+    const size_t heavy = std::max<size_t>(1, f.size() / 10);
+    line("heavy10", f.data(), heavy);
+    // Why vertex-source stamps ran this interval (gx_dl_replay.cpp, StampWhy), per frame.
+    {
+        extern void GxDl_TakeStampDiag(uint64_t n[5], uint64_t ticks[5], uint64_t& full, uint64_t& bytesSame,
+                                       uint64_t& baseSeen, uint64_t& sameAndSeen);
+        uint64_t n[5], t[5], full, same, seen, both;
+        GxDl_TakeStampDiag(n, t, full, same, seen, both);
+        const double d = (double)f.size();
+        auto ms = [&](int i) { return (double)t[i] * toMs / d; };
+        const double fd = full ? (double)full : 1.0;
+        LOG_INFO("gx-stage stamps/frame: fast {:.0f} ({:.2f} ms) skipBytes {:.0f} ({:.2f}) baseMoved {:.0f} ({:.2f}) "
+                 "noVert {:.0f} ({:.2f}) walk {:.0f} ({:.2f}) | full stamps: bytes same {:.0f}%, bases seen in last 4 "
+                 "{:.0f}%, both {:.0f}%",
+                 n[0] / d, ms(0), n[1] / d, ms(1), n[2] / d, ms(2), n[3] / d, ms(3), n[4] / d, ms(4),
+                 100.0 * same / fd, 100.0 * seen / fd, 100.0 * both / fd);
+    }
+}
+
 namespace
 {
 struct SampleSlot
@@ -556,6 +701,23 @@ void Perf_SetEnabled(bool on)
         g_perfGxTiming = true;
         StartGuestSampler();
         StartOverlapProbe();
+        if (const char* e = std::getenv("SCR_GX_STAGE_PROFILE"); e && e[0] && e[0] != '0')
+        {
+            GxStage_StartCalibration();
+            g_gxStageProf = true;
+            LOG_INFO("gx stage profile on (SCR_GX_STAGE_PROFILE)");
+            // The wall-clock GX timers (status-line flush, dl-mesh hash/replay/stamp ms)
+            // read the system clock several times per draw and display list. That cost
+            // lands inside the stage regions and inflates them, so they stay off here
+            // unless SCR_GX_TIMING=1 asks for both.
+            const char* gt = std::getenv("SCR_GX_TIMING");
+            if (!(gt && gt[0] && gt[0] != '0'))
+            {
+                g_perfGxTiming = false;
+                LOG_INFO("gx stage profile: wall-clock GX timers off (status line flush off, dl-mesh ms 0); "
+                         "SCR_GX_TIMING=1 keeps them");
+            }
+        }
     }
 }
 bool Perf_Enabled() { return s_on; }
@@ -1035,6 +1197,7 @@ void Perf_LogStatus(double secs)
                          "gx only, guest in GX sync {:.2f} | both idle {:.2f} | pacing wait gx busy/idle {:.2f}/{:.2f} ms/frame",
                          ms(o[0][1]), ms(o[0][0]), ms(o[1][1]), ms(o[2][1]), ms(o[1][0] + o[2][0]), ms(o[3][1]), ms(o[3][0]));
         }
+        GxStage_Log();
         // otherInWait is FrameLoopWait minus the VIGetRetraceCount equal-count spin.
         // On the heavy path the spin is 0 and otherInWait is the pad to the next
         // VI field: gap + in-wait lands on 3 fields (50 ms) once the gap passes 33.3 ms.

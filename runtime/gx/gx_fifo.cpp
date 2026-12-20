@@ -2,6 +2,7 @@
 #include "gx_state.h"
 #include "gx_shadow.h"
 #include "gx_dl_replay.h"
+#include "flush_track.h"
 #include "host_vtx_cache.h"
 #include "gfx_native.h"
 #include "../debug/a2b_fifo_archive.h"
@@ -770,7 +771,10 @@ static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList, uint64
             need = 5 + 4 * (size_t)count;
             if (left < need) return finish(pos);
             const uint64_t tc = catProf ? Platform_PerfCounter() : 0;
-            LoadXF(w & 0xFFFF, count, c + 5);
+            {
+                GxStageRegion gxStage(kGxStageXf);
+                LoadXF(w & 0xFFFF, count, c + 5);
+            }
             const uint64_t caseNs = nsSince(tc);
             if (catProf) GfxNative_NoteDecodeCat(GfxDecodeCat::XfImm, caseNs);
             GfxNative_NoteOpcodeTiming(op, 1, caseNs, caseNs);
@@ -797,6 +801,7 @@ static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList, uint64
             }
             size_t run = 0;
             uint64_t b20 = 0, b28 = 0, b30 = 0, b38 = 0;
+            GxStageRegion gxStageIdx(kGxStageXf);   // the whole indexed-XF run
             do
             {
                 if (left - run < 5) break;
@@ -880,6 +885,7 @@ static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList, uint64
             const uint64_t tDisp0 = prof ? Platform_PerfCounter() : 0;
             const uint64_t bpHandlerBefore = prof ? GfxNative_Stats().bpHandlerNs : 0;
             size_t run = 0;
+            GxStageRegion gxStageBp(kGxStageBp);   // the whole BP run; nested Flushes excluded
             // A173: bulk path uses one HasPendingDraw probe + at most one Flush for the
             // consecutive 0x61 run (LoadBP/ApplyBpWord still per-word Commit/OnBP).
             if (bulk && GfxNative_BpBurstApplyEnabled())
@@ -999,7 +1005,10 @@ static void ProcessFifoAndTyped()
 {
     for (;;)
     {
-        GfxNative_DrainReady(s_fifoDecodedW);
+        {
+            GxStageRegion gxStage(kGxStageTyped);
+            GfxNative_DrainReady(s_fifoDecodedW);
+        }
 
         const size_t avail = s_fifo.size() - s_fifoPos;
         if (avail == 0) break;
@@ -1039,7 +1048,10 @@ static void ProcessFifoAndTyped()
         s_fifoPos += used;
         s_fifoDecodedW += used;
     }
-    GfxNative_DrainReady(s_fifoDecodedW);
+    {
+        GxStageRegion gxStage(kGxStageTyped);
+        GfxNative_DrainReady(s_fifoDecodedW);
+    }
     CompactFifo();
 }
 
@@ -1177,6 +1189,7 @@ static void GpuThread()
     Thread_SetName("GX");
     StartGxSampler();
     { void Crash_SetGxThread(); Crash_SetGxThread(); }
+    GxStage_MarkGxThread();
     for (;;)
     {
         size_t r = s_ringR.load(std::memory_order_relaxed);
@@ -1192,7 +1205,9 @@ static void GpuThread()
             {
                 g_probeGxBusy.store(1, std::memory_order_relaxed);
                 std::lock_guard lk(s_gpuLock);
+                GxStage_BusyBegin();
                 ProcessFifoAndTyped();
+                GxStage_BusyEnd();
                 if (s_cpuWaiting.load()) s_cpuWake->Set();
                 continue;
             }
@@ -1221,6 +1236,7 @@ static void GpuThread()
         }
         g_probeGxBusy.store(1, std::memory_order_relaxed);
         std::lock_guard lk(s_gpuLock);
+        GxStage_BusyBegin();   // the ring copy below is stage-A work too
         size_t n = w - r;
         size_t off = r % RING_SIZE;
         size_t first = std::min(n, RING_SIZE - off);
@@ -1234,6 +1250,7 @@ static void GpuThread()
         // Pre-A84 drained against the ring publish watermark *before* ProcessFifo, so
         // direct indexed XF could read stale CP_ARRAY_BASE/STRIDE from the same batch.
         ProcessFifoAndTyped();
+        GxStage_BusyEnd();
         if (s_cpuWaiting.load()) s_cpuWake->Set();
     }
 }
@@ -1377,6 +1394,7 @@ static inline void Gather(const uint8_t* b, int n)
     {
         uint32_t w = PI_GetFifoWptr() + s_gatherCount;
         for (int i = 0; i < n; i++) *PhysPtr(w + i) = b[i];
+        FlushTrack_MarkHostWrite(w, (uint32_t)n);   // gather pipe writes RAM directly
         s_gatherCount += n;
         if (s_gatherCount >= 32)
         {

@@ -249,6 +249,10 @@ PPC_FORCEINLINE void ppc_dcbz(uint8_t* base, uint32_t ea)
     memset(base + ea, 0, 32);
 }
 PPC_FORCEINLINE void ppc_dcbi(uint8_t* base, uint32_t ea) { (void)base; (void)ea; }
+// dcbf / dcbst: nothing to write back here (host memory is coherent), but the GX side
+// wants to know which lines the game flushed for the GPU (runtime/gx/flush_track.h).
+void FlushTrack_OnFlush(uint32_t ea);
+PPC_FORCEINLINE void ppc_dcflush(uint8_t* base, uint32_t ea) { (void)base; FlushTrack_OnFlush(ea); }
 
 // ------------------------------------------------------------------ integer helpers
 // The _A forms take the CR bit array: ctx.cr, or crl, the local copy the recompiler

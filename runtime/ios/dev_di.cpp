@@ -3,6 +3,7 @@
 #include "disc.h"
 #include "async_io.h"
 #include "../kernel/memory.h"
+#include "../gx/flush_track.h"
 #include "../log.h"
 #include "../kernel/scheduler.h"
 #include "../cpu/ppc_context.h"
@@ -59,6 +60,7 @@ void DeliverReadCompletions()
             memcpy(PhysPtr(j.guestOutAddr), j.hostBuf.data(), n);
             if (n < j.len)
                 memset(PhysPtr(j.guestOutAddr) + n, 0, j.len - n);
+            FlushTrack_MarkHostWrite(j.guestOutAddr, j.len);   // disc DMA: no CPU flush
         }
 
         if (prof)

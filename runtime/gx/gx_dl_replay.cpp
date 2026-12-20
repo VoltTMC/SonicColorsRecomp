@@ -9,6 +9,7 @@
 #include "../kernel/memory.h"
 #include "../log.h"
 #include "../perf.h"
+#include "flush_track.h"
 #include "../platform/platform.h"
 #include "../render/native_bp.h"
 
@@ -16,7 +17,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 static uint32_t s_replayActiveAddr = 0;
@@ -27,7 +30,9 @@ constexpr uint32_t kCacheSlots = 16384;
 constexpr int kSpanCap = 32;
 // Lists with more than 32 runs still have a stable index pattern. Remembering
 // that pattern skips the display-list walk. Past this, the walk stays.
-constexpr int kTapeCap = 8192;
+// 8192 left a few large stg110 lists walking every vertex index every frame
+// (2-4 lists, 0.1-0.2 ms each, most of the stamp time in light scenes).
+constexpr int kTapeCap = 65536;
 constexpr uint32_t kProbe = 32;
 
 struct TapeSpan
@@ -76,6 +81,13 @@ struct Entry
     uint32_t addr = 0;
     uint32_t size = 0;
     uint64_t hash = 0;
+    // FlushTrack epoch taken just before `hash` was computed (flush_track.h); 0 = none.
+    // While no line of the list is flushed or written at or after it, the bytes still
+    // hash to `hash` and the hash can be skipped.
+    uint64_t hashEpoch = 0;
+    // Stage profile only (StampDiag): the last few base stamps this list was stamped under.
+    uint64_t diagBase[4]{};
+    uint8_t diagBaseN = 0;
     uint64_t drawHash = 0; // vertex bytes the GPU mesh was built from; 0 = none
     uint64_t vertStamp = 0; // indexed attribute bytes the mesh was built from
     uint8_t haveVert = 0;
@@ -475,10 +487,12 @@ void SamplePos(uint64_t& h, const uint32_t* cp, const VertexLayout& l, const uin
 Entry s_cache[kCacheSlots];
 uint64_t s_useGen = 1;
 
+// Heap-backed and sized on first use: as fixed arrays at kTapeCap it would be about
+// 0.9 MB of static TLS in every thread, and only the GX thread walks lists.
 struct TapeScratch
 {
-    TapeSpan span[kTapeCap];
-    uint16_t drawCount[kTapeCap];
+    std::vector<TapeSpan> span;
+    std::vector<uint16_t> drawCount;
     int spans = 0;
     int draws = 0;
     uint32_t seen = 0;
@@ -729,8 +743,14 @@ StampResult IndexedSourceStamp(const uint8_t* dl, const std::vector<Rec>& ir, bo
     uint32_t clo = 0, chi = 0, ca = 0, cb = 0, cc = 0;
     int cvat = -1;
     int drawOrd = 0;
+    int replayBegin = 0;   // first span of draw drawOrd (running sum; was re-summed per draw)
     if (walkVerts)
     {
+        if (t_tape.span.empty())
+        {
+            t_tape.span.resize(kTapeCap);
+            t_tape.drawCount.resize(kTapeCap);
+        }
         t_tape.spans = 0;
         t_tape.draws = 0;
         t_tape.seen = 0;
@@ -762,9 +782,9 @@ StampResult IndexedSourceStamp(const uint8_t* dl, const std::vector<Rec>& ir, bo
             if (drawOrd < replayDraws && (taped || (replayIndex && replayRun && replayElem && replaySlot &&
                                                     replayPacked && replayDrawCount)))
             {
-                int begin = 0;
-                for (int d = 0; d < drawOrd; d++) begin += taped ? replayDraw16[d] : replayDrawCount[d];
+                const int begin = replayBegin;
                 const int nspan = taped ? replayDraw16[drawOrd] : replayDrawCount[drawOrd];
+                replayBegin += nspan;
                 if (nspan > 0)
                 {
                     if (taped)
@@ -1377,6 +1397,131 @@ std::string DescribeRec(const Rec* r)
     return s;
 }
 
+// SCR_DL_FLUSH_CHECK=1: check only, no behaviour change. Every hashed display list is
+// compared with its previous hash at the same address and size, and with whether any of
+// its 32-byte lines was flushed by the CPU (dcbf/dcbst) or written by a device since
+// then (flush_track.h). A list that changed with neither is a "miss": skipping the hash
+// of unflushed lists would have drawn stale data there. "skippable" counts hashes that
+// found no change and no flush, which such a skip would save.
+namespace
+{
+struct FlushCheckRec
+{
+    uint64_t hash = 0;
+    uint64_t epoch = 0;
+};
+struct FlushCheckMiss
+{
+    uint32_t addr = 0, size = 0;
+    uint64_t n = 0;
+};
+std::unordered_map<uint64_t, FlushCheckRec> s_flushCheck;
+uint64_t s_fcChecked = 0, s_fcFirst = 0, s_fcSkippable = 0, s_fcFlushedSame = 0, s_fcFlushedChanged = 0,
+         s_fcMiss = 0, s_fcSkipBytes = 0;
+FlushCheckMiss s_fcMisses[16];
+}
+
+bool FlushCheckOn()
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char* env = std::getenv("SCR_DL_FLUSH_CHECK");
+        on = (env && env[0] == '1') ? 1 : 0;
+        if (on) LOG_INFO("dl-flush-check: on (SCR_DL_FLUSH_CHECK=1), comparing display-list changes with cache flushes");
+    }
+    return on != 0;
+}
+
+void FlushCheckNote(uint32_t addr, uint32_t size, uint64_t hash, uint64_t epochNow)
+{
+    FlushCheckRec& r = s_flushCheck[((uint64_t)addr << 32) | size];
+    s_fcChecked++;
+    if (!r.epoch)
+        s_fcFirst++;
+    else
+    {
+        const bool touched = FlushTrack_RangeTouchedSince(addr, size, r.epoch);
+        const bool changed = r.hash != hash;
+        if (touched && changed) s_fcFlushedChanged++;
+        else if (touched) s_fcFlushedSame++;
+        else if (!changed)
+        {
+            s_fcSkippable++;
+            s_fcSkipBytes += size;
+        }
+        else
+        {
+            s_fcMiss++;
+            int slot = -1;
+            for (int i = 0; i < 16; i++)
+                if (s_fcMisses[i].n && s_fcMisses[i].addr == addr && s_fcMisses[i].size == size)
+                {
+                    slot = i;
+                    break;
+                }
+            if (slot < 0)
+                for (int i = 0; i < 16; i++)
+                    if (!s_fcMisses[i].n)
+                    {
+                        slot = i;
+                        s_fcMisses[i].addr = addr;
+                        s_fcMisses[i].size = size;
+                        LOG_WARN("dl-flush-check: list {:08x} size {:x} changed with no flush or device write", addr,
+                                 size);
+                        break;
+                    }
+            if (slot >= 0) s_fcMisses[slot].n++;
+        }
+    }
+    r.hash = hash;
+    r.epoch = epochNow;
+    if ((s_fcChecked & 0x3FFFFu) == 0)
+    {
+        std::string top;
+        for (const FlushCheckMiss& m : s_fcMisses)
+            if (m.n) top += std::format(" {:08x}/{:x}x{}", m.addr, m.size, m.n);
+        const double c = (double)s_fcChecked;
+        LOG_INFO("dl-flush-check: {} hashes | skippable {:.1f}% ({:.1f} MB) | flushed+changed {:.1f}% | "
+                 "flushed+same {:.1f}% | first {:.1f}% | MISS {} ({:.3f}%){}",
+                 s_fcChecked, 100.0 * s_fcSkippable / c, s_fcSkipBytes / 1e6, 100.0 * s_fcFlushedChanged / c,
+                 100.0 * s_fcFlushedSame / c, 100.0 * s_fcFirst / c, s_fcMiss, 100.0 * s_fcMiss / c, top);
+    }
+}
+
+// SCR_DL_HASH_SKIP (default on; =0 turns it off): a Ready list none of whose 32-byte
+// lines the CPU flushed or a device wrote since its last hash keeps that hash instead
+// of hashing ~1 KB again. On a Wii the GPU reads the list from RAM, so the game has to
+// flush CPU writes to it; SCR_DL_FLUSH_CHECK over 168 k frames found no list changed
+// without a flush or device write. The check mode turns the skip off (it needs hashes).
+// Stage profile (SCR_GX_STAGE_PROFILE): why the vertex-source stamp of a mesh-path call
+// ran, how long each kind took, and for the full stamps whether the bytes came out the
+// same as last time and whether the array bases were ones this list used recently.
+// GX thread only; perf.cpp takes and logs them with the gx-stage lines.
+enum StampWhy : int
+{
+    kStampFast = 0,    // bases, VAT and CP unchanged: no bytes read
+    kStampSkipBytes,   // bases unchanged, VAT or CP may differ: spans walked, bytes not hashed
+    kStampBaseMoved,   // spans known, array bases differ from the last stamp
+    kStampNoVert,      // spans known, no mesh built yet (or dropped)
+    kStampWalk,        // no saved spans: full IR walk
+    kStampWhyCount
+};
+uint64_t s_stampN[kStampWhyCount], s_stampTicks[kStampWhyCount];
+uint64_t s_stampFull = 0, s_stampBytesSame = 0, s_stampBaseSeen = 0, s_stampSameAndSeen = 0;
+
+bool HashSkipOn()
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char* env = std::getenv("SCR_DL_HASH_SKIP");
+        on = (env && env[0] == '0') ? 0 : 1;
+        if (!on) LOG_INFO("dl-hash-skip: off (SCR_DL_HASH_SKIP=0), every display list is hashed on every call");
+    }
+    return on != 0;
+}
+
 // SCR_DL_VERIFY=1: compile the list's current bytes before every cached replay
 // and log the first record the cached program does not match. A program that
 // matches is what RunCommands would run for these bytes and this format.
@@ -1453,6 +1598,7 @@ void RefreshIr(const uint8_t* p, std::vector<Rec>& ir)
 void Replay(uint32_t dlAddr, const uint8_t* base, const std::vector<Rec>& ir, bool useGpu, bool fill, void* mesh,
             bool livePayload = false, bool gpuLarge = false)
 {
+    GxStageRegion gxStage(kGxStageDlReplay);   // nested draws/BP/XF/Flush are excluded
     s_replayActiveAddr = dlAddr;
     uint32_t drawOrd = 0;
     // A184: VAT layouts live in vatCache[] — stable addresses so Render_Draw A140 can
@@ -1583,6 +1729,22 @@ void Replay(uint32_t dlAddr, const uint8_t* base, const std::vector<Rec>& ir, bo
 
 } // namespace
 
+void GxDl_TakeStampDiag(uint64_t n[5], uint64_t ticks[5], uint64_t& full, uint64_t& bytesSame,
+                        uint64_t& baseSeen, uint64_t& sameAndSeen)
+{
+    for (int i = 0; i < kStampWhyCount; i++)
+    {
+        n[i] = s_stampN[i];
+        ticks[i] = s_stampTicks[i];
+        s_stampN[i] = s_stampTicks[i] = 0;
+    }
+    full = s_stampFull;
+    bytesSame = s_stampBytesSame;
+    baseSeen = s_stampBaseSeen;
+    sameAndSeen = s_stampSameAndSeen;
+    s_stampFull = s_stampBytesSame = s_stampBaseSeen = s_stampSameAndSeen = 0;
+}
+
 uint32_t GxDl_ReplayActiveAddr() { return s_replayActiveAddr; }
 
 bool GxDl_ReplayEnabled()
@@ -1639,6 +1801,9 @@ static inline void DlAddNs(uint64_t& acc, uint64_t t0)
 bool GxDl_TryReplay(uint32_t addr, uint32_t size)
 {
     if (!GxDl_ReplayEnabled() || !size) return false;
+    GxStageRegion gxStage(kGxStageDlCheck);   // lookup/hash/stamp; Replay has its own region
+    GxStage_NoteDlCall();
+    std::optional<GxStageRegion> gxPart;      // the dl-check part running now (perf.h)
     const uint8_t* p = PhysPtr(addr);
     if (!p) return false;
 
@@ -1652,20 +1817,44 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
 
     s_stats.lookups++;
 
+    gxPart.emplace(kGxStageDlLookup);
     Entry* e = FindEntry(addr, size, false);
+    gxPart.reset();
     if (e && e->state == St::Volatile)
     {
         s_stats.misses++;
         return false; // no hash
     }
 
-    // The list is hashed on every call. Direct vertices and per-vertex matrix
-    // indices live in those bytes. Skipping the hash drew the previous mesh.
+    // Direct vertices and per-vertex matrix indices live in the list bytes, so a list
+    // whose bytes may have changed is hashed again (skipping that drew the previous
+    // mesh). "May have changed" is a flush or device write since the last hash
+    // (HashSkipOn above); every other call reuses the stored hash.
 
-    const uint64_t tHash = DlClock(timing);
-    const uint64_t hash = HashBlock(p, size);   // ~1 KB lists; Fnv1a ran at ~4 GB/s
-    DlAddNs(s_stats.hashNs, tHash);
-    s_stats.hashBytes += size;
+    // The epoch is advanced before hashing, so a flush during the hash counts as "after"
+    // for the next look at this list (flush_track.cpp has the ordering argument).
+    // hashEpoch stays 0 when the hash was skipped: entries then keep their older epoch.
+    const bool flushCheck = FlushCheckOn();
+    const bool hashSkip = !flushCheck && HashSkipOn();
+    uint64_t hash = 0, hashEpoch = 0;
+    gxPart.emplace(kGxStageDlHash);
+    if (hashSkip && e && e->state == St::Ready && e->hashEpoch &&
+        !FlushTrack_RangeTouchedSince(addr, size, e->hashEpoch))
+    {
+        hash = e->hash;
+        s_stats.hashSkips++;
+        s_stats.hashSkipBytes += size;
+    }
+    else
+    {
+        hashEpoch = (flushCheck || hashSkip) ? FlushTrack_Advance() : 0;
+        const uint64_t tHash = DlClock(timing);
+        hash = HashBlock(p, size);   // ~1 KB lists; Fnv1a ran at ~4 GB/s
+        DlAddNs(s_stats.hashNs, tHash);
+        s_stats.hashBytes += size;
+        if (flushCheck) FlushCheckNote(addr, size, hash, hashEpoch);
+    }
+    gxPart.reset();
 
     // Compile sized each draw with the vertex format current then. Under a
     // format of another size the same bytes split into other commands.
@@ -1682,6 +1871,7 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
 
     if (e && e->state == St::Ready && e->hash == hash && fmtOk)
     {
+        if (hashEpoch) e->hashEpoch = hashEpoch;
         VerifyIr(addr, size, p, e->ir, "hit");
         e->lastUse = ++s_useGen;
         e->churn = 0;
@@ -1705,6 +1895,7 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
             // while every indexed attribute it was built from is unchanged.
             // A mismatch rebuilds that mesh once. It does not fall back to
             // parsing the list from scratch on later frames.
+            gxPart.emplace(kGxStageDlPrep);
             uint32_t bases[24];
             for (int i = 0; i < 12; i++)
             {
@@ -1737,6 +1928,14 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
             if (replaySpans) s_stats.spanReplay++;
             else s_stats.spanWalk++;
             if (e->spanOk == 2) s_stats.spanTape++;
+            gxPart.emplace(kGxStageDlStamp);   // ends the prep part
+            const bool stampDiag = g_gxStageProf;
+            const int stampWhy = fast ? kStampFast
+                                 : skipBytes ? kStampSkipBytes
+                                 : !replaySpans ? kStampWalk
+                                 : !e->haveVert ? kStampNoVert
+                                 : kStampBaseMoved;
+            const uint64_t stampT0 = stampDiag ? GxStage_Now() : 0;
             StampResult st;
             if (fast)
             {
@@ -1782,8 +1981,8 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
                     }
                     else
                     {
-                        e->tape.assign(t_tape.span, t_tape.span + t_tape.spans);
-                        e->tapeDraws.assign(t_tape.drawCount, t_tape.drawCount + t_tape.draws);
+                        e->tape.assign(t_tape.span.data(), t_tape.span.data() + t_tape.spans);
+                        e->tapeDraws.assign(t_tape.drawCount.data(), t_tape.drawCount.data() + t_tape.draws);
                         e->spanOk = 2;
                     }
                 }
@@ -1791,6 +1990,22 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
                 {
                     DropSpans(*e);
                     s_stats.spanOverflow++;
+                }
+            }
+            if (stampDiag)
+            {
+                s_stampN[stampWhy]++;
+                s_stampTicks[stampWhy] += GxStage_Now() - stampT0;
+                if (stampWhy >= kStampBaseMoved)
+                {
+                    s_stampFull++;
+                    const bool same = st.any && e->byteHash != 0 && st.bytes == e->byteHash;
+                    bool seen = false;
+                    for (int i = 0; i < 4; i++) seen = seen || (e->diagBase[i] != 0 && e->diagBase[i] == baseStamp);
+                    s_stampBytesSame += same;
+                    s_stampBaseSeen += seen;
+                    s_stampSameAndSeen += same && seen;
+                    e->diagBase[e->diagBaseN++ & 3] = baseStamp;
                 }
             }
             e->haveIndexKind = 1;
@@ -1843,11 +2058,13 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
             }
             if (gpu) s_stats.reuse++;
             DlAddNs(s_stats.stampNs, tStamp);
+            gxPart.reset();
             const uint64_t tReplay = DlClock(timing);
             Replay(addr, p, e->ir, gpu, !gpu && !quick, mesh);
             DlAddNs(s_stats.replayNs, tReplay);
             if (!gpu && !quick && mesh)
             {
+                GxStageRegion gxPost(kGxStageDlPost);
                 Render_DlCommit(mesh, stamp);
                 e->vertStamp = vert;
                 e->bakedMtxA = mtxA;
@@ -1862,9 +2079,10 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
                 }
             }
             if ((s_stats.hits & 1048575u) == 0)
-                LOG_INFO("dl-mesh: reuse {} rebuild {} hashMs {:.1f} replayMs {:.1f} runMs {:.1f} stampMs {:.1f} hashMB {:.1f} spanReplay {} spanWalk {} spanOverflow {} spanTape {} spanSeenMax {}", s_stats.reuse,
+                LOG_INFO("dl-mesh: reuse {} rebuild {} hashMs {:.1f} replayMs {:.1f} runMs {:.1f} stampMs {:.1f} hashMB {:.1f} spanReplay {} spanWalk {} spanOverflow {} spanTape {} spanSeenMax {} hashSkip {} ({:.1f} MB)", s_stats.reuse,
                          s_stats.rebuild, s_stats.hashNs / 1e6, s_stats.replayNs / 1e6, s_stats.runNs / 1e6, s_stats.stampNs / 1e6, s_stats.hashBytes / 1e6,
-                         s_stats.spanReplay, s_stats.spanWalk, s_stats.spanOverflow, s_stats.spanTape, s_stats.spanSeenMax);
+                         s_stats.spanReplay, s_stats.spanWalk, s_stats.spanOverflow, s_stats.spanTape, s_stats.spanSeenMax,
+                         s_stats.hashSkips, s_stats.hashSkipBytes / 1e6);
         }
         else
             Replay(addr, p, e->ir, false, false, nullptr);
@@ -1880,6 +2098,7 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
         if (fmtOk && e->churn < 3 && StructureHolds(p, size, e->ir))
         {
             e->hash = hash;
+            e->hashEpoch = hashEpoch;
             e->trust = 0;
             e->churn = 0;
             e->unstable = 1;
@@ -1902,9 +2121,10 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
             Replay(addr, p, e->ir, false, false, nullptr, true);
             DlAddNs(s_stats.replayNs, tReplay);
             if ((s_stats.hits & 1048575u) == 0)
-                LOG_INFO("dl-mesh: reuse {} rebuild {} hashMs {:.1f} replayMs {:.1f} runMs {:.1f} stampMs {:.1f} hashMB {:.1f} spanReplay {} spanWalk {} spanOverflow {} spanTape {} spanSeenMax {}", s_stats.reuse,
+                LOG_INFO("dl-mesh: reuse {} rebuild {} hashMs {:.1f} replayMs {:.1f} runMs {:.1f} stampMs {:.1f} hashMB {:.1f} spanReplay {} spanWalk {} spanOverflow {} spanTape {} spanSeenMax {} hashSkip {} ({:.1f} MB)", s_stats.reuse,
                          s_stats.rebuild, s_stats.hashNs / 1e6, s_stats.replayNs / 1e6, s_stats.runNs / 1e6, s_stats.stampNs / 1e6, s_stats.hashBytes / 1e6,
-                         s_stats.spanReplay, s_stats.spanWalk, s_stats.spanOverflow, s_stats.spanTape, s_stats.spanSeenMax);
+                         s_stats.spanReplay, s_stats.spanWalk, s_stats.spanOverflow, s_stats.spanTape, s_stats.spanSeenMax,
+                         s_stats.hashSkips, s_stats.hashSkipBytes / 1e6);
             return true;
         }
         // Same bytes under the other vertex format: the IR kept from it still fits.
@@ -1958,6 +2178,7 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
         e->noDraw = 0;
         e->unstable = 1;
         e->hash = hash;
+        e->hashEpoch = hashEpoch;
         e->lastUse = ++s_useGen;
         if (Compile(p, size, learned))
         {
@@ -1998,6 +2219,7 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
                 e->largeOnly = IrHasSmallDraw(e->ir) ? 0 : 1;
                 e->noCp = IrHasCp(e->ir) ? 0 : 1;
                 e->hash = hash;
+                e->hashEpoch = hashEpoch;
                 e->state = St::Ready;
                 e->trust = 0;
                 // Leave churn alone. This compile runs between structure failures
@@ -2011,6 +2233,7 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
                 return true;
             }
             e->hash = hash;
+            e->hashEpoch = hashEpoch;
             e->lastUse = ++s_useGen;
             e->state = St::Volatile;
             return false;
@@ -2068,6 +2291,7 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
         slot->addr = addr;
         slot->size = size;
         slot->hash = hash;
+        slot->hashEpoch = hashEpoch;
         slot->lastUse = ++s_useGen;
         slot->state = St::Volatile;
         slot->trust = 0;
@@ -2090,6 +2314,7 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
     slot->addr = addr;
     slot->size = size;
     slot->hash = hash;
+    slot->hashEpoch = hashEpoch;
     slot->lastUse = ++s_useGen;
     slot->state = St::Ready;
     slot->trust = 0;

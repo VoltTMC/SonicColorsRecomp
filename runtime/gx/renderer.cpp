@@ -2042,6 +2042,7 @@ static void CaptureLog(const std::string& line)
 template <typename T>
 static void UpdateCB(ID3D11Buffer* b, const T& data)
 {
+    GxStageRegion gxStageCb(kGxStageCbUp);
     D3D11_MAPPED_SUBRESOURCE m;
     const uint64_t t0 = SubmitProfOn() ? Platform_PerfCounter() : 0;
     g_ctx->Map(b, 0, D3D11_MAP_WRITE_DISCARD, 0, &m);
@@ -3886,6 +3887,8 @@ static void Flush()
     GfxNative_NoteFlushBegin(s_flushFromIndexedXf, false, vcBegin, (uint32_t)s_indices.size());
     if (FlushVulkan())
         return;
+    // Stage profile: Flush time not inside a nested stage-B region below is stage A.
+    GxStageRegion gxStageFlush(kGxStageFlushA);
     // Status-line `flush`. Raw ticks, converted when the status line takes them.
     struct FlushClock
     {
@@ -3988,6 +3991,7 @@ static void Flush()
                 if (!have || std::memcmp(uploaded, snap, sizeof(bankA)) != 0)
                 {
                     static_assert(sizeof(bankA) == 0x680 * 4, "XF SRV is 0x680 floats");
+                    GxStageRegion gxStageXf(kGxStageXfUp);
                     D3D11_MAPPED_SUBRESOURCE xm;
                     if (SUCCEEDED(g_ctx->Map(s_xfBuf, 0, D3D11_MAP_WRITE_DISCARD, 0, &xm)))
                     {
@@ -4208,7 +4212,8 @@ static void Flush()
                                s_lastPsCb.depthParams[0], s_lastPsCb.depthParams[1], s_lastPsCb.fogRange[0][0],
                                s_lastPsCb.fogRange[0][1], s_lastPsCb.fogRange[0][2], s_lastPsCb.fogRange[0][3]));
 
-    // geometry
+    // geometry — from here to the end of Flush is immediate-context work (stage B)
+    GxStageRegion gxStageGeom(kGxStageGeomDraw);
     ID3D11Buffer* drawVb = s_vb;
     ID3D11Buffer* drawIb = s_ib;
     UINT stride = sizeof(HostVertex);
@@ -4439,6 +4444,7 @@ static void Flush()
     {
         const uint64_t tDix = (SubmitProfOn() || a5kProf) ? Platform_PerfCounter() : 0;
         g_ctx->DrawIndexed(drawCount, drawStart, baseVertex);
+        GxStage_NoteDraw();
         if (tDix)
         {
             const uint64_t freq = Platform_PerfFrequency();
@@ -4515,6 +4521,7 @@ static void Flush()
 // ------------------------------------------------------------------ GX callbacks
 void Render_Draw(int prim, int vat, uint32_t count, const uint8_t* data, const VertexLayout& layout)
 {
+    GxStageRegion gxStageVtx(kGxStageVtx);   // vertex load + batching; nested Flush excluded
     if (!s_ready) return;
     ApplyPendingScaleDrop();
     if (s_ret.count) Flush();
@@ -5203,6 +5210,8 @@ static uint32_t FrameAtSecondsAgo(uint64_t nowMs, uint32_t seconds)
 
 static void DoEFBCopy()
 {
+    // Stage B except nested Flushes (split A/B by their own regions) and Present.
+    GxStageRegion gxStageEfb(kGxStageEfb);
     uint32_t ctl = BP(0x52);
     uint32_t src = BP(0x49), size = BP(0x4A);
     int sx = src & 0x3FF, sy = (src >> 10) & 0x3FF;
@@ -5437,6 +5446,7 @@ static void DoEFBCopy()
         EFBPeek_FrameEnd();
         extern void Perf_OnXfbCopy();
         Perf_OnXfbCopy();
+        GxStage_FrameEnd();
         Video_Present(s_xfbSRV, 0, 0, 1, 1);
         g_framesPresented++;
         if (GfxNative_ProfEnabled() && (g_framesPresented % 64u) == 1u)

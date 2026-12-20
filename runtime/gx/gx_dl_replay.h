@@ -16,6 +16,8 @@ struct DlReplayStats
     uint64_t runNs = 0;   // RunCommands after a replay miss
     uint64_t stampNs = 0;
     uint64_t hashBytes = 0;
+    uint64_t hashSkips = 0;      // hashes skipped: no line of the list flushed or written since
+    uint64_t hashSkipBytes = 0;
     uint64_t reuse = 0;
     uint64_t rebuild = 0;
     uint64_t spanReplay = 0;

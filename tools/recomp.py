@@ -517,7 +517,11 @@ class FuncGen:
             return False
 
         # ------------------------------------------------------ cache / sync
-        if op in ('dcbf', 'dcbst', 'dcbt', 'dcbtst', 'icbi', 'sync', 'isync', 'eieio',
+        if op in ('dcbf', 'dcbst'):
+            # Records the flushed line for the GX side (runtime/gx/flush_track.h).
+            e(f'ppc_dcflush(base, {self.ra0(A)} + {R(B)});')
+            return False
+        if op in ('dcbt', 'dcbtst', 'icbi', 'sync', 'isync', 'eieio',
                   'tlbie', 'tlbsync', 'tlbia', 'eciwx', 'ecowx'):
             e(f'PPC_NOP(); // {op}')
             return False

@@ -4,6 +4,7 @@
 #include "fs_atomic.h"
 #include "nand_autosave.h"
 #include "../kernel/memory.h"
+#include "../gx/flush_track.h"
 #include "../log.h"
 #include "../region.h"
 
@@ -66,6 +67,7 @@ public:
         if (!(m_mode & 1)) return { FS_EACCES };
         uint32_t n = (uint32_t)std::min<size_t>(size, m_data.size() > m_pos ? m_data.size() - m_pos : 0);
         memcpy(PhysPtr(addr), m_data.data() + m_pos, n);
+        FlushTrack_MarkHostWrite(addr, n);   // NAND read: no CPU flush
         m_pos += n;
         return { (int32_t)n, false, 2000 + n / 4 };
     }
