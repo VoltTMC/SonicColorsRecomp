@@ -71,7 +71,7 @@ and is told how long that frame took, so unique game frames rise above 60.
 ```
 each FrameLoopWait (unlocked):
   publish wait=1 (obj+8, SDA 0x808F2D94) and skip VI EQ / flush / retrace waits
-  PaceUnlocked: hold to the target rate below (pump Sched/IRQs for audio)
+  PaceUnlocked: hold to the target rate below (guest OSSleepTicks, then a short host wait)
   dt = wall time since the previous loop, clamped to [1/500, 1/30] s
   write SDA 0x808F2D90 (dt divisor, 60.0 natively) = 1/dt
   → next MainFrameUpdate (fn_800115BC) runs E19B0(obj+8=1) → lbl_808F2D98 = dt
@@ -84,6 +84,21 @@ Pacing target (`UnlockedTargetHz`), never above 480 Hz so no step is shorter tha
 |-------|--------|
 | off | `host_fps_cap`, else display refresh, else 120 Hz if the refresh rate is unknown |
 | on | `host_fps_cap` if below the refresh rate; otherwise 1.1 × refresh (480 if unknown). `Present(1)` paces, and the software pacer only guards a swapchain that does not block. Pacing both at the refresh rate drifted against the real refreshes (Windows rounds 59.94 Hz to 59) and skipped one now and then |
+
+The pacing wait sleeps in the guest's own `OSSleepTicks` (`fn_80344200`) for all but its
+last 0.5 ms, then a host wait finishes the deadline. The locked modes block the main thread
+in `VIWaitNextRetrace` / `VIFlushAndWait` for part of every frame, and the lower-priority
+guest threads (CRI Sofdec movie decode, ADX, CRI file system) run then. The unlocked
+`FrameLoopWait` skips those waits, so a host-only sleep kept the main thread RUNNING and
+those threads only ran when it blocked on the GX thread. Sofdec cutscenes (`movie/ev*.sfd`)
+froze and stuttered at 240 FPS while the frame counter held steady. With the guest sleep
+they play smoothly (user run, 2026-12-20). `SCR_UNLOCKED_GUEST_SLEEP=0` restores the
+host-only wait.
+
+`SCR_CUTSCENE_DIAG=1` logs, once a second, `cutscene-diag:` (steps, dt, VI fields, XFBs,
+pacing wait, time a guest thread sat READY during it, guest sleeps and how late they woke,
+hitches, `.sfd` KiB/s) and `cutscene-threads:` (run ms/s per guest thread with priority).
+`cutscene-hitch:` lines report host frames over `SCR_CUTSCENE_DIAG_HITCH_MS` (25).
 
 The refresh rate is cached by the window thread (re-read on move, resize, display-mode
 change), not queried per frame. In game overrides, `Perf_CurrentGuestDt()` is the running

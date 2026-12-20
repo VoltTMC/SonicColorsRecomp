@@ -243,17 +243,18 @@ static void DiagSampleReady(uint8_t* base, uint32_t sda, uint64_t ticks)
     }
 }
 
-// SCR_UNLOCKED_GUEST_SLEEP=1: wait out the unlocked pacing period with the guest's own
-// OSSleepTicks instead of holding the main thread RUNNING in a host sleep. On hardware
-// (and in the locked modes) the main thread blocks in VIWaitNextRetrace / VIFlushAndWait
+// On by default (SCR_UNLOCKED_GUEST_SLEEP=0 turns it off): wait out the unlocked pacing
+// period with the guest's own OSSleepTicks instead of holding the main thread RUNNING in
+// a host sleep. On hardware (and in the locked modes) the main thread blocks in VIWaitNextRetrace / VIFlushAndWait
 // for part of every frame and the lower-priority threads (CRI Sofdec decode, ADX,
 // file system) run then. The unlocked FrameLoopWait skips those waits, so those threads
-// only run when the main thread blocks on the GX thread.
+// only run when the main thread blocks on the GX thread: Sofdec cutscenes froze and
+// stuttered at 240 FPS while the frame counter held steady (2026-12-20).
 static bool UnlockedGuestSleep()
 {
     static const bool on = [] {
         const char* e = std::getenv("SCR_UNLOCKED_GUEST_SLEEP");
-        return e && e[0] && e[0] != '0';
+        return !(e && e[0] == '0');
     }();
     return on;
 }
