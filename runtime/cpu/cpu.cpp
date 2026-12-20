@@ -22,6 +22,8 @@ static constexpr uint32_t CODE_BEGIN = 0x80004000;
 // truncated the jump table and overflowed s_table while registering later functions.
 static constexpr uint32_t CODE_END = 0x80713000;
 static std::vector<PPCFunc> s_table;
+extern "C" PPCFunc* g_ppcTable = nullptr;
+extern "C" uint32_t g_ppcTableBytes = 0;
 
 // The HOME menu module, recompiled at its boot-time link address. Its functions are
 // used only once the code in guest memory is verified to be that exact image.
@@ -77,6 +79,11 @@ void Cpu_Init()
         s_table[(m->guest - CODE_BEGIN) / 4] = m->host;
     }
     LOG_INFO("registered {} recompiled functions", n);
+    // ppc_lookup checks the HOME menu module first; keep that order by not using
+    // the inline path if its range ever overlaps the main table.
+    g_ppcTable = s_table.data();
+    const bool rsoOverlap = s_rsoEnd > s_rsoBegin && s_rsoBegin < CODE_END && s_rsoEnd > CODE_BEGIN;
+    g_ppcTableBytes = rsoOverlap ? 0 : (CODE_END - CODE_BEGIN);
     Timebase_Init();
 }
 
@@ -490,4 +497,46 @@ extern "C" double ppc_fres(double val)
     integral = sign | exponent;
     integral |= (int64_t)(entry.m_base - (entry.m_dec * (i % 1024) + 1) / 2) << 29;
     return std::bit_cast<double>(integral);
+}
+
+// ---------------------------------------------------------------- paired singles
+// Quantised psq_l / psq_st (GQR type 4-7). The float types stay inline in
+// ppc_context.h. Accesses keep the MMIO check, as they did when this was inline.
+void ppc_psq_load_q(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t w, uint32_t i, uint32_t d)
+{
+    uint32_t gqr = ctx.gqr[i];
+    uint32_t type = (gqr >> 16) & 7;
+    int scale = (gqr >> 24) & 0x3F;
+    float p0, p1;
+    if (type == 4 || type == 6)
+    {
+        p0 = ppc_dequant(ld8(base, ea), type, scale);
+        p1 = w ? 1.0f : ppc_dequant(ld8(base, ea + 1), type, scale);
+    }
+    else
+    {
+        p0 = ppc_dequant(ld16(base, ea), type, scale);
+        p1 = w ? 1.0f : ppc_dequant(ld16(base, ea + 2), type, scale);
+    }
+    ctx.f[d].f64 = (double)p0;
+    ctx.f[d].ps1 = (double)p1;
+}
+
+void ppc_psq_store_q(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t w, uint32_t i, uint32_t s)
+{
+    uint32_t gqr = ctx.gqr[i];
+    uint32_t type = gqr & 7;
+    int scale = (gqr >> 8) & 0x3F;
+    float p0 = (float)ctx.f[s].f64;
+    float p1 = (float)ctx.f[s].ps1;
+    if (type == 4 || type == 6)
+    {
+        st8(base, ea, ppc_quant(p0, type, scale));
+        if (!w) st8(base, ea + 1, ppc_quant(p1, type, scale));
+    }
+    else
+    {
+        st16(base, ea, ppc_quant(p0, type, scale));
+        if (!w) st16(base, ea + 2, ppc_quant(p1, type, scale));
+    }
 }

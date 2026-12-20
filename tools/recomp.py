@@ -93,6 +93,10 @@ class FuncGen:
             e = f'(uint32_t)(int32_t)(int16_t){e}'
         return e
 
+    @staticmethod
+    def nsuf(base_reg):
+        return 'n' if base_reg in MMIO_SAFE_BASES else ''
+
     def st(self, size, ea_expr, val, base_reg):
         safe = base_reg in MMIO_SAFE_BASES
         fn = {1: 'st8', 2: 'st16', 4: 'st32'}[size]
@@ -449,7 +453,7 @@ class FuncGen:
             if op.startswith('psq_l'):
                 e(f'ppc_psq_load(ctx, base, ea, {i.ps_w}, {i.ps_i}, {d});')
             else:
-                e(f'ppc_psq_store(ctx, base, ea, {i.ps_w}, {i.ps_i}, {d});')
+                e(f'ppc_psq_store{self.nsuf(A)}(ctx, base, ea, {i.ps_w}, {i.ps_i}, {d});')
             if op.endswith('u'):
                 e(f'{R(A)} = ea;')
             return False
@@ -600,15 +604,18 @@ class FuncGen:
         elif op == 'sthbrx':
             e(self.st(2, 'ea', f'ppc_bswap16((uint16_t){R(d)})', breg))
         elif op == 'lfs':
-            e(f'{{ double v_ = (double)ldf32(base, ea); ctx.f[{d}].f64 = v_; ctx.f[{d}].ps1 = v_; }}')
+            # Float loads never check for MMIO: nothing reads hardware registers
+            # with lfs/lfd, and the MMIO range is unmapped, so a stray one faults.
+            e(f'{{ double v_ = (double)ldf32n(base, ea); ctx.f[{d}].f64 = v_; ctx.f[{d}].ps1 = v_; }}')
         elif op == 'lfd':
-            e(f'ctx.f[{d}].u64 = ld64(base, ea);')
+            e(f'ctx.f[{d}].u64 = ld64n(base, ea);')
         elif op == 'stfs':
-            e(f'stf32(base, ea, (float)ctx.f[{d}].f64);')
+            # stores keep the check off the stack: the gather pipe takes float writes
+            e(f'stf32{self.nsuf(breg)}(base, ea, (float)ctx.f[{d}].f64);')
         elif op == 'stfd':
-            e(f'st64(base, ea, ctx.f[{d}].u64);')
+            e(f'st64{self.nsuf(breg)}(base, ea, ctx.f[{d}].u64);')
         elif op == 'stfiwx':
-            e(f'st32(base, ea, (uint32_t)ctx.f[{d}].u64);')
+            e(self.st(4, 'ea', f'(uint32_t)ctx.f[{d}].u64', breg))
         else:
             raise ValueError(op)
         if upd:

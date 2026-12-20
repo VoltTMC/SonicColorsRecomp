@@ -106,6 +106,10 @@ extern uint32_t g_ppcDelta[];
 extern const uint32_t g_ppcDeltaCount;
 PPCFunc ppc_lookup(uint32_t addr);
 void ppc_call_indirect(PPCContext& ctx, uint8_t* base, uint32_t addr);
+// The main code table, for the inline hit in PPC_CALL_INDIRECT: entry (addr - 0x80004000) / 4.
+// g_ppcTableBytes is the table's span in guest bytes, or 0 to send every call out of line.
+extern PPCFunc* g_ppcTable;
+extern uint32_t g_ppcTableBytes;
 void ppc_check_irq(PPCContext& ctx, uint8_t* base);
 
 uint32_t mmio_read8(uint32_t ea);
@@ -130,7 +134,13 @@ double ppc_fres(double v);
 double ppc_frsqrte(double v);
 }
 
-#define PPC_CALL_INDIRECT(addr) ppc_call_indirect(ctx, base, (addr))
+// bctrl/bctr/blrl: a recompiled target is called straight from the table; misses
+// (RSO module, interpreted code, import trampolines) take the out-of-line path.
+#define PPC_CALL_INDIRECT(addr) do { \
+    const uint32_t a_ = (addr), o_ = a_ - 0x80004000u; \
+    if (o_ < g_ppcTableBytes && !(o_ & 3)) [[likely]] { \
+        if (PPCFunc f_ = g_ppcTable[o_ >> 2]) [[likely]] { f_(ctx, base); break; } } \
+    ppc_call_indirect(ctx, base, a_); } while (0)
 #define PPC_CHECK_IRQ() do { if (g_ppcIrqPending) ppc_check_irq(ctx, base); } while (0)
 
 // A143: inline mtmsr. OSDisableInterrupts (fn_8033FE10) and OSRestoreInterrupts
@@ -214,6 +224,22 @@ PPC_FORCEINLINE void stf32(uint8_t* base, uint32_t ea, float f)
     uint32_t u;
     memcpy(&u, &f, 4);
     st32(base, ea, u);
+}
+
+PPC_FORCEINLINE uint64_t ld64n(uint8_t* base, uint32_t ea) { return ppc_bswap64(*(uint64_t*)(base + ea)); }
+PPC_FORCEINLINE void st64n(uint8_t* base, uint32_t ea, uint64_t v) { *(uint64_t*)(base + ea) = ppc_bswap64(v); }
+PPC_FORCEINLINE float ldf32n(uint8_t* base, uint32_t ea)
+{
+    uint32_t u = ld32n(base, ea);
+    float f;
+    memcpy(&f, &u, 4);
+    return f;
+}
+PPC_FORCEINLINE void stf32n(uint8_t* base, uint32_t ea, float f)
+{
+    uint32_t u;
+    memcpy(&u, &f, 4);
+    st32n(base, ea, u);
 }
 
 PPC_FORCEINLINE void ppc_dcbz(uint8_t* base, uint32_t ea)
@@ -385,51 +411,45 @@ PPC_FORCEINLINE uint32_t ppc_quant(float v, uint32_t type, int scale_bits)
     return (uint32_t)(int32_t)s;
 }
 
+// Quantised (integer) forms, out of line: 99% of psq sites use a float GQR
+// (type 0-3), mostly f14-f31 saves and restores in prologues and epilogues.
+void ppc_psq_load_q(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t w, uint32_t i, uint32_t d);
+void ppc_psq_store_q(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t w, uint32_t i, uint32_t s);
+
+// Loads never check for MMIO: no game or SDK code reads hardware registers with
+// psq_l, and the MMIO range is unmapped, so a stray one faults instead of misreading.
 PPC_FORCEINLINE void ppc_psq_load(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t w, uint32_t i, uint32_t d)
 {
-    uint32_t gqr = ctx.gqr[i];
-    uint32_t type = (gqr >> 16) & 7;
-    int scale = (gqr >> 24) & 0x3F;
-    float p0, p1;
-    switch (type)
+    if (((ctx.gqr[i] >> 16) & 4) == 0) [[likely]]
     {
-    case 4: case 6:
-        p0 = ppc_dequant(ld8(base, ea), type, scale);
-        p1 = w ? 1.0f : ppc_dequant(ld8(base, ea + 1), type, scale);
-        break;
-    case 5: case 7:
-        p0 = ppc_dequant(ld16(base, ea), type, scale);
-        p1 = w ? 1.0f : ppc_dequant(ld16(base, ea + 2), type, scale);
-        break;
-    default:
-        p0 = ldf32(base, ea);
-        p1 = w ? 1.0f : ldf32(base, ea + 4);
-        break;
+        float p0 = ldf32n(base, ea);
+        float p1 = w ? 1.0f : ldf32n(base, ea + 4);
+        ctx.f[d].f64 = (double)p0;
+        ctx.f[d].ps1 = (double)p1;
+        return;
     }
-    ctx.f[d].f64 = (double)p0;
-    ctx.f[d].ps1 = (double)p1;
+    ppc_psq_load_q(ctx, base, ea, w, i, d);
 }
 
+// Stores keep the check (the gather pipe takes float writes) unless the base is
+// r1/r2/r13, which the recompiler marks with the n form.
 PPC_FORCEINLINE void ppc_psq_store(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t w, uint32_t i, uint32_t s)
 {
-    uint32_t gqr = ctx.gqr[i];
-    uint32_t type = gqr & 7;
-    int scale = (gqr >> 8) & 0x3F;
-    float p0 = (float)ctx.f[s].f64;
-    float p1 = (float)ctx.f[s].ps1;
-    switch (type)
+    if ((ctx.gqr[i] & 4) == 0) [[likely]]
     {
-    case 4: case 6:
-        st8(base, ea, ppc_quant(p0, type, scale));
-        if (!w) st8(base, ea + 1, ppc_quant(p1, type, scale));
-        break;
-    case 5: case 7:
-        st16(base, ea, ppc_quant(p0, type, scale));
-        if (!w) st16(base, ea + 2, ppc_quant(p1, type, scale));
-        break;
-    default:
-        stf32(base, ea, p0);
-        if (!w) stf32(base, ea + 4, p1);
-        break;
+        stf32(base, ea, (float)ctx.f[s].f64);
+        if (!w) stf32(base, ea + 4, (float)ctx.f[s].ps1);
+        return;
     }
+    ppc_psq_store_q(ctx, base, ea, w, i, s);
+}
+PPC_FORCEINLINE void ppc_psq_storen(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t w, uint32_t i, uint32_t s)
+{
+    if ((ctx.gqr[i] & 4) == 0) [[likely]]
+    {
+        stf32n(base, ea, (float)ctx.f[s].f64);
+        if (!w) stf32n(base, ea + 4, (float)ctx.f[s].ps1);
+        return;
+    }
+    ppc_psq_store_q(ctx, base, ea, w, i, s);
 }

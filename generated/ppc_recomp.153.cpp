@@ -33,9 +33,9 @@ PPC_GEN_FUNC(fn_8036DB30) {
 	ea = ctx.r[1] + 0x44;
 	st32n(base, ea, ctx.r[0]);
 	ea = ctx.r[1] + 0x30;
-	st64(base, ea, ctx.f[31].u64);
+	st64n(base, ea, ctx.f[31].u64);
 	ea = ctx.r[1] + 0x38;
-	ppc_psq_store(ctx, base, ea, 0, 0, 31);
+	ppc_psq_storen(ctx, base, ea, 0, 0, 31);
 	ea = ctx.r[1] + 0x2C;
 	st32n(base, ea, ctx.r[31]);
 	ctx.r[31] = ctx.r[3] & 0x7;
@@ -55,25 +55,25 @@ PPC_GEN_FUNC(fn_8036DB30) {
 	if (!ctx.cr[2]) { goto loc_54; }
 loc_44:
 	ea = ctx.r[2] + 0xFFFFFD38;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[1] + 0xC;
-	stf32(base, ea, (float)ctx.f[0].f64);
+	stf32n(base, ea, (float)ctx.f[0].f64);
 	ea = ctx.r[1] + 0x8;
-	stf32(base, ea, (float)ctx.f[0].f64);
+	stf32n(base, ea, (float)ctx.f[0].f64);
 	{ goto loc_184; }
 loc_54:
 	{ double v_ = (double)(float)(ctx.f[2].f64 - ctx.f[1].f64); ctx.f[6].f64 = v_; ctx.f[6].ps1 = v_; }
 	ea = ctx.r[2] + 0xFFFFFD3C;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[5].f64 = v_; ctx.f[5].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[5].f64 = v_; ctx.f[5].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[4].f64 - ctx.f[3].f64); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[1].f64 - ctx.f[3].f64); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[5].f64 / ctx.f[6].f64); ctx.f[3].f64 = v_; ctx.f[3].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[3].f64 * ctx.f[2].f64); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[3].f64 * ctx.f[0].f64); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[1] + 0xC;
-	stf32(base, ea, (float)ctx.f[1].f64);
+	stf32n(base, ea, (float)ctx.f[1].f64);
 	ea = ctx.r[1] + 0x8;
-	stf32(base, ea, (float)ctx.f[0].f64);
+	stf32n(base, ea, (float)ctx.f[0].f64);
 	{ goto loc_184; }
 loc_7C:
 	PPC_FCMP(0, ctx.f[4].f64, ctx.f[3].f64);
@@ -82,9 +82,9 @@ loc_7C:
 	if (!ctx.cr[2]) { goto loc_9C; }
 loc_8C:
 	ea = ctx.r[2] + 0xFFFFFD38;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[3].f64 = v_; ctx.f[3].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[3].f64 = v_; ctx.f[3].ps1 = v_; }
 	ea = ctx.r[2] + 0xFFFFFD40;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[4].f64 = v_; ctx.f[4].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[4].f64 = v_; ctx.f[4].ps1 = v_; }
 	ctx.f[31].u64 = ctx.f[3].u64;
 	{ goto loc_B8; }
 loc_9C:
@@ -97,10 +97,10 @@ loc_9C:
 	{ double v_ = (double)(float)(ctx.f[3].f64 / ctx.f[0].f64); ctx.f[3].f64 = v_; ctx.f[3].ps1 = v_; }
 loc_B8:
 	ea = ctx.r[2] + 0xFFFFFD40;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
 	ctx.r[28] = 0x0;
 	ea = ctx.r[2] + 0xFFFFFD48;
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	{ goto loc_D0; }
 loc_C8:
 	{ double v_ = (double)(float)(ctx.f[4].f64 * ctx.f[1].f64); ctx.f[4].f64 = v_; ctx.f[4].ps1 = v_; }
@@ -109,11 +109,11 @@ loc_D0:
 	PPC_FCMP(0, ctx.f[4].f64, ctx.f[0].f64);
 	if (ctx.cr[1]) { PPC_CHECK_IRQ(); goto loc_C8; }
 	ea = ctx.r[2] + 0xFFFFFD58;
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	ea = ctx.r[2] + 0xFFFFFD50;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
 	ea = ctx.r[2] + 0xFFFFFD38;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
 	{ goto loc_F0; }
 loc_E8:
 	{ double v_ = (double)(float)(ctx.f[4].f64 * ctx.f[2].f64); ctx.f[4].f64 = v_; ctx.f[4].ps1 = v_; }
@@ -131,22 +131,22 @@ loc_108:
 	ctx.r[3] = 0x1;
 	ctx.r[3] = (ctx.r[0] & 0x20) ? 0 : (ctx.r[3] << (ctx.r[0] & 31));
 	ea = ctx.r[2] + 0xFFFFFD60;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ctx.r[0] = 0x43300000;
 	ea = ctx.r[1] + 0x10;
 	st32n(base, ea, ctx.r[0]);
 	ctx.r[3] = ctx.r[3] ^ 0x80000000;
 	ea = ctx.r[2] + 0xFFFFFD68;
-	ctx.f[2].u64 = ld64(base, ea);
+	ctx.f[2].u64 = ld64n(base, ea);
 	ea = ctx.r[1] + 0x14;
 	st32n(base, ea, ctx.r[3]);
 	{ double v_ = (double)(float)(ctx.f[0].f64 * ctx.f[4].f64); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
 	ea = ctx.r[1] + 0x10;
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	{ double v_ = (double)(float)(ctx.f[0].f64 - ctx.f[2].f64); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[3].f64 / ctx.f[0].f64); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[1] + 0xC;
-	stf32(base, ea, (float)ctx.f[0].f64);
+	stf32n(base, ea, (float)ctx.f[0].f64);
 	ctx.lr = 0x8036DC74; fn_80370434(ctx, base);
 	ctx.r[4] = 0xCC010000;
 	ctx.r[0] = 0x61;
@@ -166,7 +166,7 @@ loc_108:
 	ctx.r[6] = (ctx.r[5] & 0x1F) | (ctx.r[6] & 0xFFFFFFE0);
 	ctx.r[6] = (ppc_rotl32(ctx.r[3], 24) & 0xFF000000) | (ctx.r[6] & 0xFFFFFF);
 	ea = ctx.r[1] + 0x8;
-	stf32(base, ea, (float)ctx.f[31].f64);
+	stf32n(base, ea, (float)ctx.f[31].f64);
 	ea = ctx.r[4] + 0xFFFF8000;
 	st32(base, ea, ctx.r[6]);
 loc_184:
@@ -216,7 +216,7 @@ loc_184:
 	ea = ctx.r[1] + 0x38;
 	ppc_psq_load(ctx, base, ea, 0, 0, 31);
 	ea = ctx.r[1] + 0x30;
-	ctx.f[31].u64 = ld64(base, ea);
+	ctx.f[31].u64 = ld64n(base, ea);
 	ea = ctx.r[1] + 0x2C;
 	ctx.r[31] = ld32n(base, ea);
 	ea = ctx.r[1] + 0x28;
@@ -241,36 +241,36 @@ PPC_GEN_FUNC(fn_8036DD60) {
 	ctx.r[1] = ea;
 	ctx.r[0] = ctx.lr;
 	ea = ctx.r[2] + 0xFFFFFD70;
-	ctx.f[1].u64 = ld64(base, ea);
+	ctx.f[1].u64 = ld64n(base, ea);
 	ea = ctx.r[1] + 0x84;
 	st32n(base, ea, ctx.r[0]);
 	ea = ctx.r[5] + 0x3C;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[1] + 0x70;
-	st64(base, ea, ctx.f[31].u64);
+	st64n(base, ea, ctx.f[31].u64);
 	PPC_FCMP(0, ctx.f[1].f64, ctx.f[0].f64);
 	ea = ctx.r[1] + 0x78;
-	ppc_psq_store(ctx, base, ea, 0, 0, 31);
+	ppc_psq_storen(ctx, base, ea, 0, 0, 31);
 	ea = ctx.r[1] + 0x60;
-	st64(base, ea, ctx.f[30].u64);
+	st64n(base, ea, ctx.f[30].u64);
 	ea = ctx.r[1] + 0x68;
-	ppc_psq_store(ctx, base, ea, 0, 0, 30);
+	ppc_psq_storen(ctx, base, ea, 0, 0, 30);
 	ea = ctx.r[1] + 0x50;
-	st64(base, ea, ctx.f[29].u64);
+	st64n(base, ea, ctx.f[29].u64);
 	ea = ctx.r[1] + 0x58;
-	ppc_psq_store(ctx, base, ea, 0, 0, 29);
+	ppc_psq_storen(ctx, base, ea, 0, 0, 29);
 	ea = ctx.r[1] + 0x40;
-	st64(base, ea, ctx.f[28].u64);
+	st64n(base, ea, ctx.f[28].u64);
 	ea = ctx.r[1] + 0x48;
-	ppc_psq_store(ctx, base, ea, 0, 0, 28);
+	ppc_psq_storen(ctx, base, ea, 0, 0, 28);
 	ea = ctx.r[1] + 0x30;
-	st64(base, ea, ctx.f[27].u64);
+	st64n(base, ea, ctx.f[27].u64);
 	ea = ctx.r[1] + 0x38;
-	ppc_psq_store(ctx, base, ea, 0, 0, 27);
+	ppc_psq_storen(ctx, base, ea, 0, 0, 27);
 	ea = ctx.r[1] + 0x20;
-	st64(base, ea, ctx.f[26].u64);
+	st64n(base, ea, ctx.f[26].u64);
 	ea = ctx.r[1] + 0x28;
-	ppc_psq_store(ctx, base, ea, 0, 0, 26);
+	ppc_psq_storen(ctx, base, ea, 0, 0, 26);
 	ea = ctx.r[1] + 0x1C;
 	st32n(base, ea, ctx.r[31]);
 	ea = ctx.r[1] + 0x18;
@@ -279,24 +279,24 @@ PPC_GEN_FUNC(fn_8036DD60) {
 	st32n(base, ea, ctx.r[29]);
 	if (!ctx.cr[2]) { goto loc_78; }
 	ea = ctx.r[5] + 0x28;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
 	ea = ctx.r[2] + 0xFFFFFD3C;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[5] + 0x2C;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[2].f64 - ctx.f[0].f64); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
 	ea = ctx.r[5];
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[1].f64 / ctx.f[2].f64); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[1].f64 / ctx.f[0].f64); ctx.f[26].f64 = v_; ctx.f[26].ps1 = v_; }
 	{ goto loc_8C; }
 loc_78:
 	ea = ctx.r[2] + 0xFFFFFD3C;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
 	ea = ctx.r[5];
-	{ double v_ = (double)ldf32(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
 	ea = ctx.r[2] + 0xFFFFFD78;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[2].f64 / ctx.f[1].f64); ctx.f[26].f64 = v_; ctx.f[26].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[0].f64 * ctx.f[26].f64); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
 loc_8C:
@@ -304,21 +304,21 @@ loc_8C:
 	ea = ctx.r[1] + 0xC;
 	st32n(base, ea, ctx.r[4]);
 	ea = ctx.r[2] + 0xFFFFFD80;
-	ctx.f[28].u64 = ld64(base, ea);
+	ctx.f[28].u64 = ld64n(base, ea);
 	{ double v_ = (double)(float)(ctx.f[1].f64 * ctx.f[1].f64); ctx.f[29].f64 = v_; ctx.f[29].ps1 = v_; }
 	ea = ctx.r[1] + 0x8;
 	st32n(base, ea, ctx.r[31]);
 	ctx.r[30] = ctx.r[3];
 	ea = ctx.r[2] + 0xFFFFFD50;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ctx.r[29] = 0x0;
 	ea = ctx.r[1] + 0x8;
-	ctx.f[1].u64 = ld64(base, ea);
+	ctx.f[1].u64 = ld64n(base, ea);
 	ea = ctx.r[2] + 0xFFFFFD3C;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[30].f64 = v_; ctx.f[30].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[30].f64 = v_; ctx.f[30].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[1].f64 - ctx.f[28].f64); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
 	ea = ctx.r[2] + 0xFFFFFD7C;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[31].f64 = v_; ctx.f[31].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[31].f64 = v_; ctx.f[31].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[0].f64 / ctx.f[1].f64); ctx.f[27].f64 = v_; ctx.f[27].ps1 = v_; }
 loc_C0:
 	ctx.r[0] = ctx.r[29] + 0x1;
@@ -328,7 +328,7 @@ loc_C0:
 	ea = ctx.r[1] + 0xC;
 	st32n(base, ea, ctx.r[0]);
 	ea = ctx.r[1] + 0x8;
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	{ double v_ = (double)(float)(ctx.f[0].f64 - ctx.f[28].f64); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[0].f64 * ctx.f[27].f64); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[0].f64 * ctx.f[26].f64); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
@@ -351,27 +351,27 @@ loc_C0:
 	ea = ctx.r[1] + 0x78;
 	ppc_psq_load(ctx, base, ea, 0, 0, 31);
 	ea = ctx.r[1] + 0x70;
-	ctx.f[31].u64 = ld64(base, ea);
+	ctx.f[31].u64 = ld64n(base, ea);
 	ea = ctx.r[1] + 0x68;
 	ppc_psq_load(ctx, base, ea, 0, 0, 30);
 	ea = ctx.r[1] + 0x60;
-	ctx.f[30].u64 = ld64(base, ea);
+	ctx.f[30].u64 = ld64n(base, ea);
 	ea = ctx.r[1] + 0x58;
 	ppc_psq_load(ctx, base, ea, 0, 0, 29);
 	ea = ctx.r[1] + 0x50;
-	ctx.f[29].u64 = ld64(base, ea);
+	ctx.f[29].u64 = ld64n(base, ea);
 	ea = ctx.r[1] + 0x48;
 	ppc_psq_load(ctx, base, ea, 0, 0, 28);
 	ea = ctx.r[1] + 0x40;
-	ctx.f[28].u64 = ld64(base, ea);
+	ctx.f[28].u64 = ld64n(base, ea);
 	ea = ctx.r[1] + 0x38;
 	ppc_psq_load(ctx, base, ea, 0, 0, 27);
 	ea = ctx.r[1] + 0x30;
-	ctx.f[27].u64 = ld64(base, ea);
+	ctx.f[27].u64 = ld64n(base, ea);
 	ea = ctx.r[1] + 0x28;
 	ppc_psq_load(ctx, base, ea, 0, 0, 26);
 	ea = ctx.r[1] + 0x20;
-	ctx.f[26].u64 = ld64(base, ea);
+	ctx.f[26].u64 = ld64n(base, ea);
 	ea = ctx.r[1] + 0x1C;
 	ctx.r[31] = ld32n(base, ea);
 	ea = ctx.r[1] + 0x18;
@@ -812,84 +812,84 @@ PPC_GEN_FUNC(fn_8036E2B0) {
 	st32n(base, ea, ctx.r[0]);
 	ctx.r[11] = ctx.r[1] + 0x40;
 	ea = ctx.r[1] + 0x100;
-	st64(base, ea, ctx.f[31].u64);
+	st64n(base, ea, ctx.f[31].u64);
 	ea = ctx.r[1] + 0x108;
-	ppc_psq_store(ctx, base, ea, 0, 0, 31);
+	ppc_psq_storen(ctx, base, ea, 0, 0, 31);
 	ea = ctx.r[1] + 0xF0;
-	st64(base, ea, ctx.f[30].u64);
+	st64n(base, ea, ctx.f[30].u64);
 	ea = ctx.r[1] + 0xF8;
-	ppc_psq_store(ctx, base, ea, 0, 0, 30);
+	ppc_psq_storen(ctx, base, ea, 0, 0, 30);
 	ea = ctx.r[1] + 0xE0;
-	st64(base, ea, ctx.f[29].u64);
+	st64n(base, ea, ctx.f[29].u64);
 	ea = ctx.r[1] + 0xE8;
-	ppc_psq_store(ctx, base, ea, 0, 0, 29);
+	ppc_psq_storen(ctx, base, ea, 0, 0, 29);
 	ea = ctx.r[1] + 0xD0;
-	st64(base, ea, ctx.f[28].u64);
+	st64n(base, ea, ctx.f[28].u64);
 	ea = ctx.r[1] + 0xD8;
-	ppc_psq_store(ctx, base, ea, 0, 0, 28);
+	ppc_psq_storen(ctx, base, ea, 0, 0, 28);
 	ea = ctx.r[1] + 0xC0;
-	st64(base, ea, ctx.f[27].u64);
+	st64n(base, ea, ctx.f[27].u64);
 	ea = ctx.r[1] + 0xC8;
-	ppc_psq_store(ctx, base, ea, 0, 0, 27);
+	ppc_psq_storen(ctx, base, ea, 0, 0, 27);
 	ea = ctx.r[1] + 0xB0;
-	st64(base, ea, ctx.f[26].u64);
+	st64n(base, ea, ctx.f[26].u64);
 	ea = ctx.r[1] + 0xB8;
-	ppc_psq_store(ctx, base, ea, 0, 0, 26);
+	ppc_psq_storen(ctx, base, ea, 0, 0, 26);
 	ea = ctx.r[1] + 0xA0;
-	st64(base, ea, ctx.f[25].u64);
+	st64n(base, ea, ctx.f[25].u64);
 	ea = ctx.r[1] + 0xA8;
-	ppc_psq_store(ctx, base, ea, 0, 0, 25);
+	ppc_psq_storen(ctx, base, ea, 0, 0, 25);
 	ea = ctx.r[1] + 0x90;
-	st64(base, ea, ctx.f[24].u64);
+	st64n(base, ea, ctx.f[24].u64);
 	ea = ctx.r[1] + 0x98;
-	ppc_psq_store(ctx, base, ea, 0, 0, 24);
+	ppc_psq_storen(ctx, base, ea, 0, 0, 24);
 	ea = ctx.r[1] + 0x80;
-	st64(base, ea, ctx.f[23].u64);
+	st64n(base, ea, ctx.f[23].u64);
 	ea = ctx.r[1] + 0x88;
-	ppc_psq_store(ctx, base, ea, 0, 0, 23);
+	ppc_psq_storen(ctx, base, ea, 0, 0, 23);
 	ea = ctx.r[1] + 0x70;
-	st64(base, ea, ctx.f[22].u64);
+	st64n(base, ea, ctx.f[22].u64);
 	ea = ctx.r[1] + 0x78;
-	ppc_psq_store(ctx, base, ea, 0, 0, 22);
+	ppc_psq_storen(ctx, base, ea, 0, 0, 22);
 	ea = ctx.r[1] + 0x60;
-	st64(base, ea, ctx.f[21].u64);
+	st64n(base, ea, ctx.f[21].u64);
 	ea = ctx.r[1] + 0x68;
-	ppc_psq_store(ctx, base, ea, 0, 0, 21);
+	ppc_psq_storen(ctx, base, ea, 0, 0, 21);
 	ea = ctx.r[1] + 0x50;
-	st64(base, ea, ctx.f[20].u64);
+	st64n(base, ea, ctx.f[20].u64);
 	ea = ctx.r[1] + 0x58;
-	ppc_psq_store(ctx, base, ea, 0, 0, 20);
+	ppc_psq_storen(ctx, base, ea, 0, 0, 20);
 	ea = ctx.r[1] + 0x40;
-	st64(base, ea, ctx.f[19].u64);
+	st64n(base, ea, ctx.f[19].u64);
 	ea = ctx.r[1] + 0x48;
-	ppc_psq_store(ctx, base, ea, 0, 0, 19);
+	ppc_psq_storen(ctx, base, ea, 0, 0, 19);
 	ctx.lr = 0x8036E32C; fn_80370554(ctx, base);
 	ctx.r[0] = 0x43300000;
 	ea = ctx.r[1] + 0x10;
 	st32n(base, ea, ctx.r[0]);
 	ea = ctx.r[2] + 0xFFFFFDA0;
-	ctx.f[4].u64 = ld64(base, ea);
+	ctx.f[4].u64 = ld64n(base, ea);
 	ctx.r[25] = ctx.r[3];
 	ea = ctx.r[1] + 0x14;
 	st32n(base, ea, ctx.r[3]);
 	ctx.r[26] = ctx.r[4];
 	ea = ctx.r[2] + 0xFFFFFD8C;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
 	ctx.r[3] = 0xD;
 	ea = ctx.r[1] + 0x1C;
 	st32n(base, ea, ctx.r[4]);
 	ctx.r[4] = ctx.r[1] + 0x8;
 	ea = ctx.r[1] + 0x10;
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	ea = ctx.r[1] + 0x18;
 	st32n(base, ea, ctx.r[0]);
 	{ double v_ = (double)(float)(ctx.f[0].f64 - ctx.f[4].f64); ctx.f[3].f64 = v_; ctx.f[3].ps1 = v_; }
 	ea = ctx.r[2] + 0xFFFFFDA8;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[1] + 0x18;
-	ctx.f[1].u64 = ld64(base, ea);
+	ctx.f[1].u64 = ld64n(base, ea);
 	ea = ctx.r[2] + 0xFFFFFD88;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[26].f64 = v_; ctx.f[26].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[26].f64 = v_; ctx.f[26].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[1].f64 - ctx.f[4].f64); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[2].f64 / ctx.f[3].f64); ctx.f[25].f64 = v_; ctx.f[25].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[0].f64 / ctx.f[1].f64); ctx.f[24].f64 = v_; ctx.f[24].ps1 = v_; }
@@ -936,9 +936,9 @@ PPC_GEN_FUNC(fn_8036E2B0) {
 loc_164:
 	ctx.r[0] = ctx.r[26] + 0x1;
 	ea = ctx.r[2] + 0xFFFFFD98;
-	ctx.f[28].u64 = ld64(base, ea);
+	ctx.f[28].u64 = ld64n(base, ea);
 	ea = ctx.r[2] + 0xFFFFFDA0;
-	ctx.f[30].u64 = ld64(base, ea);
+	ctx.f[30].u64 = ld64n(base, ea);
 	ctx.r[30] = ppc_rotl32(ctx.r[0], 1) & 0xFFFFFFFE;
 	ctx.r[28] = 0x0;
 	ctx.r[31] = 0xCC010000;
@@ -948,7 +948,7 @@ loc_180:
 	ea = ctx.r[1] + 0x14;
 	st32n(base, ea, ctx.r[0]);
 	ea = ctx.r[1] + 0x10;
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	{ double v_ = (double)(float)(ctx.f[0].f64 - ctx.f[28].f64); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[0].f64 * ctx.f[25].f64); ctx.f[20].f64 = v_; ctx.f[20].ps1 = v_; }
 	ctx.f[1].u64 = ctx.f[20].u64;
@@ -983,7 +983,7 @@ loc_1FC:
 	ea = ctx.r[1] + 0x1C;
 	st32n(base, ea, ctx.r[0]);
 	ea = ctx.r[1] + 0x18;
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	{ double v_ = (double)(float)(ctx.f[0].f64 - ctx.f[28].f64); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[0].f64 * ctx.f[24].f64); ctx.f[19].f64 = v_; ctx.f[19].ps1 = v_; }
 	ctx.f[1].u64 = ctx.f[19].u64;
@@ -1015,22 +1015,22 @@ loc_1FC:
 	ctx.r[3] = ctx.r[27] ^ 0x80000000;
 	ctx.r[0] = ctx.r[28] + 0x1;
 	ea = ctx.r[1] + 0x18;
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	ctx.r[0] = ctx.r[0] ^ 0x80000000;
 	ea = ctx.r[1] + 0x14;
 	st32n(base, ea, ctx.r[3]);
 	{ double v_ = (double)(float)(ctx.f[0].f64 - ctx.f[30].f64); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
 	ea = ctx.r[1] + 0x10;
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	ea = ctx.r[1] + 0x1C;
 	st32n(base, ea, ctx.r[25]);
 	{ double v_ = (double)(float)(ctx.f[0].f64 - ctx.f[28].f64); ctx.f[3].f64 = v_; ctx.f[3].ps1 = v_; }
 	ea = ctx.r[1] + 0x14;
 	st32n(base, ea, ctx.r[0]);
 	ea = ctx.r[1] + 0x18;
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	ea = ctx.r[1] + 0x10;
-	ctx.f[1].u64 = ld64(base, ea);
+	ctx.f[1].u64 = ld64n(base, ea);
 	{ double v_ = (double)(float)(ctx.f[3].f64 / ctx.f[2].f64); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
 	ea = ctx.r[31] + 0xFFFF8000;
 	stf32(base, ea, (float)ctx.f[2].f64);
@@ -1063,21 +1063,21 @@ loc_2A4:
 	ctx.r[3] = ctx.r[27] ^ 0x80000000;
 	ctx.r[0] = ctx.r[28] ^ 0x80000000;
 	ea = ctx.r[1] + 0x18;
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	ea = ctx.r[1] + 0x14;
 	st32n(base, ea, ctx.r[3]);
 	{ double v_ = (double)(float)(ctx.f[0].f64 - ctx.f[30].f64); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
 	ea = ctx.r[1] + 0x10;
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	ea = ctx.r[1] + 0x1C;
 	st32n(base, ea, ctx.r[25]);
 	{ double v_ = (double)(float)(ctx.f[0].f64 - ctx.f[28].f64); ctx.f[3].f64 = v_; ctx.f[3].ps1 = v_; }
 	ea = ctx.r[1] + 0x14;
 	st32n(base, ea, ctx.r[0]);
 	ea = ctx.r[1] + 0x18;
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	ea = ctx.r[1] + 0x10;
-	ctx.f[1].u64 = ld64(base, ea);
+	ctx.f[1].u64 = ld64n(base, ea);
 	{ double v_ = (double)(float)(ctx.f[3].f64 / ctx.f[2].f64); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
 	ea = ctx.r[31] + 0xFFFF8000;
 	stf32(base, ea, (float)ctx.f[2].f64);
@@ -1106,55 +1106,55 @@ loc_32C:
 	ea = ctx.r[1] + 0x108;
 	ppc_psq_load(ctx, base, ea, 0, 0, 31);
 	ea = ctx.r[1] + 0x100;
-	ctx.f[31].u64 = ld64(base, ea);
+	ctx.f[31].u64 = ld64n(base, ea);
 	ea = ctx.r[1] + 0xF8;
 	ppc_psq_load(ctx, base, ea, 0, 0, 30);
 	ea = ctx.r[1] + 0xF0;
-	ctx.f[30].u64 = ld64(base, ea);
+	ctx.f[30].u64 = ld64n(base, ea);
 	ea = ctx.r[1] + 0xE8;
 	ppc_psq_load(ctx, base, ea, 0, 0, 29);
 	ea = ctx.r[1] + 0xE0;
-	ctx.f[29].u64 = ld64(base, ea);
+	ctx.f[29].u64 = ld64n(base, ea);
 	ea = ctx.r[1] + 0xD8;
 	ppc_psq_load(ctx, base, ea, 0, 0, 28);
 	ea = ctx.r[1] + 0xD0;
-	ctx.f[28].u64 = ld64(base, ea);
+	ctx.f[28].u64 = ld64n(base, ea);
 	ea = ctx.r[1] + 0xC8;
 	ppc_psq_load(ctx, base, ea, 0, 0, 27);
 	ea = ctx.r[1] + 0xC0;
-	ctx.f[27].u64 = ld64(base, ea);
+	ctx.f[27].u64 = ld64n(base, ea);
 	ea = ctx.r[1] + 0xB8;
 	ppc_psq_load(ctx, base, ea, 0, 0, 26);
 	ea = ctx.r[1] + 0xB0;
-	ctx.f[26].u64 = ld64(base, ea);
+	ctx.f[26].u64 = ld64n(base, ea);
 	ea = ctx.r[1] + 0xA8;
 	ppc_psq_load(ctx, base, ea, 0, 0, 25);
 	ea = ctx.r[1] + 0xA0;
-	ctx.f[25].u64 = ld64(base, ea);
+	ctx.f[25].u64 = ld64n(base, ea);
 	ea = ctx.r[1] + 0x98;
 	ppc_psq_load(ctx, base, ea, 0, 0, 24);
 	ea = ctx.r[1] + 0x90;
-	ctx.f[24].u64 = ld64(base, ea);
+	ctx.f[24].u64 = ld64n(base, ea);
 	ea = ctx.r[1] + 0x88;
 	ppc_psq_load(ctx, base, ea, 0, 0, 23);
 	ea = ctx.r[1] + 0x80;
-	ctx.f[23].u64 = ld64(base, ea);
+	ctx.f[23].u64 = ld64n(base, ea);
 	ea = ctx.r[1] + 0x78;
 	ppc_psq_load(ctx, base, ea, 0, 0, 22);
 	ea = ctx.r[1] + 0x70;
-	ctx.f[22].u64 = ld64(base, ea);
+	ctx.f[22].u64 = ld64n(base, ea);
 	ea = ctx.r[1] + 0x68;
 	ppc_psq_load(ctx, base, ea, 0, 0, 21);
 	ea = ctx.r[1] + 0x60;
-	ctx.f[21].u64 = ld64(base, ea);
+	ctx.f[21].u64 = ld64n(base, ea);
 	ea = ctx.r[1] + 0x58;
 	ppc_psq_load(ctx, base, ea, 0, 0, 20);
 	ea = ctx.r[1] + 0x50;
-	ctx.f[20].u64 = ld64(base, ea);
+	ctx.f[20].u64 = ld64n(base, ea);
 	ea = ctx.r[1] + 0x48;
 	ppc_psq_load(ctx, base, ea, 0, 0, 19);
 	ea = ctx.r[1] + 0x40;
-	ctx.f[19].u64 = ld64(base, ea);
+	ctx.f[19].u64 = ld64n(base, ea);
 	ctx.lr = 0x8036E670; fn_803705A0(ctx, base);
 	ea = ctx.r[1] + 0x114;
 	ctx.r[0] = ld32n(base, ea);
@@ -1169,10 +1169,10 @@ PPC_GEN_FUNC(fn_8036E680) {
 	PPC_COUNT_CALL(0x8036E680);
 	{ double v_ = (double)(float)(ctx.f[1].f64 + ctx.f[4].f64); ctx.f[11].f64 = v_; ctx.f[11].ps1 = v_; }
 	ea = ctx.r[2] + 0xFFFFFDAC;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[12].f64 = v_; ctx.f[12].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[12].f64 = v_; ctx.f[12].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[2].f64 + ctx.f[5].f64); ctx.f[10].f64 = v_; ctx.f[10].ps1 = v_; }
 	ea = ctx.r[1] + 0x8;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[3].f64 + ctx.f[6].f64); ctx.f[9].f64 = v_; ctx.f[9].ps1 = v_; }
 	ctx.r[5] = 0xCC010000;
 	{ double v_ = (double)(float)(ctx.f[7].f64 + ctx.f[11].f64); ctx.f[11].f64 = v_; ctx.f[11].ps1 = v_; }
@@ -1219,7 +1219,7 @@ loc_68:
 loc_80:
 	{ double v_ = (double)(float)(ctx.f[1].f64 - ctx.f[4].f64); ctx.f[11].f64 = v_; ctx.f[11].ps1 = v_; }
 	ea = ctx.r[2] + 0xFFFFFDAC;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[12].f64 = v_; ctx.f[12].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[12].f64 = v_; ctx.f[12].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[2].f64 - ctx.f[5].f64); ctx.f[10].f64 = v_; ctx.f[10].ps1 = v_; }
 	ctx.r[5] = 0xCC010000;
 	{ double v_ = (double)(float)(ctx.f[3].f64 - ctx.f[6].f64); ctx.f[9].f64 = v_; ctx.f[9].ps1 = v_; }
@@ -1268,7 +1268,7 @@ loc_E4:
 loc_100:
 	{ double v_ = (double)(float)(ctx.f[1].f64 - ctx.f[4].f64); ctx.f[11].f64 = v_; ctx.f[11].ps1 = v_; }
 	ea = ctx.r[2] + 0xFFFFFDAC;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[12].f64 = v_; ctx.f[12].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[12].f64 = v_; ctx.f[12].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[2].f64 - ctx.f[5].f64); ctx.f[10].f64 = v_; ctx.f[10].ps1 = v_; }
 	ctx.r[5] = 0xCC010000;
 	{ double v_ = (double)(float)(ctx.f[3].f64 - ctx.f[6].f64); ctx.f[9].f64 = v_; ctx.f[9].ps1 = v_; }
@@ -1316,7 +1316,7 @@ loc_164:
 loc_17C:
 	{ double v_ = (double)(float)(ctx.f[1].f64 + ctx.f[4].f64); ctx.f[11].f64 = v_; ctx.f[11].ps1 = v_; }
 	ea = ctx.r[2] + 0xFFFFFDAC;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[12].f64 = v_; ctx.f[12].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[12].f64 = v_; ctx.f[12].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[2].f64 + ctx.f[5].f64); ctx.f[10].f64 = v_; ctx.f[10].ps1 = v_; }
 	ctx.r[5] = 0xCC010000;
 	{ double v_ = (double)(float)(ctx.f[3].f64 + ctx.f[6].f64); ctx.f[9].f64 = v_; ctx.f[9].ps1 = v_; }
@@ -1440,15 +1440,15 @@ loc_EC:
 	ctx.r[5] = 0x18;
 	ctx.lr = 0x8036E97C; fn_8036A600(ctx, base);
 	ea = ctx.r[2] + 0xFFFFFD90;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
 	ea = ctx.r[1] + 0x8;
-	stf32(base, ea, (float)ctx.f[2].f64);
+	stf32n(base, ea, (float)ctx.f[2].f64);
 	ea = ctx.r[2] + 0xFFFFFD94;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
 	ctx.f[3].u64 = ctx.f[2].u64;
 	ctx.f[4].u64 = ctx.f[2].u64;
 	ea = ctx.r[2] + 0xFFFFFD88;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[8].f64 = v_; ctx.f[8].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[8].f64 = v_; ctx.f[8].ps1 = v_; }
 	ctx.f[5].u64 = ctx.f[2].u64;
 	ea = ctx.r[1] + 0x14;
 	ctx.r[3] = ld32n(base, ea);
@@ -1458,14 +1458,14 @@ loc_EC:
 	ctx.r[4] = ld32n(base, ea);
 	ctx.lr = 0x8036E9AC; fn_8036E680(ctx, base);
 	ea = ctx.r[2] + 0xFFFFFD90;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
 	ea = ctx.r[2] + 0xFFFFFD94;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[1] + 0x8;
-	stf32(base, ea, (float)ctx.f[0].f64);
+	stf32n(base, ea, (float)ctx.f[0].f64);
 	ctx.f[3].u64 = ctx.f[2].u64;
 	ea = ctx.r[2] + 0xFFFFFD88;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
 	ctx.f[4].u64 = ctx.f[2].u64;
 	ctx.f[6].u64 = ctx.f[2].u64;
 	ea = ctx.r[1] + 0x14;
@@ -1477,14 +1477,14 @@ loc_EC:
 	ctx.f[8].u64 = ctx.f[2].u64;
 	ctx.lr = 0x8036E9E0; fn_8036E680(ctx, base);
 	ea = ctx.r[2] + 0xFFFFFD90;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
 	ea = ctx.r[2] + 0xFFFFFD88;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[1] + 0x8;
-	stf32(base, ea, (float)ctx.f[0].f64);
+	stf32n(base, ea, (float)ctx.f[0].f64);
 	ctx.f[3].u64 = ctx.f[1].u64;
 	ea = ctx.r[2] + 0xFFFFFD94;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
 	ctx.f[5].u64 = ctx.f[1].u64;
 	ctx.f[6].u64 = ctx.f[1].u64;
 	ea = ctx.r[1] + 0x14;
@@ -1496,15 +1496,15 @@ loc_EC:
 	ctx.f[8].u64 = ctx.f[1].u64;
 	ctx.lr = 0x8036EA14; fn_8036E680(ctx, base);
 	ea = ctx.r[2] + 0xFFFFFD90;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
 	ea = ctx.r[1] + 0x8;
-	stf32(base, ea, (float)ctx.f[1].f64);
+	stf32n(base, ea, (float)ctx.f[1].f64);
 	ea = ctx.r[2] + 0xFFFFFD88;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
 	ctx.f[3].u64 = ctx.f[1].u64;
 	ctx.f[4].u64 = ctx.f[1].u64;
 	ea = ctx.r[2] + 0xFFFFFD94;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[7].f64 = v_; ctx.f[7].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[7].f64 = v_; ctx.f[7].ps1 = v_; }
 	ctx.f[5].u64 = ctx.f[1].u64;
 	ea = ctx.r[1] + 0x14;
 	ctx.r[3] = ld32n(base, ea);
@@ -1514,15 +1514,15 @@ loc_EC:
 	ctx.r[4] = ld32n(base, ea);
 	ctx.lr = 0x8036EA44; fn_8036E680(ctx, base);
 	ea = ctx.r[2] + 0xFFFFFD90;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
 	ea = ctx.r[1] + 0x8;
-	stf32(base, ea, (float)ctx.f[1].f64);
+	stf32n(base, ea, (float)ctx.f[1].f64);
 	ea = ctx.r[2] + 0xFFFFFD94;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[3].f64 = v_; ctx.f[3].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[3].f64 = v_; ctx.f[3].ps1 = v_; }
 	ctx.f[2].u64 = ctx.f[1].u64;
 	ctx.f[4].u64 = ctx.f[1].u64;
 	ea = ctx.r[2] + 0xFFFFFD88;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[7].f64 = v_; ctx.f[7].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[7].f64 = v_; ctx.f[7].ps1 = v_; }
 	ctx.f[5].u64 = ctx.f[3].u64;
 	ea = ctx.r[1] + 0x14;
 	ctx.r[3] = ld32n(base, ea);
@@ -1532,15 +1532,15 @@ loc_EC:
 	ctx.r[4] = ld32n(base, ea);
 	ctx.lr = 0x8036EA74; fn_8036E680(ctx, base);
 	ea = ctx.r[2] + 0xFFFFFD90;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
 	ea = ctx.r[1] + 0x8;
-	stf32(base, ea, (float)ctx.f[1].f64);
+	stf32n(base, ea, (float)ctx.f[1].f64);
 	ea = ctx.r[2] + 0xFFFFFD88;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[3].f64 = v_; ctx.f[3].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[3].f64 = v_; ctx.f[3].ps1 = v_; }
 	ctx.f[2].u64 = ctx.f[1].u64;
 	ctx.f[5].u64 = ctx.f[1].u64;
 	ea = ctx.r[2] + 0xFFFFFD94;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[8].f64 = v_; ctx.f[8].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[8].f64 = v_; ctx.f[8].ps1 = v_; }
 	ctx.f[4].u64 = ctx.f[3].u64;
 	ea = ctx.r[1] + 0x14;
 	ctx.r[3] = ld32n(base, ea);
@@ -1789,40 +1789,40 @@ PPC_GEN_FUNC(fn_8036ED10) {
 	ctx.r[5] = ld32n(base, ea);
 	PPC_CMPS(0, (int32_t)ctx.r[4], 1);
 	ea = ctx.r[3];
-	{ double v_ = (double)ldf32(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
 	ea = ctx.r[5] + 0x528;
 	st32(base, ea, ctx.r[4]);
 	ea = ctx.r[3] + 0x14;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[5] + 0x52C;
 	stf32(base, ea, (float)ctx.f[1].f64);
 	ea = ctx.r[3] + 0x28;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
 	ea = ctx.r[5] + 0x534;
 	stf32(base, ea, (float)ctx.f[0].f64);
 	ea = ctx.r[3] + 0x2C;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[5] + 0x53C;
 	stf32(base, ea, (float)ctx.f[1].f64);
 	ea = ctx.r[5] + 0x540;
 	stf32(base, ea, (float)ctx.f[0].f64);
 	if (!ctx.cr[2]) { goto loc_44; }
 	ea = ctx.r[3] + 0xC;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[5] + 0x530;
 	stf32(base, ea, (float)ctx.f[0].f64);
 	ea = ctx.r[3] + 0x1C;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[5] + 0x538;
 	stf32(base, ea, (float)ctx.f[0].f64);
 	{ goto loc_54; }
 loc_44:
 	ea = ctx.r[3] + 0x8;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[5] + 0x530;
 	stf32(base, ea, (float)ctx.f[0].f64);
 	ea = ctx.r[3] + 0x18;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[5] + 0x538;
 	stf32(base, ea, (float)ctx.f[0].f64);
 loc_54:
@@ -1839,9 +1839,9 @@ PPC_GEN_FUNC(fn_8036ED80) {
 	PPC_FUNC_PROLOGUE();
 	PPC_COUNT_CALL(0x8036ED80);
 	ea = ctx.r[2] + 0xFFFFFDB0;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
 	ea = ctx.r[3];
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	PPC_FCMP(0, ctx.f[1].f64, ctx.f[0].f64);
 	if (!ctx.cr[2]) { goto loc_18; }
 	ctx.r[0] = 0x0;
@@ -1884,11 +1884,11 @@ PPC_GEN_FUNC(fn_8036EDD0) {
 	PPC_CMPS(0, (int32_t)ctx.r[0], 0);
 	if (ctx.cr[2]) { goto loc_18; }
 	ea = ctx.r[2] + 0xFFFFFDB4;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	{ goto loc_1C; }
 loc_18:
 	ea = ctx.r[2] + 0xFFFFFDB0;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 loc_1C:
 	ea = ctx.r[3];
 	stf32(base, ea, (float)ctx.f[0].f64);
@@ -1986,15 +1986,15 @@ PPC_GEN_FUNC(fn_8036EE90_impl) {
 	ea = ctx.r[3] + 0x0;
 	ppc_psq_load(ctx, base, ea, 0, 0, 5);
 	ea = ctx.r[3] + 0x8;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[4].f64 = v_; ctx.f[4].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[4].f64 = v_; ctx.f[4].ps1 = v_; }
 	ea = ctx.r[3] + 0x10;
 	ppc_psq_load(ctx, base, ea, 0, 0, 3);
 	ea = ctx.r[3] + 0x18;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
 	ea = ctx.r[3] + 0x20;
 	ppc_psq_load(ctx, base, ea, 0, 0, 1);
 	ea = ctx.r[3] + 0x28;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[4] + 0x0;
 	ppc_psq_store(ctx, base, ea, 0, 0, 5);
 	ea = ctx.r[5] + 0xFFFF8000;
@@ -2136,34 +2136,34 @@ PPC_GEN_FUNC(fn_8036F010) {
 	ctx.r[6] = ld32n(base, ea);
 	ctx.r[3] = 0x50000;
 	ea = ctx.r[2] + 0xFFFFFDB8;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[7].f64 = v_; ctx.f[7].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[7].f64 = v_; ctx.f[7].ps1 = v_; }
 	ctx.r[4] = 0xCC010000;
 	ea = ctx.r[6] + 0x550;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
 	ctx.r[5] = 0x10;
 	ea = ctx.r[6] + 0x54C;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
 	ctx.r[0] = ctx.r[3] + 0x101A;
 	ctx.f[0].u64 = ctx.f[1].u64 ^ 0x8000000000000000ull;
 	ea = ctx.r[6] + 0x544;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[6].f64 = v_; ctx.f[6].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[6].f64 = v_; ctx.f[6].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[2].f64 * ctx.f[7].f64); ctx.f[8].f64 = v_; ctx.f[8].ps1 = v_; }
 	ea = ctx.r[6] + 0x548;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[4].f64 = v_; ctx.f[4].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[4].f64 = v_; ctx.f[4].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[1].f64 * ctx.f[7].f64); ctx.f[5].f64 = v_; ctx.f[5].ps1 = v_; }
 	ea = ctx.r[6] + 0x554;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[3].f64 = v_; ctx.f[3].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[3].f64 = v_; ctx.f[3].ps1 = v_; }
 	ea = ctx.r[6] + 0x560;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[0].f64 * ctx.f[7].f64); ctx.f[7].f64 = v_; ctx.f[7].ps1 = v_; }
 	ea = ctx.r[6] + 0x558;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
 	ea = ctx.r[6] + 0x55C;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[3].f64 * ctx.f[2].f64); ctx.f[9].f64 = v_; ctx.f[9].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[1].f64 * ctx.f[2].f64); ctx.f[10].f64 = v_; ctx.f[10].ps1 = v_; }
 	ea = ctx.r[2] + 0xFFFFFDBC;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
 	ea = ctx.r[4] + 0xFFFF8000;
 	st8(base, ea, ctx.r[5]);
 	{ double v_ = (double)(float)(ctx.f[4].f64 + ctx.f[5].f64); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
@@ -2196,7 +2196,7 @@ PPC_GEN_FUNC(fn_8036F0A0) {
 	PPC_CMPS(0, (int32_t)ctx.r[3], 0);
 	if (!ctx.cr[2]) { goto loc_10; }
 	ea = ctx.r[2] + 0xFFFFFDB8;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[2].f64 - ctx.f[0].f64); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
 loc_10:
 	ea = ctx.r[2] + 0xFFFFFC88;
@@ -2273,12 +2273,12 @@ PPC_GEN_FUNC(fn_8036F130) {
 	PPC_FUNC_PROLOGUE();
 	PPC_COUNT_CALL(0x8036F130);
 	ea = ctx.r[2] + 0xFFFFFDC0;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[3].f64 = v_; ctx.f[3].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[3].f64 = v_; ctx.f[3].ps1 = v_; }
 	ea = ctx.r[2] + 0xFFFFFC88;
 	ctx.r[3] = ld32n(base, ea);
 	{ double v_ = (double)(float)(ctx.f[3].f64 * ctx.f[1].f64); ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
 	ea = ctx.r[2] + 0xFFFFFDB4;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	{ double v_ = (double)(float)(ctx.f[3].f64 * ctx.f[2].f64); ctx.f[2].f64 = v_; ctx.f[2].ps1 = v_; }
 	ea = ctx.r[3] + 0x55C;
 	stf32(base, ea, (float)ctx.f[2].f64);
@@ -4298,11 +4298,11 @@ PPC_GEN_FUNC(fn_80370434) {
 	ctx.r[4] = ctx.r[4] + 0xFFFFDD00;
 	ctx.r[3] = 0x0;
 	ea = ctx.r[4];
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	ea = ctx.r[4] + 0x8;
-	ctx.f[3].u64 = ld64(base, ea);
+	ctx.f[3].u64 = ld64n(base, ea);
 	ea = ctx.r[4] + 0x10;
-	ctx.f[4].u64 = ld64(base, ea);
+	ctx.f[4].u64 = ld64n(base, ea);
 	PPC_FCMP(0, ctx.f[1].f64, ctx.f[0].f64);
 	PPC_FCMP(6, ctx.f[1].f64, ctx.f[3].f64);
 	if (ctx.cr[0]) { goto loc_54; }
@@ -4315,7 +4315,7 @@ PPC_GEN_FUNC(fn_80370434) {
 loc_40:
 	ctx.f[2].u64 = ppc_fctiwz(ctx.f[2].f64);
 	ea = ctx.r[1] + 0x8;
-	st64(base, ea, ctx.f[2].u64);
+	st64n(base, ea, ctx.f[2].u64);
 	ea = ctx.r[1] + 0xC;
 	ctx.r[3] = ld32n(base, ea);
 	if (ctx.cr[28]) { goto loc_54; }
@@ -4409,11 +4409,11 @@ PPC_GEN_FUNC(fn_803704DC) {
 	PPC_FUNC_PROLOGUE();
 	PPC_COUNT_CALL(0x803704DC);
 	ea = ctx.r[11] + 0xFFFFFF70;
-	ctx.f[14].u64 = ld64(base, ea);
+	ctx.f[14].u64 = ld64n(base, ea);
 	ea = ctx.r[11] + 0xFFFFFF78;
-	ctx.f[15].u64 = ld64(base, ea);
+	ctx.f[15].u64 = ld64n(base, ea);
 	ea = ctx.r[11] + 0xFFFFFF80;
-	ctx.f[16].u64 = ld64(base, ea);
+	ctx.f[16].u64 = ld64n(base, ea);
 	{ fn_803704E8(ctx, base); return; }
 }
 
@@ -4421,17 +4421,17 @@ PPC_GEN_FUNC(fn_803704E8) {
 	PPC_FUNC_PROLOGUE();
 	PPC_COUNT_CALL(0x803704E8);
 	ea = ctx.r[11] + 0xFFFFFF88;
-	ctx.f[17].u64 = ld64(base, ea);
+	ctx.f[17].u64 = ld64n(base, ea);
 	ea = ctx.r[11] + 0xFFFFFF90;
-	ctx.f[18].u64 = ld64(base, ea);
+	ctx.f[18].u64 = ld64n(base, ea);
 	ea = ctx.r[11] + 0xFFFFFF98;
-	ctx.f[19].u64 = ld64(base, ea);
+	ctx.f[19].u64 = ld64n(base, ea);
 	ea = ctx.r[11] + 0xFFFFFFA0;
-	ctx.f[20].u64 = ld64(base, ea);
+	ctx.f[20].u64 = ld64n(base, ea);
 	ea = ctx.r[11] + 0xFFFFFFA8;
-	ctx.f[21].u64 = ld64(base, ea);
+	ctx.f[21].u64 = ld64n(base, ea);
 	ea = ctx.r[11] + 0xFFFFFFB0;
-	ctx.f[22].u64 = ld64(base, ea);
+	ctx.f[22].u64 = ld64n(base, ea);
 	{ fn_80370500(ctx, base); return; }
 }
 
@@ -4439,11 +4439,11 @@ PPC_GEN_FUNC(fn_80370500) {
 	PPC_FUNC_PROLOGUE();
 	PPC_COUNT_CALL(0x80370500);
 	ea = ctx.r[11] + 0xFFFFFFB8;
-	ctx.f[23].u64 = ld64(base, ea);
+	ctx.f[23].u64 = ld64n(base, ea);
 	ea = ctx.r[11] + 0xFFFFFFC0;
-	ctx.f[24].u64 = ld64(base, ea);
+	ctx.f[24].u64 = ld64n(base, ea);
 	ea = ctx.r[11] + 0xFFFFFFC8;
-	ctx.f[25].u64 = ld64(base, ea);
+	ctx.f[25].u64 = ld64n(base, ea);
 	{ fn_8037050C(ctx, base); return; }
 }
 
@@ -4451,7 +4451,7 @@ PPC_GEN_FUNC(fn_8037050C) {
 	PPC_FUNC_PROLOGUE();
 	PPC_COUNT_CALL(0x8037050C);
 	ea = ctx.r[11] + 0xFFFFFFD0;
-	ctx.f[26].u64 = ld64(base, ea);
+	ctx.f[26].u64 = ld64n(base, ea);
 	{ fn_80370510(ctx, base); return; }
 }
 
@@ -4459,7 +4459,7 @@ PPC_GEN_FUNC(fn_80370510) {
 	PPC_FUNC_PROLOGUE();
 	PPC_COUNT_CALL(0x80370510);
 	ea = ctx.r[11] + 0xFFFFFFD8;
-	ctx.f[27].u64 = ld64(base, ea);
+	ctx.f[27].u64 = ld64n(base, ea);
 	{ fn_80370514(ctx, base); return; }
 }
 
@@ -4467,7 +4467,7 @@ PPC_GEN_FUNC(fn_80370514) {
 	PPC_FUNC_PROLOGUE();
 	PPC_COUNT_CALL(0x80370514);
 	ea = ctx.r[11] + 0xFFFFFFE0;
-	ctx.f[28].u64 = ld64(base, ea);
+	ctx.f[28].u64 = ld64n(base, ea);
 	{ fn_80370518(ctx, base); return; }
 }
 
@@ -4475,11 +4475,11 @@ PPC_GEN_FUNC(fn_80370518) {
 	PPC_FUNC_PROLOGUE();
 	PPC_COUNT_CALL(0x80370518);
 	ea = ctx.r[11] + 0xFFFFFFE8;
-	ctx.f[29].u64 = ld64(base, ea);
+	ctx.f[29].u64 = ld64n(base, ea);
 	ea = ctx.r[11] + 0xFFFFFFF0;
-	ctx.f[30].u64 = ld64(base, ea);
+	ctx.f[30].u64 = ld64n(base, ea);
 	ea = ctx.r[11] + 0xFFFFFFF8;
-	ctx.f[31].u64 = ld64(base, ea);
+	ctx.f[31].u64 = ld64n(base, ea);
 	return;
 }
 
@@ -5197,7 +5197,7 @@ loc_9C:
 	ea = ctx.r[1] + 0xC;
 	st32n(base, ea, ctx.r[4]);
 	ea = ctx.r[1] + 0x8;
-	ctx.f[1].u64 = ld64(base, ea);
+	ctx.f[1].u64 = ld64n(base, ea);
 	ctx.r[1] = ctx.r[1] + 0x10;
 	return;
 }
@@ -5252,7 +5252,7 @@ loc_88:
 	ea = ctx.r[1] + 0xC;
 	st32n(base, ea, ctx.r[4]);
 	ea = ctx.r[1] + 0x8;
-	ctx.f[1].u64 = ld64(base, ea);
+	ctx.f[1].u64 = ld64n(base, ea);
 	ctx.r[1] = ctx.r[1] + 0x10;
 	return;
 }
@@ -5314,7 +5314,7 @@ loc_9C:
 	ea = ctx.r[1] + 0xC;
 	st32n(base, ea, ctx.r[4]);
 	ea = ctx.r[1] + 0x8;
-	ctx.f[1].u64 = ld64(base, ea);
+	ctx.f[1].u64 = ld64n(base, ea);
 	{ double v_ = (double)(float)ctx.f[1].f64; ctx.f[1].f64 = v_; ctx.f[1].ps1 = v_; }
 	ctx.r[1] = ctx.r[1] + 0x10;
 	return;
@@ -5328,7 +5328,7 @@ PPC_GEN_FUNC(fn_80370C1C) {
 	st32n(base, ea, ctx.r[1]);
 	ctx.r[1] = ea;
 	ea = ctx.r[1] + 0x8;
-	st64(base, ea, ctx.f[1].u64);
+	st64n(base, ea, ctx.f[1].u64);
 	ea = ctx.r[1] + 0x8;
 	ctx.r[3] = ld32n(base, ea);
 	ea = ctx.r[1] + 0xC;
@@ -5398,7 +5398,7 @@ PPC_GEN_FUNC(fn_80370CE8) {
 	st32n(base, ea, ctx.r[1]);
 	ctx.r[1] = ea;
 	ea = ctx.r[1] + 0x8;
-	st64(base, ea, ctx.f[1].u64);
+	st64n(base, ea, ctx.f[1].u64);
 	ea = ctx.r[1] + 0x8;
 	ctx.r[3] = ld32n(base, ea);
 	ea = ctx.r[1] + 0xC;
@@ -5669,97 +5669,97 @@ PPC_GEN_FUNC(fn_80370F04) {
 	ctx.r[30] = ld32(base, ea + 68);
 	ctx.r[31] = ld32(base, ea + 72);
 	ea = ctx.r[3] + 0x60;
-	ctx.f[14].u64 = ld64(base, ea);
+	ctx.f[14].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x68;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 14);
 	ea = ctx.r[3] + 0x70;
-	ctx.f[15].u64 = ld64(base, ea);
+	ctx.f[15].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x78;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 15);
 	ea = ctx.r[3] + 0x80;
-	ctx.f[16].u64 = ld64(base, ea);
+	ctx.f[16].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x88;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 16);
 	ea = ctx.r[3] + 0x90;
-	ctx.f[17].u64 = ld64(base, ea);
+	ctx.f[17].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x98;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 17);
 	ea = ctx.r[3] + 0xA0;
-	ctx.f[18].u64 = ld64(base, ea);
+	ctx.f[18].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0xA8;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 18);
 	ea = ctx.r[3] + 0xB0;
-	ctx.f[19].u64 = ld64(base, ea);
+	ctx.f[19].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0xB8;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 19);
 	ea = ctx.r[3] + 0xC0;
-	ctx.f[20].u64 = ld64(base, ea);
+	ctx.f[20].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0xC8;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 20);
 	ea = ctx.r[3] + 0xD0;
-	ctx.f[21].u64 = ld64(base, ea);
+	ctx.f[21].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0xD8;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 21);
 	ea = ctx.r[3] + 0xE0;
-	ctx.f[22].u64 = ld64(base, ea);
+	ctx.f[22].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0xE8;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 22);
 	ea = ctx.r[3] + 0xF0;
-	ctx.f[23].u64 = ld64(base, ea);
+	ctx.f[23].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0xF8;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 23);
 	ea = ctx.r[3] + 0x100;
-	ctx.f[24].u64 = ld64(base, ea);
+	ctx.f[24].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x108;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 24);
 	ea = ctx.r[3] + 0x110;
-	ctx.f[25].u64 = ld64(base, ea);
+	ctx.f[25].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x118;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 25);
 	ea = ctx.r[3] + 0x120;
-	ctx.f[26].u64 = ld64(base, ea);
+	ctx.f[26].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x128;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 26);
 	ea = ctx.r[3] + 0x130;
-	ctx.f[27].u64 = ld64(base, ea);
+	ctx.f[27].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x138;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 27);
 	ea = ctx.r[3] + 0x140;
-	ctx.f[28].u64 = ld64(base, ea);
+	ctx.f[28].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x148;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 28);
 	ea = ctx.r[3] + 0x150;
-	ctx.f[29].u64 = ld64(base, ea);
+	ctx.f[29].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x158;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 29);
 	ea = ctx.r[3] + 0x160;
-	ctx.f[30].u64 = ld64(base, ea);
+	ctx.f[30].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x168;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 30);
 	ea = ctx.r[3] + 0x170;
-	ctx.f[31].u64 = ld64(base, ea);
+	ctx.f[31].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x178;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 31);
 	ea = ctx.r[3] + 0x180;
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	PPC_CMPS(0, (int32_t)ctx.r[4], 0);
 	ctx.r[3] = ctx.r[4];
 	ppc_mtfsf(ctx, 0xFF, (uint32_t)ctx.f[0].u64);
@@ -6332,7 +6332,7 @@ loc_EC:
 	ctx.r[11] = ctx.r[8] + ctx.r[9];
 	ctx.r[0] = ctx.r[6] + 0x1;
 	ea = ctx.r[11] + 0x8;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ctx.r[10] = ppc_rotl32(ctx.r[0], 4) & 0xFFFFFFF0;
 	ea = ctx.r[29] + 0x8;
 	stf32(base, ea, (float)ctx.f[0].f64);
@@ -6340,7 +6340,7 @@ loc_EC:
 	ctx.r[0] = ctx.r[6] + 0x2;
 	ctx.r[10] = ctx.r[6] + 0x6;
 	ea = ctx.r[11] + 0xC;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ctx.r[31] = ppc_rotl32(ctx.r[0], 4) & 0xFFFFFFF0;
 	ea = ctx.r[29] + 0xC;
 	stf32(base, ea, (float)ctx.f[0].f64);
@@ -6348,7 +6348,7 @@ loc_EC:
 	ctx.r[30] = ppc_rotl32(ctx.r[0], 4) & 0xFFFFFFF0;
 	ctx.r[10] = ppc_rotl32(ctx.r[10], 4) & 0xFFFFFFF0;
 	ea = ctx.r[8] + ctx.r[9];
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	ctx.r[0] = ctx.r[6] + 0x4;
 	ea = ctx.r[29];
 	st64(base, ea, ctx.f[0].u64);
@@ -6356,7 +6356,7 @@ loc_EC:
 	ctx.r[0] = ctx.r[6] + 0x5;
 	ctx.r[31] = ctx.r[8] + ctx.r[31];
 	ea = ctx.r[28] + 0x8;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ctx.r[11] = ppc_rotl32(ctx.r[0], 4) & 0xFFFFFFF0;
 	ea = ctx.r[29] + 0x18;
 	stf32(base, ea, (float)ctx.f[0].f64);
@@ -6364,7 +6364,7 @@ loc_EC:
 	ctx.r[0] = ppc_rotl32(ctx.r[0], 4) & 0xFFFFFFF0;
 	ctx.r[30] = ctx.r[8] + ctx.r[30];
 	ea = ctx.r[28] + 0xC;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ctx.r[12] = ctx.r[8] + ctx.r[12];
 	ea = ctx.r[29] + 0x1C;
 	stf32(base, ea, (float)ctx.f[0].f64);
@@ -6372,82 +6372,82 @@ loc_EC:
 	ctx.r[10] = ctx.r[8] + ctx.r[10];
 	ctx.r[27] = ctx.r[8] + ctx.r[0];
 	ea = ctx.r[28];
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	ctx.r[6] = ctx.r[6] + 0x8;
 	ea = ctx.r[29] + 0x10;
 	st64(base, ea, ctx.f[0].u64);
 	ctx.r[9] = ctx.r[9] + 0x80;
 	ctx.r[5] = ctx.r[5] + 0x8;
 	ea = ctx.r[31] + 0x8;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[29] + 0x28;
 	stf32(base, ea, (float)ctx.f[0].f64);
 	ea = ctx.r[31] + 0xC;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[29] + 0x2C;
 	stf32(base, ea, (float)ctx.f[0].f64);
 	ea = ctx.r[31];
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	ea = ctx.r[29] + 0x20;
 	st64(base, ea, ctx.f[0].u64);
 	ea = ctx.r[30] + 0x8;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[29] + 0x38;
 	stf32(base, ea, (float)ctx.f[0].f64);
 	ea = ctx.r[30] + 0xC;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[29] + 0x3C;
 	stf32(base, ea, (float)ctx.f[0].f64);
 	ea = ctx.r[30];
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	ea = ctx.r[29] + 0x30;
 	st64(base, ea, ctx.f[0].u64);
 	ea = ctx.r[12] + 0x8;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[29] + 0x48;
 	stf32(base, ea, (float)ctx.f[0].f64);
 	ea = ctx.r[12] + 0xC;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[29] + 0x4C;
 	stf32(base, ea, (float)ctx.f[0].f64);
 	ea = ctx.r[12];
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	ea = ctx.r[29] + 0x40;
 	st64(base, ea, ctx.f[0].u64);
 	ea = ctx.r[11] + 0x8;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[29] + 0x58;
 	stf32(base, ea, (float)ctx.f[0].f64);
 	ea = ctx.r[11] + 0xC;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[29] + 0x5C;
 	stf32(base, ea, (float)ctx.f[0].f64);
 	ea = ctx.r[11];
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	ea = ctx.r[29] + 0x50;
 	st64(base, ea, ctx.f[0].u64);
 	ea = ctx.r[10] + 0x8;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[29] + 0x68;
 	stf32(base, ea, (float)ctx.f[0].f64);
 	ea = ctx.r[10] + 0xC;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[29] + 0x6C;
 	stf32(base, ea, (float)ctx.f[0].f64);
 	ea = ctx.r[10];
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	ea = ctx.r[29] + 0x60;
 	st64(base, ea, ctx.f[0].u64);
 	ea = ctx.r[27] + 0x8;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[29] + 0x78;
 	stf32(base, ea, (float)ctx.f[0].f64);
 	ea = ctx.r[27] + 0xC;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[29] + 0x7C;
 	stf32(base, ea, (float)ctx.f[0].f64);
 	ea = ctx.r[8] + ctx.r[0];
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	ea = ctx.r[29] + 0x70;
 	st64(base, ea, ctx.f[0].u64);
 	ctx.r[29] = ctx.r[29] + 0x80;
@@ -6463,15 +6463,15 @@ loc_218:
 	if (!ctx.cr[0]) { goto loc_3C0; }
 loc_238:
 	ea = ctx.r[9] + 0x8;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[6] + 0x8;
 	stf32(base, ea, (float)ctx.f[0].f64);
 	ea = ctx.r[9] + 0xC;
-	{ double v_ = (double)ldf32(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
+	{ double v_ = (double)ldf32n(base, ea); ctx.f[0].f64 = v_; ctx.f[0].ps1 = v_; }
 	ea = ctx.r[6] + 0xC;
 	stf32(base, ea, (float)ctx.f[0].f64);
 	ea = ctx.r[9];
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	ctx.r[9] = ctx.r[9] + 0x10;
 	ea = ctx.r[6];
 	st64(base, ea, ctx.f[0].u64);
@@ -6527,7 +6527,7 @@ loc_2DC:
 	if (!ctx.cr[0]) { goto loc_38C; }
 loc_300:
 	ea = ctx.r[8] + ctx.r[9];
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	ctx.r[0] = ctx.r[6] + 0x1;
 	ea = ctx.r[31];
 	st64(base, ea, ctx.f[0].u64);
@@ -6535,7 +6535,7 @@ loc_300:
 	ctx.r[0] = ctx.r[6] + 0x2;
 	ctx.r[30] = ctx.r[6] + 0x3;
 	ea = ctx.r[8] + ctx.r[10];
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	ctx.r[12] = ctx.r[6] + 0x4;
 	ea = ctx.r[31] + 0x10;
 	st64(base, ea, ctx.f[0].u64);
@@ -6543,7 +6543,7 @@ loc_300:
 	ctx.r[11] = ctx.r[6] + 0x5;
 	ctx.r[10] = ctx.r[6] + 0x6;
 	ea = ctx.r[8] + ctx.r[0];
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	ctx.r[0] = ctx.r[6] + 0x7;
 	ea = ctx.r[31] + 0x20;
 	st64(base, ea, ctx.f[0].u64);
@@ -6551,7 +6551,7 @@ loc_300:
 	ctx.r[12] = ppc_rotl32(ctx.r[12], 3) & 0xFFFFFFF8;
 	ctx.r[11] = ppc_rotl32(ctx.r[11], 3) & 0xFFFFFFF8;
 	ea = ctx.r[8] + ctx.r[30];
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	ctx.r[10] = ppc_rotl32(ctx.r[10], 3) & 0xFFFFFFF8;
 	ea = ctx.r[31] + 0x30;
 	st64(base, ea, ctx.f[0].u64);
@@ -6559,20 +6559,20 @@ loc_300:
 	ctx.r[6] = ctx.r[6] + 0x8;
 	ctx.r[9] = ctx.r[9] + 0x40;
 	ea = ctx.r[8] + ctx.r[12];
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	ctx.r[5] = ctx.r[5] + 0x8;
 	ea = ctx.r[31] + 0x40;
 	st64(base, ea, ctx.f[0].u64);
 	ea = ctx.r[8] + ctx.r[11];
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	ea = ctx.r[31] + 0x50;
 	st64(base, ea, ctx.f[0].u64);
 	ea = ctx.r[8] + ctx.r[10];
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	ea = ctx.r[31] + 0x60;
 	st64(base, ea, ctx.f[0].u64);
 	ea = ctx.r[8] + ctx.r[0];
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	ea = ctx.r[31] + 0x70;
 	st64(base, ea, ctx.f[0].u64);
 	ctx.r[31] = ctx.r[31] + 0x80;
@@ -6588,7 +6588,7 @@ loc_38C:
 	if (!ctx.cr[0]) { goto loc_3C0; }
 loc_3AC:
 	ea = ctx.r[9];
-	ctx.f[0].u64 = ld64(base, ea);
+	ctx.f[0].u64 = ld64n(base, ea);
 	ctx.r[9] = ctx.r[9] + 0x8;
 	ea = ctx.r[6];
 	st64(base, ea, ctx.f[0].u64);
@@ -7521,92 +7521,92 @@ PPC_GEN_FUNC(fn_803720D8) {
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 14);
 	ea = ctx.r[3] + 0xE0;
-	ctx.f[14].u64 = ld64(base, ea);
+	ctx.f[14].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0xF8;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 15);
 	ea = ctx.r[3] + 0xF0;
-	ctx.f[15].u64 = ld64(base, ea);
+	ctx.f[15].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x108;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 16);
 	ea = ctx.r[3] + 0x100;
-	ctx.f[16].u64 = ld64(base, ea);
+	ctx.f[16].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x118;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 17);
 	ea = ctx.r[3] + 0x110;
-	ctx.f[17].u64 = ld64(base, ea);
+	ctx.f[17].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x128;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 18);
 	ea = ctx.r[3] + 0x120;
-	ctx.f[18].u64 = ld64(base, ea);
+	ctx.f[18].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x138;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 19);
 	ea = ctx.r[3] + 0x130;
-	ctx.f[19].u64 = ld64(base, ea);
+	ctx.f[19].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x148;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 20);
 	ea = ctx.r[3] + 0x140;
-	ctx.f[20].u64 = ld64(base, ea);
+	ctx.f[20].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x158;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 21);
 	ea = ctx.r[3] + 0x150;
-	ctx.f[21].u64 = ld64(base, ea);
+	ctx.f[21].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x168;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 22);
 	ea = ctx.r[3] + 0x160;
-	ctx.f[22].u64 = ld64(base, ea);
+	ctx.f[22].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x178;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 23);
 	ea = ctx.r[3] + 0x170;
-	ctx.f[23].u64 = ld64(base, ea);
+	ctx.f[23].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x188;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 24);
 	ea = ctx.r[3] + 0x180;
-	ctx.f[24].u64 = ld64(base, ea);
+	ctx.f[24].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x198;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 25);
 	ea = ctx.r[3] + 0x190;
-	ctx.f[25].u64 = ld64(base, ea);
+	ctx.f[25].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x1A8;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 26);
 	ea = ctx.r[3] + 0x1A0;
-	ctx.f[26].u64 = ld64(base, ea);
+	ctx.f[26].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x1B8;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 27);
 	ea = ctx.r[3] + 0x1B0;
-	ctx.f[27].u64 = ld64(base, ea);
+	ctx.f[27].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x1C8;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 28);
 	ea = ctx.r[3] + 0x1C0;
-	ctx.f[28].u64 = ld64(base, ea);
+	ctx.f[28].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x1D8;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 29);
 	ea = ctx.r[3] + 0x1D0;
-	ctx.f[29].u64 = ld64(base, ea);
+	ctx.f[29].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x1E8;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 30);
 	ea = ctx.r[3] + 0x1E0;
-	ctx.f[30].u64 = ld64(base, ea);
+	ctx.f[30].u64 = ld64n(base, ea);
 	ctx.r[7] = ctx.r[3] + 0x1F8;
 	ea = ctx.r[7];
 	ppc_psq_load(ctx, base, ea, 0, 0, 31);
 	ea = ctx.r[3] + 0x1F0;
-	ctx.f[31].u64 = ld64(base, ea);
+	ctx.f[31].u64 = ld64n(base, ea);
 	ctx.lr = ctx.r[8];
 	ea = ctx.r[3] + 0x28C;
 	ctx.r[1] = ld32(base, ea);
@@ -8090,92 +8090,92 @@ PPC_GEN_FUNC(fn_803725E4) {
 	st32n(base, ea + 68, ctx.r[30]);
 	st32n(base, ea + 72, ctx.r[31]);
 	ea = ctx.r[1] + 0xF8;
-	st64(base, ea, ctx.f[14].u64);
+	st64n(base, ea, ctx.f[14].u64);
 	ctx.r[3] = ctx.r[1] + 0x100;
 	ea = ctx.r[3];
 	ppc_psq_store(ctx, base, ea, 0, 0, 14);
 	ea = ctx.r[1] + 0x108;
-	st64(base, ea, ctx.f[15].u64);
+	st64n(base, ea, ctx.f[15].u64);
 	ctx.r[3] = ctx.r[1] + 0x110;
 	ea = ctx.r[3];
 	ppc_psq_store(ctx, base, ea, 0, 0, 15);
 	ea = ctx.r[1] + 0x118;
-	st64(base, ea, ctx.f[16].u64);
+	st64n(base, ea, ctx.f[16].u64);
 	ctx.r[3] = ctx.r[1] + 0x120;
 	ea = ctx.r[3];
 	ppc_psq_store(ctx, base, ea, 0, 0, 16);
 	ea = ctx.r[1] + 0x128;
-	st64(base, ea, ctx.f[17].u64);
+	st64n(base, ea, ctx.f[17].u64);
 	ctx.r[3] = ctx.r[1] + 0x130;
 	ea = ctx.r[3];
 	ppc_psq_store(ctx, base, ea, 0, 0, 17);
 	ea = ctx.r[1] + 0x138;
-	st64(base, ea, ctx.f[18].u64);
+	st64n(base, ea, ctx.f[18].u64);
 	ctx.r[3] = ctx.r[1] + 0x140;
 	ea = ctx.r[3];
 	ppc_psq_store(ctx, base, ea, 0, 0, 18);
 	ea = ctx.r[1] + 0x148;
-	st64(base, ea, ctx.f[19].u64);
+	st64n(base, ea, ctx.f[19].u64);
 	ctx.r[3] = ctx.r[1] + 0x150;
 	ea = ctx.r[3];
 	ppc_psq_store(ctx, base, ea, 0, 0, 19);
 	ea = ctx.r[1] + 0x158;
-	st64(base, ea, ctx.f[20].u64);
+	st64n(base, ea, ctx.f[20].u64);
 	ctx.r[3] = ctx.r[1] + 0x160;
 	ea = ctx.r[3];
 	ppc_psq_store(ctx, base, ea, 0, 0, 20);
 	ea = ctx.r[1] + 0x168;
-	st64(base, ea, ctx.f[21].u64);
+	st64n(base, ea, ctx.f[21].u64);
 	ctx.r[3] = ctx.r[1] + 0x170;
 	ea = ctx.r[3];
 	ppc_psq_store(ctx, base, ea, 0, 0, 21);
 	ea = ctx.r[1] + 0x178;
-	st64(base, ea, ctx.f[22].u64);
+	st64n(base, ea, ctx.f[22].u64);
 	ctx.r[3] = ctx.r[1] + 0x180;
 	ea = ctx.r[3];
 	ppc_psq_store(ctx, base, ea, 0, 0, 22);
 	ea = ctx.r[1] + 0x188;
-	st64(base, ea, ctx.f[23].u64);
+	st64n(base, ea, ctx.f[23].u64);
 	ctx.r[3] = ctx.r[1] + 0x190;
 	ea = ctx.r[3];
 	ppc_psq_store(ctx, base, ea, 0, 0, 23);
 	ea = ctx.r[1] + 0x198;
-	st64(base, ea, ctx.f[24].u64);
+	st64n(base, ea, ctx.f[24].u64);
 	ctx.r[3] = ctx.r[1] + 0x1A0;
 	ea = ctx.r[3];
 	ppc_psq_store(ctx, base, ea, 0, 0, 24);
 	ea = ctx.r[1] + 0x1A8;
-	st64(base, ea, ctx.f[25].u64);
+	st64n(base, ea, ctx.f[25].u64);
 	ctx.r[3] = ctx.r[1] + 0x1B0;
 	ea = ctx.r[3];
 	ppc_psq_store(ctx, base, ea, 0, 0, 25);
 	ea = ctx.r[1] + 0x1B8;
-	st64(base, ea, ctx.f[26].u64);
+	st64n(base, ea, ctx.f[26].u64);
 	ctx.r[3] = ctx.r[1] + 0x1C0;
 	ea = ctx.r[3];
 	ppc_psq_store(ctx, base, ea, 0, 0, 26);
 	ea = ctx.r[1] + 0x1C8;
-	st64(base, ea, ctx.f[27].u64);
+	st64n(base, ea, ctx.f[27].u64);
 	ctx.r[3] = ctx.r[1] + 0x1D0;
 	ea = ctx.r[3];
 	ppc_psq_store(ctx, base, ea, 0, 0, 27);
 	ea = ctx.r[1] + 0x1D8;
-	st64(base, ea, ctx.f[28].u64);
+	st64n(base, ea, ctx.f[28].u64);
 	ctx.r[3] = ctx.r[1] + 0x1E0;
 	ea = ctx.r[3];
 	ppc_psq_store(ctx, base, ea, 0, 0, 28);
 	ea = ctx.r[1] + 0x1E8;
-	st64(base, ea, ctx.f[29].u64);
+	st64n(base, ea, ctx.f[29].u64);
 	ctx.r[3] = ctx.r[1] + 0x1F0;
 	ea = ctx.r[3];
 	ppc_psq_store(ctx, base, ea, 0, 0, 29);
 	ea = ctx.r[1] + 0x1F8;
-	st64(base, ea, ctx.f[30].u64);
+	st64n(base, ea, ctx.f[30].u64);
 	ctx.r[3] = ctx.r[1] + 0x200;
 	ea = ctx.r[3];
 	ppc_psq_store(ctx, base, ea, 0, 0, 30);
 	ea = ctx.r[1] + 0x208;
-	st64(base, ea, ctx.f[31].u64);
+	st64n(base, ea, ctx.f[31].u64);
 	ctx.r[3] = ctx.r[1] + 0x210;
 	ea = ctx.r[3];
 	ppc_psq_store(ctx, base, ea, 0, 0, 31);
