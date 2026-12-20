@@ -2,6 +2,7 @@
 #include "threads.h"
 #include "../cpu/cpu.h"
 #include "../env.h"
+#include "../hw/hw.h"
 #include "../log.h"
 #include "../platform/platform.h"
 
@@ -106,17 +107,56 @@ void Sched_WakeIdle()
         s_idleWake->Set();
 }
 
+const char* const g_schedIdleCauseNames[IDLE_CAUSE_COUNT] = {
+    "gx_finish", "gx_token", "vi", "audio", "disc", "ipc", "input", "other_pi", "alarm", "timeout",
+};
+static std::atomic<uint64_t> s_idleNs[IDLE_CAUSE_COUNT], s_idleN[IDLE_CAUSE_COUNT];
+
+static SchedIdleCause IdleCause()
+{
+    const uint32_t c = HW_PIPendingCauses();
+    if (c & INT_CAUSE_PE_FINISH) return IDLE_PE_FINISH;
+    if (c & INT_CAUSE_PE_TOKEN) return IDLE_PE_TOKEN;
+    if (c & INT_CAUSE_VI) return IDLE_VI;
+    if (c & (INT_CAUSE_DSP | INT_CAUSE_AI)) return IDLE_AUDIO;
+    if (c & INT_CAUSE_DI) return IDLE_DISC;
+    if (c & INT_CAUSE_WII_IPC) return IDLE_IPC;
+    if (c & (INT_CAUSE_SI | INT_CAUSE_EXI)) return IDLE_INPUT;
+    if (c) return IDLE_OTHER_PI;
+    return IDLE_ALARM;   // decrementer: OSAlarm (sleeps, timeouts)
+}
+
+void Sched_TakeIdleStats(uint64_t ns[IDLE_CAUSE_COUNT], uint64_t n[IDLE_CAUSE_COUNT])
+{
+    for (int i = 0; i < IDLE_CAUSE_COUNT; i++)
+    {
+        ns[i] = s_idleNs[i].exchange(0, std::memory_order_relaxed);
+        n[i] = s_idleN[i].exchange(0, std::memory_order_relaxed);
+    }
+}
+
 void Sched_IdleWait()
 {
     // Run anything already due; otherwise sleep until the timer thread or a
     // hardware completion signals us.
+    const uint64_t t0 = Platform_PerfCounter();
+    SchedIdleCause cause = IDLE_TIMEOUT;
     for (int spins = 0; spins < 1000; spins++)
     {
         Sched_RunDue();
         Irq_Update();
         if (g_ppcIrqPending)
-            return;
+        {
+            cause = IdleCause();
+            break;
+        }
         s_idleWake->Wait(2);
+    }
+    const uint64_t freq = Platform_PerfFrequency();
+    if (freq)
+    {
+        s_idleNs[cause].fetch_add((Platform_PerfCounter() - t0) * 1000000000ull / freq, std::memory_order_relaxed);
+        s_idleN[cause].fetch_add(1, std::memory_order_relaxed);
     }
 }
 

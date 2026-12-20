@@ -300,6 +300,11 @@ bool HW_PIInterruptPending()
     return (s_piCause & s_piMask & 0xFFFF) != 0;
 }
 
+uint32_t HW_PIPendingCauses()
+{
+    return s_piCause & s_piMask & 0xFFFF;
+}
+
 void PI_SetInterrupt(uint32_t cause, bool set)
 {
     if (set) s_piCause.fetch_or(cause);

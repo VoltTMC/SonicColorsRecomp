@@ -26,6 +26,8 @@ enum : uint32_t
 void HW_Init();
 bool HW_PIInterruptPending();
 void PI_SetInterrupt(uint32_t cause, bool set);
+// Raised and unmasked PI causes (INT_CAUSE_* bits), for the idle-wait report.
+uint32_t HW_PIPendingCauses();
 
 // Per-block register handlers. 16-bit blocks get read16/write16, 32-bit blocks
 // read32/write32; the dispatcher splits/merges accesses as needed.

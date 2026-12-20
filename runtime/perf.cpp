@@ -1,3 +1,4 @@
+#include "kernel/scheduler.h"
 #include "perf.h"
 #include "log.h"
 #include <ctime>
@@ -975,8 +976,22 @@ void Perf_LogStatus(double secs)
              Video_DisplayRefreshHz(), g_videoConfig.vsync ? "on" : "off",
              viMsPerGuest, viIters, viPostSkip, viPostRun, gxMs, gxCnt,
              Perf_GpuMsSmooth(), Perf_LastXfbDraws(), Platform_ProcessRssMb());
+    uint64_t idleNs[IDLE_CAUSE_COUNT], idleN[IDLE_CAUSE_COUNT];
+    Sched_TakeIdleStats(idleNs, idleN);
     if (guestN)
     {
+        // Guest idle: every guest thread blocked, split by the interrupt that ended it.
+        // gx_finish/gx_token: waiting on the GX thread (draw done / draw sync).
+        char idleBuf[512];
+        int len = 0;
+        uint64_t idleTot = 0;
+        for (int i = 0; i < IDLE_CAUSE_COUNT; i++) idleTot += idleNs[i];
+        for (int i = 0; i < IDLE_CAUSE_COUNT && len < (int)sizeof(idleBuf) - 64; i++)
+            if (idleN[i])
+                len += snprintf(idleBuf + len, sizeof(idleBuf) - len, " %s %.2f ms x%.2f",
+                                g_schedIdleCauseNames[i], idleNs[i] * 1e-6 / guestN, (double)idleN[i] / guestN);
+        idleBuf[len] = 0;
+        LOG_INFO("idle-wait: {:.2f} ms/frame |{}", idleTot * 1e-6 / guestN, idleBuf);
         // otherInWait is FrameLoopWait minus the VIGetRetraceCount equal-count spin.
         // On the heavy path the spin is 0 and otherInWait is the pad to the next
         // VI field: gap + in-wait lands on 3 fields (50 ms) once the gap passes 33.3 ms.
