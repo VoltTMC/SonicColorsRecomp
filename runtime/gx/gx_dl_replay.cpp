@@ -1,5 +1,6 @@
 // A177: display-list structured replay.
 #include "gx_dl_replay.h"
+#include "block_hash.h"
 #include "gfx_diag.h"
 #include "gfx_native.h"
 #include "gx_shadow.h"
@@ -938,26 +939,6 @@ uint64_t DrawPayloadHash(const uint8_t* p, const std::vector<Rec>& ir)
     return h ? h : 1;
 }
 
-uint64_t Fnv1a(const uint8_t* p, size_t n)
-{
-    uint64_t h = 14695981039346656037ull;
-    const uint8_t* end = p + n;
-    while (p + 8 <= end)
-    {
-        uint64_t w;
-        memcpy(&w, p, 8);
-        h ^= w;
-        h *= 0x100000001B3ull;
-        p += 8;
-    }
-    while (p < end)
-    {
-        h ^= *p++;
-        h *= 0x100000001B3ull;
-    }
-    return h;
-}
-
 uint32_t SlotFor(uint32_t addr, uint32_t size)
 {
     uint64_t x = ((uint64_t)addr << 32) ^ (uint64_t)size;
@@ -1682,7 +1663,7 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
     // indices live in those bytes. Skipping the hash drew the previous mesh.
 
     const uint64_t tHash = DlClock(timing);
-    const uint64_t hash = Fnv1a(p, size);
+    const uint64_t hash = HashBlock(p, size);   // ~1 KB lists; Fnv1a ran at ~4 GB/s
     DlAddNs(s_stats.hashNs, tHash);
     s_stats.hashBytes += size;
 
