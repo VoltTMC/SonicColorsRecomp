@@ -5777,12 +5777,33 @@ static void DoEFBCopy()
 // the end of each frame starts an asynchronous copy into staging textures; a frame
 // later it is mapped without waiting and kept as a native-resolution snapshot. Peeks
 // read the latest snapshot (one frame old) and never touch the GPU.
+// The snapshot stays mapped until the next one replaces it and each peek converts just
+// its own pixel: converting the whole 640x528 colour and depth every frame was about
+// 16% of the GX thread's CPU in stg110, for a game that reads a handful of pixels.
 static std::mutex s_peekMutex;
-static std::vector<uint32_t> s_peekDepth, s_peekColor;
 static std::atomic<int> s_peekIdleFrames{ 1000 };   // frames since the last peek
 static ID3D11Texture2D* s_peekStage[2][2];          // [slot][0 color, 1 depth]
 static bool s_peekPending[2];
 static int s_peekSlot = 0;
+struct PeekMap
+{
+    int slot = -1;   // staging slot held mapped, -1 none
+    const uint8_t* color = nullptr;
+    const uint8_t* depth = nullptr;
+    uint32_t colorPitch = 0, depthPitch = 0;
+    int scale = 1;
+};
+static PeekMap s_peekMap;   // under s_peekMutex
+
+// GX thread. Must run before a held slot is written or released.
+static void PeekUnmapHeld()
+{
+    std::lock_guard lk(s_peekMutex);
+    if (s_peekMap.slot < 0) return;
+    g_ctx->Unmap(s_peekStage[s_peekMap.slot][0], 0);
+    g_ctx->Unmap(s_peekStage[s_peekMap.slot][1], 0);
+    s_peekMap = PeekMap{};
+}
 
 static void ResizeEfb(int newScale)
 {
@@ -5808,6 +5829,7 @@ static void ResizeEfb(int newScale)
         s_efbIn[i].valid = false;
         s_efbIn[i].w = s_efbIn[i].h = 0;
     }
+    PeekUnmapHeld();
     for (int i = 0; i < 2; i++)
     {
         rel(s_peekStage[i][0]);
@@ -5883,25 +5905,18 @@ static bool PeekReadback(int slot)
         g_ctx->Unmap(s_peekStage[slot][0], 0);
         return false;
     }
+    std::lock_guard lk(s_peekMutex);
+    if (s_peekMap.slot >= 0)
     {
-        std::lock_guard lk(s_peekMutex);
-        s_peekDepth.resize(EFB_W * EFB_H);
-        s_peekColor.resize(EFB_W * EFB_H);
-        for (uint32_t y = 0; y < EFB_H; y++)
-        {
-            size_t sy = (size_t)(y * s_scale + s_scale / 2);
-            const uint32_t* crow = (const uint32_t*)((const uint8_t*)mc.pData + sy * mc.RowPitch);
-            const float* drow = (const float*)((const uint8_t*)md.pData + sy * md.RowPitch);
-            for (uint32_t x = 0; x < EFB_W; x++)
-            {
-                uint32_t sx = x * s_scale + s_scale / 2;
-                s_peekColor[y * EFB_W + x] = crow[sx];
-                s_peekDepth[y * EFB_W + x] = (uint32_t)std::clamp(drow[sx] * 16777216.0f, 0.0f, 16777215.0f);
-            }
-        }
+        g_ctx->Unmap(s_peekStage[s_peekMap.slot][0], 0);
+        g_ctx->Unmap(s_peekStage[s_peekMap.slot][1], 0);
     }
-    g_ctx->Unmap(s_peekStage[slot][0], 0);
-    g_ctx->Unmap(s_peekStage[slot][1], 0);
+    s_peekMap.slot = slot;
+    s_peekMap.color = (const uint8_t*)mc.pData;
+    s_peekMap.depth = (const uint8_t*)md.pData;
+    s_peekMap.colorPitch = mc.RowPitch;
+    s_peekMap.depthPitch = md.RowPitch;
+    s_peekMap.scale = s_scale;
     return true;
 }
 
@@ -5930,7 +5945,9 @@ static void EFBPeek_FrameEnd()
     Flush();
     int prev = s_peekSlot ^ 1;
     if (s_peekPending[prev] && PeekReadback(prev)) s_peekPending[prev] = false;
-    if (!s_peekPending[s_peekSlot])
+    // A slot still held mapped (its successor's readback was not ready) is skipped
+    // this frame; peeks keep reading it until a newer snapshot is mapped.
+    if (!s_peekPending[s_peekSlot] && s_peekMap.slot != s_peekSlot)
     {
         g_ctx->CopyResource(s_peekStage[s_peekSlot][0], s_efbColor);
         g_ctx->CopyResource(s_peekStage[s_peekSlot][1], s_efbDepth);
@@ -5947,9 +5964,17 @@ uint32_t EFB_Read32(uint32_t ea)
     if (x >= EFB_W || y >= EFB_H) return 0;
     bool depth = (ea & 0x00400000) != 0;
     std::lock_guard lk(s_peekMutex);
-    if (s_peekDepth.empty()) return depth ? 0x00FFFFFF : 0xFF000000;   // no snapshot yet
-    if (depth) return s_peekDepth[y * EFB_W + x];
-    uint32_t c = s_peekColor[y * EFB_W + x];   // R,G,B,A bytes
+    const PeekMap& m = s_peekMap;
+    if (m.slot < 0) return depth ? 0x00FFFFFF : 0xFF000000;   // no snapshot yet
+    const size_t sx = (size_t)x * m.scale + m.scale / 2, sy = (size_t)y * m.scale + m.scale / 2;
+    if (depth)
+    {
+        float d;
+        std::memcpy(&d, m.depth + sy * m.depthPitch + sx * 4, 4);
+        return (uint32_t)std::clamp(d * 16777216.0f, 0.0f, 16777215.0f);
+    }
+    uint32_t c;   // R,G,B,A bytes
+    std::memcpy(&c, m.color + sy * m.colorPitch + sx * 4, 4);
     uint32_t r = c & 0xFF, g = (c >> 8) & 0xFF, b = (c >> 16) & 0xFF, a = c >> 24;
     if (PixelFormat() != 1) a = 0xFF;
     return (a << 24) | (r << 16) | (g << 8) | b;
