@@ -5,8 +5,28 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <new>
+#include <utility>
 #include <string>
 #include <vector>
+
+// Leaves new elements uninitialised: a read buffer is overwritten by the read, and
+// zero-filling a multi-MB disc read first (twice, before) was wasted work.
+template <typename T>
+struct NoInitAllocator : std::allocator<T>
+{
+    template <typename U>
+    struct rebind { using other = NoInitAllocator<U>; };
+    NoInitAllocator() = default;
+    template <typename U>
+    NoInitAllocator(const NoInitAllocator<U>&) noexcept {}
+    template <typename U>
+    void construct(U* p) noexcept { ::new ((void*)p) U; }
+    template <typename U, typename... A>
+    void construct(U* p, A&&... a) { ::new ((void*)p) U(std::forward<A>(a)...); }
+};
+using AsyncIoBuffer = std::vector<uint8_t, NoInitAllocator<uint8_t>>;
 
 struct AsyncIoStats
 {
@@ -41,7 +61,8 @@ struct AsyncIoJob
     uint32_t replyAddr = 0;
     uint64_t readyTb = 0;
     std::string hostPath;           // HostFile only
-    std::vector<uint8_t> hostBuf;   // owned by request; filled by worker
+    AsyncIoBuffer hostBuf;          // owned by request; filled by worker; only the
+                                    // first bytesReturned bytes are defined
     uint32_t bytesReturned = 0;     // actual bytes read (may be < len at EOF)
     int result = 0;                 // 0 ok, <0 error
     bool cancel = false;

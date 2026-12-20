@@ -240,9 +240,16 @@ bool Disc_ReadPartition(uint64_t offset, uint32_t length, uint8_t* out)
     };
     std::vector<Slice> slices;
     std::vector<uint8_t> fstSnap;
+    // Bytes no file supplies (gaps between files, short reads) read as zero. Only those
+    // are cleared, after the reads: clearing the whole buffer first wrote every byte of a
+    // large load twice.
+    size_t done = 0;   // out[0, done) is final
+    auto fillTo = [&](size_t to) {
+        if (to > done) memset(out + done, 0, to - done);
+        done = std::max(done, to);
+    };
     {
         std::lock_guard<std::mutex> lk(s_mutex);
-        memset(out, 0, length);
         uint64_t end = offset + length;
         auto it = std::upper_bound(s_extents.begin(), s_extents.end(), offset,
                                    [](uint64_t v, const Extent& e) { return v < e.offset; });
@@ -271,6 +278,7 @@ bool Disc_ReadPartition(uint64_t offset, uint32_t length, uint8_t* out)
         if (slices.empty())
         {
             LOG_WARN("disc read {:x}+{:x} hits no file", offset, length);
+            memset(out, 0, length);
             return true;
         }
         // Snapshot FST bytes needed while locked.
@@ -283,12 +291,14 @@ bool Disc_ReadPartition(uint64_t offset, uint32_t length, uint8_t* out)
     }
 
     bool any = false;
-    for (auto& sl : slices)
+    for (auto& sl : slices)   // in disc order, not overlapping (sorted extents)
     {
+        fillTo(sl.outOff);
         if (sl.isFst)
         {
             if (sl.fstOff + sl.n > fstSnap.size()) continue;
             memcpy(out + sl.outOff, fstSnap.data() + sl.fstOff, sl.n);
+            done = std::max(done, sl.outOff + sl.n);
             any = true;
             continue;
         }
@@ -303,12 +313,15 @@ bool Disc_ReadPartition(uint64_t offset, uint32_t length, uint8_t* out)
         }
         FILE* f = GetFile(sl.path, sl.host);
         if (!f) continue;
-        HostIo_ReadAt(f, sl.hostOff, out + sl.outOff, sl.n);
+        const size_t got = std::min(HostIo_ReadAt(f, sl.hostOff, out + sl.outOff, sl.n), sl.n);
         HostIo_Release(f);
+        done = std::max(done, sl.outOff + got);
+        fillTo(sl.outOff + sl.n);   // a short read's tail
         if (sl.path.find("sonic2010_0.cpk") != std::string::npos)
             MusicMod_OnCpkHostRead(sl.path, sl.hostOff, (uint32_t)sl.n, out + sl.outOff);
         any = true;
     }
+    fillTo(length);
     if (!any)
         LOG_WARN("disc read {:x}+{:x} produced no data", offset, length);
     return true;
@@ -317,9 +330,9 @@ bool Disc_ReadPartition(uint64_t offset, uint32_t length, uint8_t* out)
 bool Disc_ReadRaw(uint64_t offset, uint32_t length, uint8_t* out)
 {
     FILE* f = nullptr;
+    memset(out, 0, length);
     {
         std::lock_guard<std::mutex> lk(s_mutex);
-        memset(out, 0, length);
         f = GetFile(s_rawPath, std::filesystem::path(s_rawPath));
     }
     if (!f) return false;

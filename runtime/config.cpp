@@ -1,6 +1,7 @@
 #include "config.h"
 #include "audio/audio_out.h"
 #include "gx/gfx_backend.h"
+#include "ios/fs_atomic.h"
 #include "log.h"
 #include "platform/platform.h"
 
@@ -13,6 +14,7 @@
 #include <ctime>
 #include <filesystem>
 #include <format>
+#include <mutex>
 #include <fstream>
 #include <sstream>
 #include <vector>
@@ -339,18 +341,9 @@ bool Config_SaveInputProfile(const std::string& name, std::string* outPath)
     fs::create_directories(dir, ec);
     if (ec) { LOG_WARN("config: cannot create {}: {}", dir.string(), ec.message()); return false; }
     fs::path dest = dir / (safe + ".ini");
-    fs::path tmp = dest;
-    tmp += ".tmp";
-    {
-        std::ofstream f(tmp);
-        if (!f) return false;
-        f << Config_InputProfileText(g_config);
-    }
-    if (!Platform_ReplaceFile(tmp.string(), dest.string()))
-    {
-        fs::remove(tmp, ec);
-        return false;
-    }
+    // Checked, synced write then rename: a full disk or power cut keeps the old profile.
+    const std::string text = Config_InputProfileText(g_config);
+    if (!Fs_WriteFileAtomic(dest, text.data(), text.size())) return false;
     if (outPath) *outPath = dest.string();
     LOG_INFO("config: saved input profile {}", dest.string());
     return true;
@@ -436,18 +429,9 @@ bool Config_SaveModProfile(const std::string& name, std::string* outPath)
     fs::create_directories(dir, ec);
     if (ec) { LOG_WARN("config: cannot create {}: {}", dir.string(), ec.message()); return false; }
     fs::path dest = dir / (safe + ".ini");
-    fs::path tmp = dest;
-    tmp += ".tmp";
-    {
-        std::ofstream f(tmp);
-        if (!f) return false;
-        f << Config_ModProfileText(g_config);
-    }
-    if (!Platform_ReplaceFile(tmp.string(), dest.string()))
-    {
-        fs::remove(tmp, ec);
-        return false;
-    }
+    // Checked, synced write then rename: a full disk or power cut keeps the old profile.
+    const std::string text = Config_ModProfileText(g_config);
+    if (!Fs_WriteFileAtomic(dest, text.data(), text.size())) return false;
     if (outPath) *outPath = dest.string();
     LOG_INFO("config: saved mod profile {}", dest.string());
     return true;
@@ -572,18 +556,9 @@ bool Config_SaveVideoProfile(const std::string& name, std::string* outPath)
     fs::create_directories(dir, ec);
     if (ec) { LOG_WARN("config: cannot create {}: {}", dir.string(), ec.message()); return false; }
     fs::path dest = dir / (safe + ".ini");
-    fs::path tmp = dest;
-    tmp += ".tmp";
-    {
-        std::ofstream f(tmp);
-        if (!f) return false;
-        f << Config_VideoProfileText(g_config);
-    }
-    if (!Platform_ReplaceFile(tmp.string(), dest.string()))
-    {
-        fs::remove(tmp, ec);
-        return false;
-    }
+    // Checked, synced write then rename: a full disk or power cut keeps the old profile.
+    const std::string text = Config_VideoProfileText(g_config);
+    if (!Fs_WriteFileAtomic(dest, text.data(), text.size())) return false;
     if (outPath) *outPath = dest.string();
     LOG_INFO("config: saved video profile {}", dest.string());
     return true;
@@ -606,14 +581,13 @@ bool Config_LoadVideoProfile(const std::string& name)
 bool Config_Save()
 {
     if (s_path.empty()) return false;
-    // write-then-rename so a crash never leaves a truncated file
-    std::string tmp = s_path + ".tmp";
-    FILE* f = fopen(tmp.c_str(), "wb");
-    if (!f) { LOG_WARN("config: cannot write {}", tmp); return false; }
-    std::string text = Config_Text(g_config);
-    bool ok = fwrite(text.data(), 1, text.size(), f) == text.size();
-    ok = fclose(f) == 0 && ok;
-    if (ok) ok = Platform_ReplaceFile(tmp, s_path);
+    // Called from more than one thread (closing the window saves its size on the window
+    // thread; the settings menu saves on the render thread). Both write the same .tmp file.
+    static std::mutex s_saveMu;
+    std::lock_guard lk(s_saveMu);
+    // Checked, synced write then rename: a crash, full disk or power cut keeps the old file.
+    const std::string text = Config_Text(g_config);
+    const bool ok = Fs_WriteFileAtomic(std::filesystem::path(s_path), text.data(), text.size());
     if (!ok) LOG_WARN("config: cannot save {}", s_path);
     return ok;
 }

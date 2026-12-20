@@ -9,10 +9,15 @@
 #include "../platform/platform.h"
 
 #include <algorithm>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
 #include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <atomic>
 #include <unordered_map>
 #include <vector>
 
@@ -20,12 +25,13 @@ namespace fs = std::filesystem;
 
 #define FOURCC(a, b, c, d) ((uint32_t)(uint8_t)(a) | ((uint32_t)(uint8_t)(b) << 8) | ((uint32_t)(uint8_t)(c) << 16) | ((uint32_t)(uint8_t)(d) << 24))
 
-// File-scope so HiRes_TickEvict / HiRes_LoadedCount can manage VRAM across long sessions.
+// File-scope so HiRes_EvictBefore / HiRes_LoadedCount can manage VRAM across long sessions.
 static std::unordered_map<std::string, fs::path> s_files;   // lowercase name -> file
 struct LoadedTex
 {
-    ID3D11ShaderResourceView* srv = nullptr;   // nullptr = failed load (negative cache)
+    ID3D11ShaderResourceView* srv = nullptr;   // nullptr = failed load (negative cache) or pending
     uint32_t lastFrame = 0;
+    bool pending = false;   // being read and decoded on the loader thread
 };
 static std::unordered_map<std::string, LoadedTex> s_loaded;
 static uint32_t s_hiresFrame = 1;
@@ -94,9 +100,28 @@ void Scan(const fs::path& dir)
     }
 }
 
-ID3D11ShaderResourceView* MakeTexture(uint32_t w, uint32_t h, DXGI_FORMAT fmt, const std::vector<std::vector<uint8_t>>& levels,
-                                      const std::vector<uint32_t>& pitches, bool genMips)
+// A replacement read and decoded on the loader thread, ready to upload.
+struct Decoded
 {
+    std::string name;
+    fs::path path;
+    bool mipmapped = false;   // request: generate mips (PNG)
+    bool ok = false;
+    uint32_t w = 0, h = 0;
+    DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
+    std::vector<std::vector<uint8_t>> levels;
+    std::vector<uint32_t> pitches;
+    bool genMips = false;
+};
+
+// Render thread only (device context).
+ID3D11ShaderResourceView* MakeTexture(const Decoded& d)
+{
+    const uint32_t w = d.w, h = d.h;
+    const DXGI_FORMAT fmt = d.fmt;
+    const auto& levels = d.levels;
+    const auto& pitches = d.pitches;
+    const bool genMips = d.genMips;
     D3D11_TEXTURE2D_DESC td{};
     td.Width = w;
     td.Height = h;
@@ -126,21 +151,23 @@ ID3D11ShaderResourceView* MakeTexture(uint32_t w, uint32_t h, DXGI_FORMAT fmt, c
     return srv;
 }
 
-ID3D11ShaderResourceView* LoadPNG(const fs::path& path, bool mipmapped)
+bool DecodePNG(Decoded& o)
 {
-    uint32_t w = 0, h = 0;
-    std::vector<std::vector<uint8_t>> lv(1);
-    if (!Image_LoadPNG(path, w, h, lv[0])) return nullptr;
-    return MakeTexture(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, lv, { w * 4 }, mipmapped);
+    o.levels.assign(1, {});
+    if (!Image_LoadPNG(o.path, o.w, o.h, o.levels[0])) return false;
+    o.fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+    o.pitches = { o.w * 4 };
+    o.genMips = o.mipmapped;
+    return true;
 }
 
 // Minimal DDS reader: BC1/BC2/BC3/BC7 (FourCC or DX10 header) and RGBA8, with mips.
-ID3D11ShaderResourceView* LoadDDS(const fs::path& path)
+bool DecodeDDS(Decoded& o)
 {
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(o.path, std::ios::binary);
     std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    if (d.size() < 128 || memcmp(d.data(), "DDS ", 4) != 0) return nullptr;
-    auto u32 = [&](size_t o) { return Rd32(d.data() + o); };
+    if (d.size() < 128 || memcmp(d.data(), "DDS ", 4) != 0) return false;
+    auto u32 = [&](size_t off) { return Rd32(d.data() + off); };
     uint32_t h = u32(12), w = u32(16), mips = std::max(1u, u32(28));
     uint32_t pfFlags = u32(80), fourcc = u32(84), bpp = u32(88);
     size_t off = 128;
@@ -166,10 +193,8 @@ ID3D11ShaderResourceView* LoadDDS(const fs::path& path)
     case DXGI_FORMAT_BC2_UNORM: case DXGI_FORMAT_BC3_UNORM: case DXGI_FORMAT_BC7_UNORM: case DXGI_FORMAT_BC7_UNORM_SRGB:
     case DXGI_FORMAT_BC2_UNORM_SRGB: case DXGI_FORMAT_BC3_UNORM_SRGB: bc = true; blockBytes = 16; break;
     case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_B8G8R8A8_UNORM: case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: break;
-    default: return nullptr;
+    default: return false;
     }
-    std::vector<std::vector<uint8_t>> lv;
-    std::vector<uint32_t> pitches;
     uint32_t lw = w, lh = h;
     for (uint32_t i = 0; i < mips; i++)
     {
@@ -177,42 +202,153 @@ ID3D11ShaderResourceView* LoadDDS(const fs::path& path)
         uint32_t rows = bc ? std::max(1u, (lh + 3) / 4) : lh;
         size_t size = (size_t)pitch * rows;
         if (off + size > d.size()) break;
-        lv.emplace_back(d.begin() + off, d.begin() + off + size);
-        pitches.push_back(pitch);
+        o.levels.emplace_back(d.begin() + off, d.begin() + off + size);
+        o.pitches.push_back(pitch);
         off += size;
         lw = std::max(1u, lw / 2);
         lh = std::max(1u, lh / 2);
     }
-    if (lv.empty()) return nullptr;
-    return MakeTexture(w, h, fmt, lv, pitches, false);
+    if (o.levels.empty()) return false;
+    o.w = w;
+    o.h = h;
+    o.fmt = fmt;
+    o.genMips = false;
+    return true;
+}
+
+// ---------------------------------------------------------------- loader thread
+// Reading and decoding a replacement (a large PNG takes tens of ms) used to run on the
+// render thread the first time a texture was used: a hitch on entering an area or opening
+// a menu. Now the original texture is drawn until the replacement is ready (as Dolphin
+// does without prefetch); only the upload stays on the render thread.
+std::mutex s_qMu;
+std::condition_variable s_qCv;
+std::deque<Decoded> s_todo;   // waiting to be decoded
+std::vector<Decoded> s_done;  // decoded, waiting to be uploaded
+std::atomic<bool> s_anyDone{ false };
+bool s_threadsStarted = false;
+// Uploads per frame are capped: a burst of finished decodes uploaded (and mip-generated)
+// in one frame would stall it. The rest wait for the next frames. One texture is always
+// uploaded, however large.
+constexpr size_t kUploadBytesPerFrame = 16u << 20;
+size_t s_uploadedBytes = 0;   // this frame; render thread
+
+void LoaderThread()
+{
+    Image_Init();   // Windows: joins COM on this thread (WIC)
+    for (;;)
+    {
+        Decoded job;
+        {
+            std::unique_lock lk(s_qMu);
+            s_qCv.wait(lk, [] { return !s_todo.empty(); });
+            job = std::move(s_todo.front());
+            s_todo.pop_front();
+        }
+        const bool dds = Lower(job.path.extension().string()) == ".dds";
+        job.ok = dds ? DecodeDDS(job) : DecodePNG(job);
+        std::lock_guard lk(s_qMu);
+        s_done.push_back(std::move(job));
+        s_anyDone.store(true, std::memory_order_release);
+    }
+}
+
+void Queue(const std::string& name, const fs::path& path, bool mipmapped)
+{
+    std::lock_guard lk(s_qMu);
+    if (!s_threadsStarted)
+    {
+        // A few threads: an area with hundreds of replacements would otherwise show its
+        // originals for seconds. Not more: the render and game threads need their cores.
+        const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+        const unsigned n = std::clamp(hw / 4, 2u, 4u);
+        for (unsigned i = 0; i < n; i++) std::thread(LoaderThread).detach();
+        s_threadsStarted = true;
+    }
+    Decoded d;
+    d.name = name;
+    d.path = path;
+    d.mipmapped = mipmapped;
+    s_todo.push_back(std::move(d));
+    s_qCv.notify_one();
+}
+
+// Uploads finished replacements. Render thread.
+void Pump()
+{
+    if (!s_anyDone.load(std::memory_order_acquire)) return;
+    std::vector<Decoded> done;
+    {
+        std::lock_guard lk(s_qMu);
+        size_t n = 0;
+        for (; n < s_done.size(); n++)
+        {
+            size_t b = 0;
+            for (const auto& l : s_done[n].levels) b += l.size();
+            if (s_uploadedBytes && s_uploadedBytes + b > kUploadBytesPerFrame) break;
+            s_uploadedBytes += b;
+        }
+        if (!n) return;
+        done.assign(std::make_move_iterator(s_done.begin()), std::make_move_iterator(s_done.begin() + n));
+        s_done.erase(s_done.begin(), s_done.begin() + n);
+        s_anyDone.store(!s_done.empty(), std::memory_order_relaxed);
+    }
+    for (Decoded& d : done)
+    {
+        auto it = s_loaded.find(d.name);
+        if (it == s_loaded.end() || !it->second.pending) continue;   // evicted meanwhile
+        ID3D11ShaderResourceView* srv = d.ok ? MakeTexture(d) : nullptr;
+        if (!srv) LOG_WARN("texture pack: failed to load {}", d.path.string());
+        it->second.srv = srv;
+        it->second.pending = false;
+    }
 }
 }   // namespace
 
 size_t HiRes_LoadedCount() { return s_loaded.size(); }
 
-void HiRes_TickEvict(uint32_t frame)
+void HiRes_SetFrame(uint32_t frame)
 {
     s_hiresFrame = frame ? frame : 1;
-    if ((frame % 300u) != 0u) return;
-    constexpr uint32_t kAge = 1200;       // unused for ~20s at 60 XFB/s
+    s_uploadedBytes = 0;
+    Pump();
+}
+
+void HiRes_EvictBefore(uint32_t cutoff)
+{
     constexpr size_t kHardCap = 512;
-    for (auto it = s_loaded.begin(); it != s_loaded.end();)
+    if (cutoff)
     {
-        if (s_hiresFrame - it->second.lastFrame > kAge)
+        for (auto it = s_loaded.begin(); it != s_loaded.end();)
+        {
+            if (it->second.lastFrame < cutoff && !it->second.pending)
+            {
+                if (it->second.srv) it->second.srv->Release();
+                it = s_loaded.erase(it);
+            }
+            else
+                ++it;
+        }
+    }
+    if (s_loaded.size() <= kHardCap) return;
+    // One pass (see the renderer's texture cache cap). Pending loads are kept.
+    std::vector<uint32_t> frames;
+    for (auto& kv : s_loaded)
+        if (!kv.second.pending) frames.push_back(kv.second.lastFrame);
+    size_t drop = std::min(s_loaded.size() - kHardCap, frames.size());
+    if (!drop) return;
+    std::nth_element(frames.begin(), frames.begin() + (drop - 1), frames.end());
+    const uint32_t limit = frames[drop - 1];
+    for (auto it = s_loaded.begin(); it != s_loaded.end() && drop;)
+    {
+        if (!it->second.pending && it->second.lastFrame <= limit)
         {
             if (it->second.srv) it->second.srv->Release();
             it = s_loaded.erase(it);
+            drop--;
         }
         else
             ++it;
-    }
-    while (s_loaded.size() > kHardCap)
-    {
-        auto oldest = s_loaded.begin();
-        for (auto it = s_loaded.begin(); it != s_loaded.end(); ++it)
-            if (it->second.lastFrame < oldest->second.lastFrame) oldest = it;
-        if (oldest->second.srv) oldest->second.srv->Release();
-        s_loaded.erase(oldest);
     }
 }
 
@@ -282,8 +418,10 @@ static void MakeNames(const uint8_t* data, uint32_t dataSize, const uint8_t* tlu
 }
 
 ID3D11ShaderResourceView* HiRes_Find(const uint8_t* data, uint32_t dataSize, const uint8_t* tlut, uint32_t tlutSize,
-                                     uint32_t fmt, uint32_t w, uint32_t h, bool mipmapped)
+                                     uint32_t fmt, uint32_t w, uint32_t h, bool mipmapped, bool* pending)
 {
+    if (pending) *pending = false;
+    Pump();
     std::string names[2];
     MakeNames(data, dataSize, tlut, tlutSize, fmt, w, h, mipmapped, names);
     for (auto& n : names)
@@ -292,17 +430,18 @@ ID3D11ShaderResourceView* HiRes_Find(const uint8_t* data, uint32_t dataSize, con
         auto f = s_files.find(n);
         if (f == s_files.end()) continue;
         auto l = s_loaded.find(n);
-        ID3D11ShaderResourceView* srv;
-        if (l != s_loaded.end())
-            srv = l->second.srv;
-        else
+        if (l == s_loaded.end())
         {
-            bool dds = Lower(f->second.extension().string()) == ".dds";
-            srv = dds ? LoadDDS(f->second) : LoadPNG(f->second, mipmapped);
-            if (!srv) LOG_WARN("texture pack: failed to load {}", f->second.string());
-            l = s_loaded.emplace(n, LoadedTex{ srv, s_hiresFrame }).first;
+            l = s_loaded.emplace(n, LoadedTex{ nullptr, s_hiresFrame, true }).first;
+            Queue(n, f->second, mipmapped);
         }
         l->second.lastFrame = s_hiresFrame;
+        if (l->second.pending)
+        {
+            if (pending) *pending = true;
+            return nullptr;
+        }
+        ID3D11ShaderResourceView* srv = l->second.srv;
         if (srv) srv->AddRef();
         return srv;
     }

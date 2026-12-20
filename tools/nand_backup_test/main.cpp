@@ -85,6 +85,63 @@ int main()
         CHECK(!fs::exists(bak3, ec));
     }
 
+    // Only the save folders: music mods in the same root are neither backed up nor
+    // deleted by a restore, and a save being written (*.tmp) is skipped.
+    {
+        fs::path root = tmp / "mixed_root";
+        fs::create_directories(root / "title" / "data", ec);
+        fs::create_directories(root / "music_mods" / "pack", ec);
+        fs::create_directories(root / "tmp", ec);
+        { std::ofstream f(root / "title" / "data" / "game.sav"); f << "v1"; }
+        { std::ofstream f(root / "title" / "data" / "game.sav.tmp"); f << "half"; }
+        { std::ofstream f(root / "music_mods" / "pack" / "big.adx"); f << "music"; }
+        fs::path b;
+        CHECK(nand_backup::BackupTree(root, b, err));
+        CHECK(fs::exists(b / "title" / "data" / "game.sav"));
+        CHECK(!fs::exists(b / "title" / "data" / "game.sav.tmp", ec));
+        CHECK(!fs::exists(b / "music_mods", ec));
+        CHECK(!fs::exists(b / "tmp", ec));
+
+        { std::ofstream f(root / "title" / "data" / "game.sav"); f << "v2"; }
+        // An old-style backup that also holds music must not bring it back.
+        fs::create_directories(b / "music_mods" / "old", ec);
+        CHECK(nand_backup::RestoreTree(root, b, err));
+        std::ifstream in(root / "title" / "data" / "game.sav");
+        std::string v;
+        in >> v;
+        CHECK(v == "v1");
+        CHECK(fs::exists(root / "music_mods" / "pack" / "big.adx"));
+        CHECK(!fs::exists(root / "music_mods" / "old", ec));
+
+        // A root with only non-save folders has nothing to back up.
+        fs::path onlyMusic = tmp / "only_music";
+        fs::create_directories(onlyMusic / "music_mods", ec);
+        CHECK(!nand_backup::BackupTree(onlyMusic, ignored, err));
+    }
+
+    // A backup cut off mid-copy (the process exits without shutdown) stays ".partial":
+    // never listed, never restored, and removed by the next backup. Two backups in the
+    // same second get separate folders.
+    {
+        fs::path root = tmp / "partial_root";
+        fs::create_directories(root / "title", ec);
+        { std::ofstream f(root / "title" / "a.sav"); f << "x"; }
+        fs::path cut = root / "save_backups" / "29991231_235959.partial";
+        fs::create_directories(cut / "title", ec);
+        fs::path latest;
+        CHECK(!nand_backup::LatestBackupIn(root, latest));
+        CHECK(nand_backup::ListBackupsIn(root).empty());
+        CHECK(!nand_backup::RestoreTree(root, cut, err));
+        fs::path b1, b2;
+        CHECK(nand_backup::BackupTree(root, b1, err));
+        CHECK(nand_backup::BackupTree(root, b2, err));
+        CHECK(!fs::exists(cut, ec));
+        CHECK(b1 != b2);
+        CHECK(fs::exists(b1 / "title" / "a.sav") && fs::exists(b2 / "title" / "a.sav"));
+        CHECK(nand_backup::ListBackupsIn(root).size() == 2);
+        CHECK(nand_backup::LatestBackupIn(root, latest) && latest == b2);
+    }
+
     fs::remove_all(tmp, ec);
     if (g_fail)
     {

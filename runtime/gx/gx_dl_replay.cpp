@@ -1,5 +1,6 @@
 // A177: display-list structured replay.
 #include "gx_dl_replay.h"
+#include "gfx_diag.h"
 #include "gfx_native.h"
 #include "gx_shadow.h"
 #include "gx_state.h"
@@ -13,6 +14,8 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <format>
+#include <string>
 #include <vector>
 
 static uint32_t s_replayActiveAddr = 0;
@@ -118,8 +121,16 @@ struct Entry
     uint8_t noMesh = 0; // upload produced no buffers; do not try every frame
     uint64_t cheapHead = 0; // CurrentArrays stamp the GPU mesh was built from
     uint64_t seenHead = 0;
+    // Vertex format the IR's draw lengths were checked under (FormatDeps bits
+    // and FormatKey of those registers).
+    uint32_t fmtDeps = 0;
+    uint64_t fmtKey = 0;
     void* mesh = nullptr;
     std::vector<Rec> ir;
+    // The IR of the same bytes under the other vertex format, for a list the game
+    // draws under two formats of different sizes. Without it every switch recompiled
+    // the list and dropped its mesh. Only used after StructureHolds checks it.
+    std::vector<Rec> altIr;
 };
 
 void* MeshOf(Entry* e, uint32_t addr, uint32_t size)
@@ -146,7 +157,7 @@ bool MeshOn()
         const char* e = std::getenv("SCR_DL_MESH");
         s = (e && e[0] == '0') ? 0 : 1;
     }
-    return s != 0;
+    return s != 0 && !GfxDiag::Off(GfxDiag::kDlMeshOff);
 }
 
 uint64_t MixStamp(uint64_t h, uint64_t x)
@@ -1185,44 +1196,277 @@ uint64_t StampIR(const uint8_t* base, const std::vector<Rec>& ir, FirstDraw* fir
     return s_stampAcc;
 }
 
-// Command layout still matches the compiled IR. Payloads (vertices, BP, XF)
-// may differ; those are read from the current bytes on a live replay.
+// The current bytes, parsed the way Compile parses them, give the same commands
+// at the same offsets with the same lengths. Payloads (CP / XF / BP values and
+// vertices) may differ: RefreshIr and the live replay read those. Draw lengths
+// come from the vertex format in g_gx.cp and the list's own CP writes.
+//
+// Checking only that each compiled command was still in place missed a command
+// written into what had been NOP padding, a BP run that grew, and a draw whose
+// vertex size changed. The list's hash then named those bytes, so every later
+// call replayed a program that skipped or added commands RunCommands would not.
 bool StructureHolds(const uint8_t* p, uint32_t n, const std::vector<Rec>& ir)
 {
     if (ir.empty()) return false;
+    uint32_t cp[0x100];
+    std::memcpy(cp, g_gx.cp, sizeof(cp));
+    size_t k = 0;
+    auto take = [&](Kind kind, size_t off) -> const Rec* {
+        if (k >= ir.size() || ir[k].kind != kind || ir[k].off != off) return nullptr;
+        return &ir[k++];
+    };
+    VertexLayout lay{};
+    uint32_t clo = 0, chi = 0, ca = 0, cb = 0, cc = 0;
+    int cvat = -1;
+    size_t pos = 0;
+    while (pos < n)
+    {
+        const uint8_t* c = p + pos;
+        const size_t left = n - pos;
+        const uint8_t op = c[0];
+        if (op == 0x00)
+        {
+            size_t z = 1;
+            while (z < left && c[z] == 0) z++;
+            pos += z;
+            continue;
+        }
+        if (op == 0x08)
+        {
+            if (left < 6) return false;
+            const Rec* r = take(Kind::Cp, pos);
+            if (!r || r->cpReg != c[1]) return false;
+            cp[c[1]] = BE32(c + 2);
+            pos += 6;
+            continue;
+        }
+        if (op == 0x10)
+        {
+            if (left < 5) return false;
+            const uint32_t count = ((BE32(c + 1) >> 16) & 0xF) + 1;
+            const size_t need = 5 + 4 * (size_t)count;
+            if (left < need) return false;
+            const Rec* r = take(Kind::Xf, pos + 5);
+            if (!r || r->b != count) return false;
+            pos += need;
+            continue;
+        }
+        if (op == 0x20 || op == 0x28 || op == 0x30 || op == 0x38)
+        {
+            size_t run = 0;
+            do
+            {
+                if (left - run < 5) break;
+                const uint8_t rop = c[run];
+                if (rop != 0x20 && rop != 0x28 && rop != 0x30 && rop != 0x38) break;
+                const Rec* r = take(Kind::XfIdx, pos + run);
+                if (!r || r->op != rop) return false;
+                run += 5;
+            } while (run < left);
+            if (run == 0) return false;
+            pos += run;
+            continue;
+        }
+        if (op == 0x40)
+        {
+            if (left < 9) return false;
+            pos += 9;
+            continue;
+        }
+        if (op == 0x44 || op == 0x48)
+        {
+            pos += 1;
+            continue;
+        }
+        if (op == 0x61)
+        {
+            size_t run = 0;
+            do
+            {
+                if (left - run < 5) break;
+                if (c[run] != 0x61) break;
+                run += 5;
+            } while (run < left);
+            if (run == 0) return false;
+            const Rec* r = take(Kind::BpRun, pos);
+            if (!r || r->len != run) return false;
+            pos += run;
+            continue;
+        }
+        if (op & 0x80)
+        {
+            if (left < 3) return false;
+            const int vat = op & 7;
+            const uint32_t count = BE16(c + 1);
+            const uint32_t lo = cp[CP_VCD_LO], hi = cp[CP_VCD_HI];
+            const uint32_t va = cp[CP_VAT_A + vat], vb = cp[CP_VAT_B + vat], vc = cp[CP_VAT_C + vat];
+            if (cvat != vat || clo != lo || chi != hi || ca != va || cb != vb || cc != vc)
+            {
+                GX_ComputeLayoutFromWords(lo, hi, va, vb, vc, lay);
+                cvat = vat;
+                clo = lo;
+                chi = hi;
+                ca = va;
+                cb = vb;
+                cc = vc;
+            }
+            const size_t need = 3 + (size_t)count * lay.size;
+            if (left < need) return false;
+            if (count)
+            {
+                const Rec* r = take(Kind::Draw, pos + 3);
+                if (!r || r->op != op || r->a != count || r->len != need - 3) return false;
+            }
+            pos += need;
+            continue;
+        }
+        return false;
+    }
+    return k == ir.size();
+}
+
+// Format registers a draw sizes its vertices with. Bit 0 VCD low, bit 1 VCD
+// high, then VAT A/B/C of VAT n at bits 2 + 3n, 3 + 3n and 4 + 3n.
+int FormatBit(uint8_t reg)
+{
+    if (reg == CP_VCD_LO) return 0;
+    if (reg == CP_VCD_HI) return 1;
+    if (reg >= CP_VAT_A && reg < CP_VAT_A + 8) return 2 + 3 * (reg - CP_VAT_A);
+    if (reg >= CP_VAT_B && reg < CP_VAT_B + 8) return 3 + 3 * (reg - CP_VAT_B);
+    if (reg >= CP_VAT_C && reg < CP_VAT_C + 8) return 4 + 3 * (reg - CP_VAT_C);
+    return -1;
+}
+
+// The format registers the list's draws read from outside the list: those the
+// list does not write itself before the draw.
+uint32_t FormatDeps(const std::vector<Rec>& ir)
+{
+    uint32_t written = 0, deps = 0;
     for (const Rec& r : ir)
+    {
+        if (r.kind == Kind::Cp)
+        {
+            const int bit = FormatBit(r.cpReg);
+            if (bit >= 0) written |= 1u << bit;
+            continue;
+        }
+        if (r.kind != Kind::Draw) continue;
+        deps |= (3u | (7u << (2 + 3 * (r.vat & 7)))) & ~written;
+    }
+    return deps;
+}
+
+uint64_t FormatKey(uint32_t deps)
+{
+    uint64_t h = 14695981039346656037ull;
+    if (deps & 1u) h = MixStamp(h, g_gx.cp[CP_VCD_LO]);
+    if (deps & 2u) h = MixStamp(h, g_gx.cp[CP_VCD_HI]);
+    for (int v = 0; v < 8; v++)
+    {
+        const uint32_t b = deps >> (2 + 3 * v);
+        if (b & 1u) h = MixStamp(h, g_gx.cp[CP_VAT_A + v]);
+        if (b & 2u) h = MixStamp(h, g_gx.cp[CP_VAT_B + v]);
+        if (b & 4u) h = MixStamp(h, g_gx.cp[CP_VAT_C + v]);
+    }
+    return h;
+}
+
+// Call with g_gx.cp as it was when the IR was compiled or checked, before the
+// replay applies the list's own CP writes.
+void NoteFormat(Entry& e)
+{
+    e.fmtDeps = FormatDeps(e.ir);
+    e.fmtKey = FormatKey(e.fmtDeps);
+}
+
+bool SameRec(const Rec& a, const Rec& b)
+{
+    return a.kind == b.kind && a.op == b.op && a.cpReg == b.cpReg && a.vat == b.vat && a.prim == b.prim &&
+           a.a == b.a && a.b == b.b && a.off == b.off && a.len == b.len && a.bpWords == b.bpWords;
+}
+
+std::string DescribeRec(const Rec* r)
+{
+    if (!r) return "none";
+    static const char* kNames[] = { "?", "cp", "xf", "xf-idx", "bp", "draw" };
+    const int k = (int)r->kind < 6 ? (int)r->kind : 0;
+    std::string s = std::format("{} at +{} len {} a {:08x}", kNames[k], r->off, r->len, r->a);
+    if (r->kind == Kind::Cp) s += std::format(" reg {:02x}", r->cpReg);
+    if (r->kind == Kind::BpRun && !r->bpWords.empty()) s += std::format(" first {:08x}", r->bpWords[0]);
+    return s;
+}
+
+// SCR_DL_VERIFY=1: compile the list's current bytes before every cached replay
+// and log the first record the cached program does not match. A program that
+// matches is what RunCommands would run for these bytes and this format.
+thread_local std::vector<Rec> t_verify;
+void VerifyIr(uint32_t addr, uint32_t size, const uint8_t* p, const std::vector<Rec>& ir, const char* path)
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char* env = std::getenv("SCR_DL_VERIFY");
+        on = (env && env[0] == '1') ? 1 : 0;
+        if (on) LOG_INFO("dl-verify: on (SCR_DL_VERIFY=1), checking each cached display-list replay");
+    }
+    if (!on) return;
+    static uint32_t logs = 0;
+    static uint64_t checked = 0, bad = 0;
+    checked++;
+    if ((checked & 0xFFFFFu) == 0)
+        LOG_INFO("dl-verify: {} replays checked, {} did not match their list", checked, bad);
+    if (!Compile(p, size, t_verify))
+    {
+        bad++;
+        if (logs++ < 64)
+            LOG_WARN("dl-verify: {:08x}/{} {}: the list no longer parses, the cached program has {} records",
+                     addr, size, path, ir.size());
+        return;
+    }
+    const size_t n = std::max(ir.size(), t_verify.size());
+    for (size_t i = 0; i < n; i++)
+    {
+        const Rec* a = i < ir.size() ? &ir[i] : nullptr;
+        const Rec* b = i < t_verify.size() ? &t_verify[i] : nullptr;
+        if (a && b && SameRec(*a, *b)) continue;
+        bad++;
+        if (logs++ < 64)
+            LOG_WARN("dl-verify: {:08x}/{} {}: record {} differs (cached {} records, list {}): cached {}, list {}",
+                     addr, size, path, i, ir.size(), t_verify.size(), DescribeRec(a), DescribeRec(b));
+        return;
+    }
+}
+
+// Re-read every compiled payload from the current list bytes. The caller has
+// already checked StructureHolds, so each record still sits at the same offset
+// with the same opcode and length. An IR hit replays these words instead of the
+// list, so they must always match the bytes behind Entry::hash. Refreshing only
+// the CP values left stale BP words (TEV colours / konsts) and indexed-XF loads
+// in the IR, and objects drew black or tinted with the colours of the old bytes.
+void RefreshIr(const uint8_t* p, std::vector<Rec>& ir)
+{
+    for (Rec& r : ir)
     {
         switch (r.kind)
         {
         case Kind::Cp:
-            // The register value (matrix index, array base) changes without moving
-            // any later command. A VAT/VCD change that resizes a draw moves the
-            // following opcode, which the draw check rejects.
-            if ((size_t)r.off + 6 > n || p[r.off] != 0x08 || p[r.off + 1] != r.cpReg) return false;
+            r.a = BE32(p + r.off + 2);
             break;
         case Kind::Xf:
-        {
-            if (r.off < 5 || (size_t)r.off + r.len > n || p[r.off - 5] != 0x10) return false;
-            const uint32_t w = BE32(p + r.off - 4);
-            if ((((w >> 16) & 0xF) + 1) != r.b) return false;
+            r.a = BE32(p + r.off - 4) & 0xFFFF;
             break;
-        }
         case Kind::XfIdx:
-            if ((size_t)r.off + 5 > n || p[r.off] != r.op) return false;
+            r.a = BE32(p + r.off + 1);
             break;
         case Kind::BpRun:
-            if ((size_t)r.off + r.len > n || (r.len % 5) != 0) return false;
-            for (uint32_t i = 0; i < r.len; i += 5)
-                if (p[r.off + i] != 0x61) return false;
+            r.bpWords.resize(r.len / 5);
+            for (uint32_t i = 0; i < r.len / 5; i++)
+                r.bpWords[i] = BE32(p + r.off + 5 * i + 1);
             break;
         case Kind::Draw:
-            if (r.off < 3 || (size_t)r.off + r.len > n) return false;
-            if (p[r.off - 3] != r.op) return false;
-            if (BE16(p + r.off - 2) != (uint16_t)r.a) return false;
-            break;
+            break; // vertex bytes are always read live; count is checked by StructureHolds
         }
     }
-    return true;
 }
 
 void Replay(uint32_t dlAddr, const uint8_t* base, const std::vector<Rec>& ir, bool useGpu, bool fill, void* mesh,
@@ -1372,7 +1616,7 @@ bool GxDl_ReplayEnabled()
         else
             LOG_INFO("A177: DL_REPLAY=0 — CallDisplayList always RunCommands");
     }
-    return s_enabled != 0;
+    return s_enabled != 0 && !GfxDiag::Off(GfxDiag::kDlReplayOff);
 }
 
 static uint64_t MixBase(uint64_t h, uint32_t v)
@@ -1442,8 +1686,22 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
     DlAddNs(s_stats.hashNs, tHash);
     s_stats.hashBytes += size;
 
-    if (e && e->state == St::Ready && e->hash == hash)
+    // Compile sized each draw with the vertex format current then. Under a
+    // format of another size the same bytes split into other commands.
+    bool fmtOk = true;
+    if (e && e->state == St::Ready && e->hash == hash && e->fmtDeps)
     {
+        const uint64_t key = FormatKey(e->fmtDeps);
+        if (key != e->fmtKey)
+        {
+            fmtOk = StructureHolds(p, size, e->ir);
+            if (fmtOk) e->fmtKey = key;
+        }
+    }
+
+    if (e && e->state == St::Ready && e->hash == hash && fmtOk)
+    {
+        VerifyIr(addr, size, p, e->ir, "hit");
         e->lastUse = ++s_useGen;
         e->churn = 0;
         s_stats.hits++;
@@ -1633,12 +1891,12 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
         return true;
     }
 
-    if (e && e->state == St::Ready && e->hash != hash)
+    if (e && e->state == St::Ready && (e->hash != hash || !fmtOk))
     {
         // Same commands, new vertices or constants. Replaying the IR reads the
         // current bytes. Marking the list volatile made every later frame parse
         // it from scratch, which is the Aquarium Park stall.
-        if (e->churn < 3 && StructureHolds(p, size, e->ir))
+        if (fmtOk && e->churn < 3 && StructureHolds(p, size, e->ir))
         {
             e->hash = hash;
             e->trust = 0;
@@ -1648,8 +1906,11 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
             e->lastUse = ++s_useGen;
             s_stats.hits++;
             s_stats.reuse++;
-            for (Rec& r : e->ir)
-                if (r.kind == Kind::Cp) r.a = BE32(p + r.off + 2);
+            // e->hash now names these bytes, so the IR must hold their values
+            // for the next hit (which replays the IR, not the list).
+            RefreshIr(p, e->ir);
+            e->fmtKey = FormatKey(e->fmtDeps);
+            VerifyIr(addr, size, p, e->ir, "refresh");
             // Do not drop the mesh. Dropping it made the next hash match allocate
             // a new buffer, and Aquarium Park did that for thousands of lists a frame.
             e->drawHash = 0;
@@ -1665,6 +1926,36 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
                          s_stats.spanReplay, s_stats.spanWalk, s_stats.spanOverflow, s_stats.spanTape, s_stats.spanSeenMax);
             return true;
         }
+        // Same bytes under the other vertex format: the IR kept from it still fits.
+        if (!fmtOk && !e->altIr.empty() && StructureHolds(p, size, e->altIr))
+        {
+            std::swap(e->ir, e->altIr);
+            NoteFormat(*e);
+            e->largeOnly = IrHasSmallDraw(e->ir) ? 0 : 1;
+            e->noCp = IrHasCp(e->ir) ? 0 : 1;
+            e->trust = 0;
+            e->churn = 0;
+            e->unstable = 1;
+            e->noDraw = 0;
+            e->lastUse = ++s_useGen;
+            s_stats.hits++;
+            s_stats.reuse++;
+            // The kept IR holds the values of the bytes it was last checked against.
+            RefreshIr(p, e->ir);
+            VerifyIr(addr, size, p, e->ir, "format-swap");
+            // Keep the mesh object (as the payload refresh above does); the stamp of
+            // the new layout rebuilds its contents.
+            e->drawHash = 0;
+            e->haveVert = 0;
+            e->haveMtx = 0;
+            e->haveIndexKind = 0;
+            e->watchOk = 0;
+            DropSpans(*e);
+            const uint64_t tReplay = DlClock(timing);
+            Replay(addr, p, e->ir, false, false, nullptr, true);
+            DlAddNs(s_stats.replayNs, tReplay);
+            return true;
+        }
         // The command layout changed, so the old IR cannot be replayed. Parsing
         // the list from scratch on this path is the Aquarium Park stall: the
         // timed replay of a compiled program stays under a millisecond, and the
@@ -1678,6 +1969,9 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
         e->haveIndexKind = 0;
         e->watchOk = 0;
         DropSpans(*e);
+        // A format switch keeps the old IR for the switch back; new bytes make it stale.
+        if (!fmtOk) e->altIr = std::move(e->ir);
+        else e->altIr.clear();
         e->ir.clear();
         e->trust = 0;
         e->noDraw = 0;
@@ -1687,6 +1981,7 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
         if (Compile(p, size, learned))
         {
             e->ir = std::move(learned);
+            NoteFormat(*e);
             e->largeOnly = IrHasSmallDraw(e->ir) ? 0 : 1;
             e->noCp = IrHasCp(e->ir) ? 0 : 1;
             e->state = St::Ready;
@@ -1718,8 +2013,9 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
                 e->haveIndexKind = 0;
                 e->watchOk = 0;
                 e->ir = std::move(learned);
+                NoteFormat(*e);
                 e->largeOnly = IrHasSmallDraw(e->ir) ? 0 : 1;
-            e->noCp = IrHasCp(e->ir) ? 0 : 1;
+                e->noCp = IrHasCp(e->ir) ? 0 : 1;
                 e->hash = hash;
                 e->state = St::Ready;
                 e->trust = 0;
@@ -1751,6 +2047,7 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
             e->haveIndexKind = 0;
             e->watchOk = 0;
             e->ir = std::move(ir);
+            NoteFormat(*e);
             e->largeOnly = IrHasSmallDraw(e->ir) ? 0 : 1;
             e->noCp = IrHasCp(e->ir) ? 0 : 1;
             e->state = St::Ready;
@@ -1827,7 +2124,9 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
     slot->haveIndexKind = 0;
     slot->watchOk = 0;
     DropSpans(*slot);
+    slot->altIr.clear();
     slot->ir = std::move(ir);
+    NoteFormat(*slot);
     slot->largeOnly = IrHasSmallDraw(slot->ir) ? 0 : 1;
     slot->noCp = IrHasCp(slot->ir) ? 0 : 1;
     s_stats.compiles++;

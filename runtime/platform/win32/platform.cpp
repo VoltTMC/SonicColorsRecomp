@@ -336,6 +336,31 @@ uint64_t Platform_ProcessRssMb()
 
 void Platform_SleepMs(uint32_t ms) { Sleep(ms); }
 
+void Platform_SleepUs(uint32_t us)
+{
+    if (!us)
+    {
+        Sleep(0);
+        return;
+    }
+    // One timer per thread that sleeps this way (the guest thread's pacer).
+    thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                                       TIMER_ALL_ACCESS);
+    if (!timer)
+    {
+        Sleep(us >= 1000 ? us / 1000 : 0);
+        return;
+    }
+    LARGE_INTEGER due;
+    due.QuadPart = -(LONGLONG)us * 10;   // relative, 100 ns units
+    if (!SetWaitableTimerEx(timer, &due, 0, nullptr, nullptr, nullptr, 0))
+    {
+        Sleep(us >= 1000 ? us / 1000 : 0);
+        return;
+    }
+    WaitForSingleObject(timer, INFINITE);
+}
+
 // ---------------------------------------------------------------- threads
 void Thread_SetName(const char* name)
 {
@@ -382,6 +407,13 @@ void Platform_TimerWait(PlatformEvent& wake, uint64_t hns)
     }
     else
         WaitForSingleObject(wake.impl, (DWORD)std::max<uint64_t>(1, hns / 10000));
+}
+
+bool Platform_ProcessMemoryBarrier()
+{
+    // Vista+; Wine implements it too (membarrier or an equivalent IPI).
+    FlushProcessWriteBuffers();
+    return true;
 }
 
 // ---------------------------------------------------------------- memory

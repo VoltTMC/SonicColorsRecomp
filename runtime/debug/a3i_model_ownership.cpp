@@ -5,6 +5,7 @@
 #include "pose_capture.h"
 #include "a1b_pose_capture.h"
 #include "../game_addrs.h"
+#include "../gx/gfx_diag.h"
 #include "../kernel/memory.h"
 #include "../log.h"
 #include "../perf.h"
@@ -1037,7 +1038,7 @@ PPC_OVERRIDE(ScnMdlSimpleCalcWorld)
         hooks = (AnyOn() || A3j_AnyEnabled() || A3k_AnyEnabled() || PoseCapture_Enabled()) ? 1 : 0;
     if (!hooks)
     {
-        if (CalcWorldInputsStill(ctx))
+        if (!GfxDiag::Off(GfxDiag::kCalcWorldSkipOff) && CalcWorldInputsStill(ctx))
         {
             uint32_t vout = 0;
             WorldStill& slot = s_still[(ctx.r[3] >> 4) & 4095u];

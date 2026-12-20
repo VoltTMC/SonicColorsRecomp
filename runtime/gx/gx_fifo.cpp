@@ -683,9 +683,19 @@ static void CallDisplayList(uint32_t addr, uint32_t size)
 {
     s_curDL = addr;
     s_curDLSize = size;
+    const uint8_t* p = PhysPtr(addr);
+    // Address and size come straight from the command stream. A list that runs past
+    // MEM1 / MEM2 (a game bug, a list rewritten mid-parse) would fault in the hash or
+    // the parse; the GPU would read garbage there, so drawing nothing is the closest.
+    if (!size) return;
+    if (!HostBytesMapped(p, size))
+    {
+        static int n = 0;
+        if (n++ < 16) LOG_WARN("GX: display list {:08x} size {:x} is outside guest RAM, skipped", addr, size);
+        return;
+    }
     if (A2b_FifoCaptureEnabled() && !Render_ReplayIsolationActive())
         A2b_OnDisplayList(addr, size);
-    const uint8_t* p = PhysPtr(addr);
     ++s_dlDepth;
     // A177: hash-keyed IR replay — hit skips opcode parse; miss compiles then RunCommands.
     if (!GxDl_TryReplay(addr, size))
@@ -1066,6 +1076,13 @@ std::atomic<size_t> g_wordRingR{ 0 };        // consumed by the GPU
 #define s_ringW g_wordRingW
 #define s_ringR g_wordRingR
 static std::atomic<bool> s_gpuSleeping{ false };
+// The GX thread's sleep check and the producers' wake check form a store-then-load
+// pair on each side (Dekker). Each side needs a full fence between its store and its
+// load, or both can read the other's old value and the GX thread sleeps on queued work.
+// With an OS process barrier the GX thread pays for both sides right before it sleeps,
+// and the producers, which publish every 32 bytes, need only a compiler barrier.
+static bool s_asymBarrier = false;   // set before the GX thread starts, then read-only
+static constexpr uint32_t kGpuIdleWaitMs = 20;
 static std::atomic<int> s_cpuWaiting{ 0 };      // CPU blocked on s_cpuWake
 static PlatformEvent* s_gpuWake;
 static PlatformEvent* s_cpuWake;
@@ -1187,8 +1204,15 @@ static void GpuThread()
             {
                 s_gpuSleeping.store(true);
                 // Recheck after publishing sleep flag so Publish/WakeGpu cannot race past us.
+                // The barrier makes every producer store made before it visible to the
+                // recheck; a producer that stores later sees the sleep flag and wakes us.
+                if (!s_asymBarrier || !Platform_ProcessMemoryBarrier())
+                    std::atomic_thread_fence(std::memory_order_seq_cst);
+                // Every producer wakes us (Publish, typed enqueue, ring full, SyncGPU), and
+                // with the barrier above no wake is lost, so the timeout is only a safety
+                // net. At 2 ms an idle GX thread woke, spun and slept 500 times a second.
                 if (s_ringW.load(std::memory_order_acquire) == r && !GfxNative_TypedReady(s_fifoDecodedW))
-                    s_gpuWake->Wait(2);
+                    s_gpuWake->Wait(kGpuIdleWaitMs);
                 s_gpuSleeping.store(false);
             }
             continue;
@@ -1219,15 +1243,20 @@ void GX_ReplayCommands(const uint8_t* data, size_t n)
 
 // A141: wake only if the GX thread has published that it is about to sleep.
 // PlatformEvent::Set locks a mutex; calling it on every 32-byte gather and every
-// typed BP/XF enqueue pegged both threads. The sleep flag is stored *before* the
-// GX thread re-checks ringW/typedReady (acquire), and this load is acquire, so:
+// typed BP/XF enqueue pegged both threads. The caller has just stored ringW or a
+// typed command; the GX thread stores its sleep flag, then re-checks those. Acquire
+// and release alone let each load pass the store before it (x86 store buffer), so
+// both could miss and the GX thread slept up to 2 ms on queued work. With a fence
+// between store and load on both sides (here a compiler barrier against the GX
+// thread's process barrier, see s_asymBarrier):
 //   - producer observes sleeping → Set (cannot miss the wait)
-//   - producer observes running → the GX thread's later acquire load of ringW/typed
-//     sees this publish and does not enter Wait
+//   - producer observes running → the GX thread's recheck sees this publish
 static inline void WakeGpuIfSleeping()
 {
     if (!s_threadStarted) return;
-    if (s_gpuSleeping.load(std::memory_order_acquire))
+    if (s_asymBarrier) std::atomic_signal_fence(std::memory_order_seq_cst);
+    else std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (s_gpuSleeping.load(std::memory_order_relaxed))
         s_gpuWake->Set();
 }
 
@@ -1414,6 +1443,8 @@ void GX_StartThread()
     s_ring = (uint8_t*)Platform_AllocPages(RING_SIZE);
     s_gpuWake = new PlatformEvent();
     s_cpuWake = new PlatformEvent();
+    // One barrier now both registers it (Linux) and tells whether the system has it.
+    s_asymBarrier = Platform_ProcessMemoryBarrier();
     s_threadStarted = true;
     std::thread(GpuThread).detach();
     LOG_INFO("GX: running on a separate thread");

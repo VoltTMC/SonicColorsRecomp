@@ -95,6 +95,40 @@ fi
 bin=$appdir/usr/bin
 chmod +x "$appdir/AppRun" "$bin/$APP"
 
+# Refuse binaries that only run on the build machine. On the CachyOS host, glibc's crt1.o marks
+# every executable as needing x86-64-v4 (AVX-512) and links against glibc 2.43+, so the AppImage
+# fails on most CPUs ("CPU ISA level is lower than required", exit 127) and on the Steam Deck
+# (glibc 2.41). v0.5.5 shipped like that. Release builds go through tools/build_linux_v3.sh
+# (Ubuntu 24.04 container). SCR_ALLOW_HOST_ELF=1 skips the check for a local-only AppImage.
+max_glibc=2.39
+check_portable() {
+    local bad=0 f isa need
+    command -v readelf >/dev/null && command -v objdump >/dev/null \
+        || { echo "error: readelf/objdump (binutils) needed to check the binaries" >&2; exit 1; }
+    while IFS= read -r -d '' f; do
+        head -c4 "$f" 2>/dev/null | grep -q $'\x7fELF' || continue
+        isa=$(readelf -nW "$f" 2>/dev/null | sed -n 's/.*x86 ISA needed: //p')
+        case "$isa" in
+            *v4*) echo "error: ${f#$appdir/} needs x86-64-v4 (AVX-512): $isa" >&2; bad=1 ;;
+        esac
+        need=$(objdump -T "$f" 2>/dev/null | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/GLIBC_//' | sort -uV | tail -1)
+        if [ -n "$need" ] && [ "$(printf '%s\n%s\n' "$need" "$max_glibc" | sort -V | tail -1)" != "$max_glibc" ]; then
+            echo "error: ${f#$appdir/} needs glibc $need (max $max_glibc)" >&2; bad=1
+        fi
+    done < <(find "$bin" -type f -print0)
+    if [ $bad = 1 ]; then
+        echo "error: this looks like a host build; build releases with tools/build_linux_v3.sh" >&2
+        echo "       (SCR_ALLOW_HOST_ELF=1 to package anyway for local use only)" >&2
+        exit 1
+    fi
+    echo "portability check: OK (no x86-64-v4, glibc <= $max_glibc)"
+}
+if [ "${SCR_ALLOW_HOST_ELF:-0}" = 1 ]; then
+    echo "warning: SCR_ALLOW_HOST_ELF=1, skipping the portability check; do not publish this AppImage" >&2
+else
+    check_portable
+fi
+
 # A3z: ship the full validated portable DXBC cache next to the binary.
 # Prefer explicit -c, then data/shadercache (tracked), then out/shadercache (dev).
 # Do not ship keys-only and hope players compile — preload is automatic at startup.

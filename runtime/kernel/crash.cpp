@@ -89,11 +89,24 @@ extern "C" uint32_t g_cfgFrameRate;
 
 static void WatchdogThread()
 {
+    extern std::atomic<bool> g_pauseRequested;
     uint32_t lastFrames = 0;
+    bool pausedBefore = false;
     for (;;)
     {
         Platform_SleepMs(3000);
         if (!Crash_GuestThreadKnown()) continue;
+        // Paused (focus loss): the guest thread is parked on purpose and presents nothing.
+        // Reporting that as a stall logged ~40 lines every 3 s for as long as the game sat
+        // in the background, and sampling interrupted the parked thread. Skip the interval
+        // it was paused in, and the one it resumed in (it may not have presented yet).
+        const bool paused = g_pauseRequested.load(std::memory_order_relaxed);
+        if (paused || pausedBefore)
+        {
+            pausedBefore = paused;
+            lastFrames = g_framesPresented;
+            continue;
+        }
         // sample a few times and report the most frequent guest functions
         uint32_t samples[16];
         uintptr_t hostPc[16]{};

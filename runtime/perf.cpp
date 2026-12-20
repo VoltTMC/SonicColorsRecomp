@@ -88,7 +88,11 @@ int Perf_HostFpsCap() { return s_hostFpsCap.load(std::memory_order_relaxed); }
 // SCR_UNLOCKED_LEGACY=1 keeps the old mode: fixed 60 Hz simulation and re-Presents of
 // the last picture between steps. The decoupled-present experiments need that mode.
 static constexpr uint32_t kFrameDtDivisorEa = 0x808F2D90u;   // SNCP8P lbl_808F2D90
-static constexpr float kVarDtMin = 1.0f / 480.0f;
+// kVarDtMin is the shortest step the game is told about: a loop faster than that would get
+// more game time than wall time. PaceUnlocked never runs the loop above kMaxUnlockedHz,
+// which stays a little under 1 / kVarDtMin so frame-time jitter is not clamped up.
+static constexpr float kMaxUnlockedHz = 480.0f;
+static constexpr float kVarDtMin = 1.0f / 500.0f;
 static constexpr float kVarDtMax = 1.0f / 30.0f;   // the original game's step
 static uint64_t s_varPrevTicks = 0;
 static float s_varDt = 1.0f / 60.0f;      // dt the next guest step is given
@@ -109,6 +113,13 @@ bool Perf_UnlockedVariableDt()
 
 double Perf_GuestSimSeconds() { return s_guestSimSeconds; }
 float Perf_LastGuestDt() { return s_lastStepDt; }
+float Perf_CurrentGuestDt()
+{
+    // FrameLoopWait writes the next step's divisor (variable: 1 / s_varDt) after the step
+    // it follows, so s_varDt is the running step's dt until the next FrameLoopWait.
+    if (Perf_WaitFields() == 0 && Perf_UnlockedVariableDt()) return s_varDt;
+    return (float)Perf_DtFields() / 60.0f;
+}
 
 static void WriteGuestF32(uint32_t ea, float f)
 {
@@ -117,14 +128,44 @@ static void WriteGuestF32(uint32_t ea, float f)
     Write32(ea, u);
 }
 
-// Host frames per second the unlocked mode aims for: host_fps_cap when set,
-// otherwise the display refresh rate (VSync on or off). 0 = no pacing.
+// Host frames per second the unlocked mode aims for: host_fps_cap when set, otherwise
+// the display refresh rate.
+//
+// With VSync on, Present(1) already holds each frame to a refresh. A second clock at the
+// reported refresh fights it: the reported rate is rounded (Windows reports 59 for a
+// 59.94 Hz mode), so the pacer drifts against the real refreshes and skips one now and
+// then. So with VSync on only a limit below the refresh rate paces here; otherwise the
+// pacer runs 10% above the refresh rate, which Present(1) always beats, as a guard for a
+// swapchain that does not block (mailbox / compositor-paced presents).
+//
+// Never above kMaxUnlockedHz, and an unknown refresh rate falls back to 120 Hz (as the
+// legacy mode does): running unpaced past kMaxUnlockedHz would run the game fast.
 static float UnlockedTargetHz()
 {
     const int cap = s_hostFpsCap.load(std::memory_order_relaxed);
-    if (cap > 0) return (float)cap;
-    const float hz = Video_DisplayRefreshHz();
-    return hz >= 30.0f ? hz : 0.0f;
+    const float refresh = Video_DisplayRefreshHz();
+    const bool knownRefresh = refresh >= 30.0f;
+    if (Video_VsyncEnabled())
+    {
+        if (cap > 0 && (!knownRefresh || (float)cap < refresh - 0.5f))
+            return std::min((float)cap, kMaxUnlockedHz);
+        return knownRefresh ? std::min(refresh * 1.1f, kMaxUnlockedHz) : kMaxUnlockedHz;
+    }
+    if (cap > 0) return std::min((float)cap, kMaxUnlockedHz);
+    return knownRefresh ? std::min(refresh, kMaxUnlockedHz) : 120.0f;
+}
+
+// Waits part of `leftTicks`: steps of at most 1 ms (callers pump the scheduler and
+// interrupts between them), stopping 200 us short to absorb wake-up lateness, and a
+// yield (Windows) or a slack-length sleep (Linux) for the rest. Sleep(0) or no sleep
+// at all here spun a core on Windows for the end of every wait.
+static void PaceSleep(uint64_t leftTicks, uint64_t freq)
+{
+    const uint64_t marginTicks = freq / 5000;   // 200 us
+    if (leftTicks > marginTicks)
+        Platform_SleepUs((uint32_t)std::min<uint64_t>((leftTicks - marginTicks) * 1000000ull / freq, 1000));
+    else
+        Platform_SleepUs(0);
 }
 
 // Holds the guest thread to the target rate. Pumps the scheduler and interrupts
@@ -145,7 +186,6 @@ static void PaceUnlocked(PPCContext& ctx, uint8_t* base)
         s_nextSimDeadline = now + period;
         return;
     }
-    const uint64_t sleepTicks = freq / 500;   // sleep while more than 2 ms remain
     while (now < s_nextSimDeadline)
     {
         Sched_RunDue();
@@ -153,7 +193,7 @@ static void PaceUnlocked(PPCContext& ctx, uint8_t* base)
         if (g_ppcIrqPending)
             ppc_check_irq(ctx, base);
         InputEdges_SamplePads();
-        Platform_SleepMs((s_nextSimDeadline - now) > sleepTicks ? 1 : 0);
+        PaceSleep(s_nextSimDeadline - now, freq);   // was Sleep(0) for the last 2 ms
         now = Platform_PerfCounter();
     }
     s_nextSimDeadline += period;
@@ -231,11 +271,8 @@ static void PaceUncappedHost(PPCContext& ctx, uint8_t* base)
         if (vsync)
         {
             // Hold until next sim; Present(1) already happened for this XFB.
-            uint32_t ms = (uint32_t)((s_nextSimDeadline - now) * 1000ull / freq);
-            if (ms > 2) ms = 2;
             InputEdges_SamplePads();
-            if (ms > 0) Platform_SleepMs(ms);
-            else Platform_SleepMs(0);
+            PaceSleep(s_nextSimDeadline - now, freq);
         }
         else
         {
@@ -258,11 +295,11 @@ static void PaceUncappedHost(PPCContext& ctx, uint8_t* base)
             }
             else
             {
-                const uint64_t waitTicks = presentPeriod - (now - s_lastRepeatPresent);
-                uint32_t ms = (uint32_t)(waitTicks * 1000ull / freq);
-                if (ms > 2) ms = 2;
+                // Until the next present or the next sim step, whichever comes first.
+                const uint64_t waitTicks = std::min<uint64_t>(presentPeriod - (now - s_lastRepeatPresent),
+                                                              s_nextSimDeadline - now);
                 InputEdges_SamplePads();
-                if (ms > 0) Platform_SleepMs(ms);
+                PaceSleep(waitTicks, freq);
             }
         }
         now = Platform_PerfCounter();

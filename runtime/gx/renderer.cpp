@@ -11,6 +11,7 @@
 #include "vertex_loader.h"
 #include "vk/vk_device.h"
 #include "vk/vk_gx.h"
+#include "gfx_diag.h"
 #include "gfx_native.h"
 #include "../render/native_bp.h"
 #include "hires.h"
@@ -476,6 +477,7 @@ struct TexEntry
     uint32_t ramSize = 0;
     uint64_t dataHash = 0;        // CI textures: hash of the index data alone
     uint32_t dataHashFrame = ~0u;
+    bool hiresPending = false;    // drawing the original while its HD replacement loads
     // A2g: EFB-copy generation / cross-frame lifetime
     uint64_t efbGenId = 0;
     uint32_t createFrame = ~0u;   // s_frame when this GPU copy was produced
@@ -568,7 +570,10 @@ float4 pscopy(V i) : SV_Target
     if (iparams.z != 0)
     {
         float d = srcDepth.SampleLevel(smp, i.uv, 0);
-        uint z = (uint)(saturate(d) * 16777215.0);
+        // Depth is stored as gx_z / 2^24 (the vertex shader, clears and per-pixel
+        // depth all divide by 16777216). Scaling by 2^24 - 1 read every value back
+        // one step low, so a Z8L/Z16 copy disagreed with what was drawn.
+        uint z = min((uint)(saturate(d) * 16777216.0), 16777215u);
         float h = ((z >> 16) & 0xFF) / 255.0, m = ((z >> 8) & 0xFF) / 255.0, l = (z & 0xFF) / 255.0;
         c = float4(h, m, l, h);
         switch (iparams.x)
@@ -1662,6 +1667,8 @@ static uint32_t TexReg(int map, uint32_t base03, uint32_t base47)
 }
 
 static bool Capturing();
+static bool CaptureDraws();
+static void CaptureLog(const std::string& line);
 static void SaveTextureBMP(ID3D11Texture2D* tex, const char* path);
 
 static ID3D11ShaderResourceView* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* hasMips, bool* outEfb = nullptr)
@@ -1698,6 +1705,8 @@ static ID3D11ShaderResourceView* GetTexture(int map, uint32_t* outW, uint32_t* o
         if (keep)
         {
             const bool crossFrame = (e.createFrame != ~0u && e.createFrame < s_frame);
+            if (crossFrame && e.hashedFrame != s_frame && CaptureDraws())
+                CaptureLog(std::format("  efbtex keep-crossframe ea={:08x} created gx frame {} now {}", addr, e.createFrame, s_frame));
             e.lastFrame = s_frame;
             e.hashedFrame = s_frame;
             if (!s_replayIsolation)
@@ -1711,6 +1720,9 @@ static ID3D11ShaderResourceView* GetTexture(int map, uint32_t* outW, uint32_t* o
             if (outEfb) *outEfb = true;
             return e.srv;
         }
+        if (CaptureDraws())
+            CaptureLog(std::format("  efbtex DROP ea={:08x} {}x{} created gx frame {} hashed {} now {} (guest RAM at the copy changed)",
+                                   addr, e.w, e.h, e.createFrame, e.hashedFrame, s_frame));
         if (!s_replayIsolation && A2gNat_Enabled())
             A2gNat_OnInvalidate(efbKey, e.efbGenId, e.lastFrame != ~0u && e.lastFrame != e.createFrame);
         ReleaseTex(e);
@@ -1787,18 +1799,34 @@ static ID3D11ShaderResourceView* GetTexture(int map, uint32_t* outW, uint32_t* o
     if (isCI) hash = Hash64(pal, std::min<uint32_t>(palSize, (uint32_t)sizeof(s_tmem) - (tlutOff & (sizeof(s_tmem) - 1))), hash) ^ tlutFmt;
 
     *hasMips = levels > 1;
+    const uint32_t hdTOff = tlutOff & (sizeof(s_tmem) - 1);
     if (e.srv && e.hash == hash && !Capturing())
     {
         e.lastFrame = s_frame;
         e.hashedFrame = s_frame;
+        if (e.hiresPending)
+        {
+            // the replacement was still loading: swap it in once ready
+            bool pending = false;
+            if (ID3D11ShaderResourceView* hd = HiRes_Find(src, GXTex_Size(fmt, w, h), s_tmem + hdTOff, (uint32_t)sizeof(s_tmem) - hdTOff,
+                                                          fmt, w, h, ((mode0 >> 5) & 3) != 0, &pending))
+            {
+                ReleaseTex(e);
+                e.srv = hd;
+                e.w = w;
+                e.h = h;
+            }
+            e.hiresPending = pending;
+        }
         return e.srv;
     }
     ReleaseTex(e);
+    e.hiresPending = false;
     if (HiRes_Enabled() && !Capturing())
     {
-        uint32_t tOff = tlutOff & (sizeof(s_tmem) - 1);
-        if (ID3D11ShaderResourceView* hd = HiRes_Find(src, GXTex_Size(fmt, w, h), s_tmem + tOff, (uint32_t)sizeof(s_tmem) - tOff, fmt, w, h,
-                                                      ((mode0 >> 5) & 3) != 0))
+        bool pending = false;
+        if (ID3D11ShaderResourceView* hd = HiRes_Find(src, GXTex_Size(fmt, w, h), s_tmem + hdTOff, (uint32_t)sizeof(s_tmem) - hdTOff, fmt, w, h,
+                                                      ((mode0 >> 5) & 3) != 0, &pending))
         {
             e.srv = hd;
             e.w = w;
@@ -1808,6 +1836,7 @@ static ID3D11ShaderResourceView* GetTexture(int map, uint32_t* outW, uint32_t* o
             e.hashedFrame = s_frame;
             return e.srv;
         }
+        e.hiresPending = pending;
     }
     std::vector<std::vector<uint32_t>> lv(levels);
     std::vector<const uint32_t*> ptrs(levels);
@@ -1986,11 +2015,42 @@ int32_t g_tevKonst[4][4];
 uint32_t g_framesPresented = 0;
 uint32_t g_captureFrame = 0;     // frame number to log every draw of (0 = off)
 static FILE* s_capture = nullptr;
+// --capture <frame>: logs every draw, dumps every texture and bypasses the
+// texture caches for that frame.
 static bool Capturing() { return g_captureFrame && g_framesPresented + 1 == g_captureFrame; }
+// F9 (SCR_GFX_DIAG_KEYS=1): logs draws and EFB copies of a few frames and leaves
+// the caches alone, so a fault that comes from a cache stays in the capture.
+static uint32_t s_diagCapFirst = 0, s_diagCapEnd = 0;
+static bool CaptureDraws()
+{
+    if (Capturing()) return true;
+    if (GfxDiag::g_captureReq.load(std::memory_order_relaxed))
+    {
+        const uint32_t n = GfxDiag::g_captureReq.exchange(0, std::memory_order_relaxed);
+        s_diagCapFirst = g_framesPresented + 2;   // the next whole frame
+        s_diagCapEnd = s_diagCapFirst + n;
+    }
+    const uint32_t f = g_framesPresented + 1;
+    return s_diagCapEnd && f >= s_diagCapFirst && f < s_diagCapEnd;
+}
 static void CaptureLog(const std::string& line)
 {
-    if (!s_capture) s_capture = fopen("capture.txt", "w");
-    if (s_capture) { fputs(line.c_str(), s_capture); fputc(10, s_capture); fflush(s_capture); }
+    if (!s_capture)
+    {
+        s_capture = fopen("capture.txt", "w");
+        std::error_code ec;
+        LOG_INFO("capture: writing {}", (std::filesystem::current_path(ec) / "capture.txt").string());
+    }
+    if (!s_capture) return;
+    static uint32_t lastFrame = ~0u;
+    if (lastFrame != g_framesPresented)
+    {
+        lastFrame = g_framesPresented;
+        fprintf(s_capture, "=== frame %u (gx frame %u)\n", g_framesPresented + 1, s_frame);
+    }
+    fputs(line.c_str(), s_capture);
+    fputc(10, s_capture);
+    fflush(s_capture);
 }
 
 template <typename T>
@@ -3553,7 +3613,7 @@ bool MeshEnabled()
         const char* e = std::getenv("SCR_DL_MESH");
         s = (e && e[0] == '0') ? 0 : 1;
     }
-    return s != 0 && !VkGx_IsActive();
+    return s != 0 && !VkGx_IsActive() && !GfxDiag::Off(GfxDiag::kDlMeshOff);
 }
 } // namespace
 
@@ -3879,7 +3939,7 @@ static void Flush()
             if (disableCache)
                 LOG_INFO("A3x: SCR_A3T_BIND_CACHE=0 — Flush bind/CB/tex/fill cache disabled");
         }
-        if (disableCache)
+        if (disableCache || GfxDiag::Off(GfxDiag::kBindCacheOff))
             InvalidateHostBindCache();
     }
 
@@ -4112,8 +4172,12 @@ static void Flush()
         psFp = Hash64(g_tevKonst, sizeof(g_tevKonst), psFp);
         psFp = Hash64(texW, 8 * sizeof(uint32_t), psFp);
         psFp = Hash64(texH, 8 * sizeof(uint32_t), psFp);
-        float vpw = XFFloat(0x1000 + XF_VIEWPORT);
-        psFp = Hash64(&vpw, sizeof(vpw), psFp);
+        // FillPSConstants reads the viewport width (fog range) and the z range and
+        // far z (depthParams: fog depth and per-pixel depth). A z-only viewport
+        // change must refill, or those draws keep the previous viewport's depth.
+        const float vpParams[3] = { XFFloat(0x1000 + XF_VIEWPORT), XFFloat(0x1000 + XF_VIEWPORT + 2),
+                                    XFFloat(0x1000 + XF_VIEWPORT + 5) };
+        psFp = Hash64(vpParams, sizeof(vpParams), psFp);
         psFp = Hash64(&s_scale, sizeof(s_scale), psFp);
         if (!(s_havePsFillFp && psFp == s_psFillFp && s_havePsCb))
         {
@@ -4138,7 +4202,7 @@ static void Flush()
     const bool texBindChanged = (usedMaps != s_boundUsedMaps) ||
                                 std::memcmp(srvs, s_boundSrvs, sizeof(srvs)) != 0 ||
                                 std::memcmp(samps, s_boundSamps, sizeof(samps)) != 0;
-    if (Capturing())
+    if (CaptureDraws())
         CaptureLog(std::format("  psconst fogF=({},{},{},{}) fogI=({},{},{},{}) depth=({},{}) range0=({},{},{},{})",
                                s_lastPsCb.fogF[0], s_lastPsCb.fogF[1], s_lastPsCb.fogF[2], s_lastPsCb.fogF[3],
                                s_lastPsCb.fogI[0], s_lastPsCb.fogI[1], s_lastPsCb.fogI[2], s_lastPsCb.fogI[3],
@@ -4307,14 +4371,21 @@ static void Flush()
     }
     else if (SubmitProfOn()) s_submit.bindSkipped++;
     SetEFBTarget();
-    if (Capturing())
+    if (CaptureDraws())
     {
         std::string t;
         for (int m = 0; m < 8; m++)
             if (usedMaps & (1 << m))
             {
                 uint32_t img0 = TexReg(m, 0x88, 0xA8), img3 = TexReg(m, 0x94, 0xB4);
-                t += std::format(" t{}={:08x}:{}x{}f{}", m, (img3 & 0xFFFFFF) << 5, (img0 & 0x3FF) + 1, ((img0 >> 10) & 0x3FF) + 1, (img0 >> 20) & 15);
+                // srv: low bits of the bound view (same texture object across draws and
+                // frames); efb: 1 = the bound view is the EFB copy at that address,
+                // 0 = an EFB copy exists there but RAM was bound, - = no EFB copy.
+                const uint32_t ea = (img3 & 0xFFFFFF) << 5;
+                auto ec = EfbCopyMap().find(EfbCopyKey(ea));
+                const char* efbTag = ec == EfbCopyMap().end() ? "-" : (ec->second.srv == srvs[m] ? "1" : "0");
+                t += std::format(" t{}={:08x}:{}x{}f{}:srv{:05x}:efb{}", m, ea, (img0 & 0x3FF) + 1, ((img0 >> 10) & 0x3FF) + 1,
+                                 (img0 >> 20) & 15, (uint32_t)((uintptr_t)srvs[m] & 0xFFFFF), efbTag);
             }
         {
             uint32_t matA = g_gx.xfregs[XF_MATINDEX_A];
@@ -4347,8 +4418,8 @@ static void Flush()
         t += std::format(" ksel={:06x},{:06x},{:06x},{:06x},{:06x},{:06x},{:06x},{:06x}", BP(0xF6), BP(0xF7), BP(0xF8), BP(0xF9), BP(0xFA), BP(0xFB), BP(0xFC), BP(0xFD));
         if (!s_verts.empty()) t += std::format(" v0col={:08x} v0uv=({:.3f},{:.3f}) v0pos=({:.1f},{:.1f},{:.1f})", s_verts[0].col[0], s_verts[0].tex[0][0], s_verts[0].tex[0][1],
                                                s_verts[0].pos[0], s_verts[0].pos[1], s_verts[0].pos[2]);
-        CaptureLog(std::format("draw idx={} topo={} vc={:x} tev={} gens={} ind={} blend={:06x} z={:02x} cull={} fog={:x} af={:x} pf={} cc0={:06x} ac0={:06x} cc1={:06x} ac1={:06x} vp=({},{},{},{}) proj={} chan={:x}/{:x}{}",
-            s_indices.size(), (int)s_topo, s_batchComponents, pk.numTevStages, pk.numTexGens, pk.numIndStages, BP(0x41) & 0xFFFF, BP(0x40) & 0x1F, cull,
+        CaptureLog(std::format("draw idx={}{} topo={} vc={:x} tev={} gens={} ind={} blend={:06x} z={:02x} cull={} fog={:x} af={:x} pf={} cc0={:06x} ac0={:06x} cc1={:06x} ac1={:06x} vp=({},{},{},{}) proj={} chan={:x}/{:x}{}",
+            drawCount, retainedOnly ? std::format(" ret@{}", drawStart) : std::string(), (int)s_topo, s_batchComponents, pk.numTevStages, pk.numTexGens, pk.numIndStages, BP(0x41) & 0xFFFF, BP(0x40) & 0x1F, cull,
             pk.fogType, pk.alphaFunc, pk.pixelFormat, pk.colorComb[0], pk.alphaComb[0], pk.colorComb[1], pk.alphaComb[1], vx, vy, vw, vh,
             g_gx.xfregs[XF_PROJECTION + 6], vk.chan[0], vk.chan[2], t));
     }
@@ -5098,6 +5169,25 @@ static bool SaveTexturePNG(ID3D11Texture2D* tex, const std::filesystem::path& pa
     return ok;
 }
 
+// GX frame number at each texture eviction check (about once a second), to turn "unused
+// for N seconds" into a frame number at any frame rate.
+struct FrameAtMs { uint32_t frame; uint64_t ms; };
+static std::deque<FrameAtMs> s_frameAt;
+static uint64_t s_evictCheckMs = 0;
+
+// The frame current N seconds ago (the newest check at least that old), 0 if the history
+// does not reach back that far yet. A texture last used before it is older than N seconds.
+static uint32_t FrameAtSecondsAgo(uint64_t nowMs, uint32_t seconds)
+{
+    uint32_t frame = 0;
+    for (const FrameAtMs& f : s_frameAt)
+    {
+        if (nowMs - f.ms < (uint64_t)seconds * 1000) break;
+        frame = f.frame;
+    }
+    return frame;
+}
+
 static void DoEFBCopy()
 {
     uint32_t ctl = BP(0x52);
@@ -5289,7 +5379,7 @@ static void DoEFBCopy()
     // then copy the color region again below. Move them into the sampling branch.
     float u0 = (float)sx / EFB_W, v0 = (float)sy / EFB_H, u1 = (float)(sx + sw) / EFB_W, v1 = (float)(sy + sh) / EFB_H;
 
-    if (Capturing())
+    if (CaptureDraws())
         CaptureLog(std::format("efbcopy ctl={:06x} src=({},{} {}x{}) dest={:08x} xfb={} clear={} pf={}", ctl, sx, sy, sw, sh, destAddr, toXFB, clear, PixelFormat()));
     if (toXFB)
     {
@@ -5394,33 +5484,59 @@ static void DoEFBCopy()
         Tas_OnPresent([](const char* path) { SaveTextureBMP(s_xfbTex, path); });
         A2gNat_OnPresent();
         s_frame++;
-        // Evict stale GPU textures so long sessions do not unbounded-grow VRAM.
-        // Age threshold ~600 presents; hard caps catch thrashing/unique-addr storms.
-        if ((s_frame % 300) == 0)
+        // Evict stale GPU textures so long sessions do not unbounded-grow VRAM: those not
+        // used for 10 s of wall time (HD replacements 20 s). The age is in seconds, not
+        // frames: 600 frames was 10 s at 60 FPS but 2.5 s at 240, and the textures of an
+        // area left for a moment were decoded again on the way back. Hard caps catch
+        // thrashing/unique-addr storms.
+        const uint64_t nowMs = Platform_TickMs();
+        if (nowMs - s_evictCheckMs >= 1000)
         {
-            auto evictAged = [&](auto& cache, uint32_t age) {
+            // A gap with no pictures (paused while in the background, a long load) is not
+            // time the textures went unused: start the history again.
+            if (nowMs - s_evictCheckMs > 3000) s_frameAt.clear();
+            s_evictCheckMs = nowMs;
+            s_frameAt.push_back({ s_frame, nowMs });
+            while (s_frameAt.size() > 64) s_frameAt.pop_front();
+            const uint32_t cutoff10 = FrameAtSecondsAgo(nowMs, 10);
+            HiRes_EvictBefore(FrameAtSecondsAgo(nowMs, 20));
+            auto evictAged = [&](auto& cache, uint32_t cutoff) {
+                if (!cutoff) return;
                 for (auto it = cache.begin(); it != cache.end();)
                 {
-                    if (s_frame - it->second.lastFrame > age) { ReleaseTex(it->second); it = cache.erase(it); }
+                    if (it->second.lastFrame < cutoff) { ReleaseTex(it->second); it = cache.erase(it); }
                     else ++it;
                 }
             };
             auto evictCap = [&](auto& cache, size_t cap) {
-                while (cache.size() > cap)
+                // One pass: find the lastFrame below which entries go, then drop them.
+                // Removing the oldest one at a time rescanned the whole cache per entry,
+                // which in a storm of unique textures (what the cap is for) cost a hitch.
+                if (cache.size() <= cap) return;
+                std::vector<uint32_t> frames;
+                frames.reserve(cache.size());
+                for (auto& kv : cache) frames.push_back(kv.second.lastFrame);
+                size_t drop = cache.size() - cap;
+                std::nth_element(frames.begin(), frames.begin() + (drop - 1), frames.end());
+                const uint32_t limit = frames[drop - 1];   // drop entries at or below this
+                for (auto it = cache.begin(); it != cache.end() && drop;)
                 {
-                    auto oldest = cache.begin();
-                    for (auto it = cache.begin(); it != cache.end(); ++it)
-                        if (it->second.lastFrame < oldest->second.lastFrame) oldest = it;
-                    ReleaseTex(oldest->second);
-                    cache.erase(oldest);
+                    if (it->second.lastFrame <= limit)
+                    {
+                        ReleaseTex(it->second);
+                        it = cache.erase(it);
+                        drop--;
+                    }
+                    else
+                        ++it;
                 }
             };
-            evictAged(s_texCache, 600);
-            evictAged(s_efbCopiesLive, 600);
+            evictAged(s_texCache, cutoff10);
+            evictAged(s_efbCopiesLive, cutoff10);
             evictCap(s_texCache, 4096);
             evictCap(s_efbCopiesLive, 256);
         }
-        HiRes_TickEvict(s_frame);
+        HiRes_SetFrame(s_frame);
         if ((g_framesPresented % 300) == 0)
             LOG_INFO("GX: {} frames, {} shaders (vs {} / ps {}), {} textures, {} efbCopies, {} hires",
                      g_framesPresented, s_vsCache.size() + s_psCache.size(),
@@ -5538,10 +5654,10 @@ static void DoEFBCopy()
             A2b_OnEfbCopy(efbKey, ctl, (uint32_t)sx, (uint32_t)sy, (uint32_t)sw, (uint32_t)sh,
                           fmt, cf, e.efbGenId, e.createFrame, e.createXfb);
         }
-        if (Capturing())
+        if (CaptureDraws())
         {
             char path[64];
-            snprintf(path, sizeof(path), "efb_%08x_f%u.bmp", efbKey, fmt);
+            snprintf(path, sizeof(path), "efb_%08x_f%u_%u.bmp", efbKey, fmt, g_framesPresented + 1);
             SaveTextureBMP(e.tex, path);
         }
         // also report actual texel dimensions (unscaled) through w/h used for texDim

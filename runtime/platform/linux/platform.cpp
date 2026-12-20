@@ -14,7 +14,9 @@
 #include <mutex>
 #include <pthread.h>
 #include <spawn.h>
+#include <linux/membarrier.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
@@ -382,6 +384,14 @@ void Platform_SleepMs(uint32_t ms)
     while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {}
 }
 
+void Platform_SleepUs(uint32_t us)
+{
+    // 0 still sleeps the thread's timer slack (~50 us), as Platform_SleepMs(0) does: on
+    // Linux that is a short sleep, not a spin.
+    timespec ts{ (time_t)(us / 1000000), (long)(us % 1000000) * 1000 };
+    while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {}
+}
+
 // ---------------------------------------------------------------- threads
 void Thread_SetName(const char* name)
 {
@@ -439,6 +449,18 @@ void Platform_TimerWait(PlatformEvent& wake, uint64_t hns)
 {
     // at most a second at a time (no deadline at all shows up as a huge value)
     WaitNs((Event*)wake.impl, std::clamp<uint64_t>(hns, 10, 10000000) * 100, false);
+}
+
+bool Platform_ProcessMemoryBarrier()
+{
+    // MEMBARRIER_CMD_PRIVATE_EXPEDITED (Linux 4.14+) needs a one-time registration.
+    // MEMBARRIER_CMD_GLOBAL is not a fallback: it waits for an RCU grace period (ms).
+    static const bool ok = [] {
+        const bool v = syscall(__NR_membarrier, MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED, 0, 0) == 0;
+        if (!v) LOG_INFO("membarrier unavailable, the GX wake check uses full fences");
+        return v;
+    }();
+    return ok && syscall(__NR_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED, 0, 0) == 0;
 }
 
 // ---------------------------------------------------------------- memory

@@ -71,11 +71,27 @@ and is told how long that frame took, so unique game frames rise above 60.
 ```
 each FrameLoopWait (unlocked):
   publish wait=1 (obj+8, SDA 0x808F2D94) and skip VI EQ / flush / retrace waits
-  PaceUnlocked: hold to host_fps_cap, else display refresh (pump Sched/IRQs for audio)
-  dt = wall time since the previous loop, clamped to [1/480, 1/30] s
+  PaceUnlocked: hold to the target rate below (pump Sched/IRQs for audio)
+  dt = wall time since the previous loop, clamped to [1/500, 1/30] s
   write SDA 0x808F2D90 (dt divisor, 60.0 natively) = 1/dt
   → next MainFrameUpdate (fn_800115BC) runs E19B0(obj+8=1) → lbl_808F2D98 = dt
 ```
+
+Pacing target (`UnlockedTargetHz`), never above 480 Hz so no step is shorter than the
+1/500 s dt floor (a faster loop would run the game fast):
+
+| VSync | Target |
+|-------|--------|
+| off | `host_fps_cap`, else display refresh, else 120 Hz if the refresh rate is unknown |
+| on | `host_fps_cap` if below the refresh rate; otherwise 1.1 × refresh (480 if unknown). `Present(1)` paces, and the software pacer only guards a swapchain that does not block. Pacing both at the refresh rate drifted against the real refreshes (Windows rounds 59.94 Hz to 59) and skipped one now and then |
+
+The refresh rate is cached by the window thread (re-read on move, resize, display-mode
+change), not queried per frame. In game overrides, `Perf_CurrentGuestDt()` is the running
+step's dt; `Perf_LastGuestDt()` is the previous step's.
+
+Renderer caches age in wall time, not frames: GPU textures and EFB copies unused for 10 s
+(HD replacements 20 s) are released, checked about once a second. A frame count (600)
+was 10 s at 60 FPS but 2.5 s at 240.
 
 Why the divisor: `fn_803E19B0` computes `dt = wait / lbl_808F2D90`, and `lbl_808F2D90`
 is read nowhere else (decomp). `fn_800115BC` passes `{dt, frames=wait}` to the whole
@@ -89,7 +105,8 @@ already has, now at the host rate. Known fixes:
 |--------|-----|
 | WideSpring re-activate soft-lock | `spring_60.cpp` hold is 0.5 s of **game time** (`Perf_GuestSimSeconds`), gate on in unlocked |
 | Particles (NW4R EF) ran at the host rate | `effect_60.cpp`: EffectManager_Scene update (`fn_800B425C`) runs `EffectSystem::Calc` once per whole 1/60 s of game time (remainder carried). `SCR_EFFECT_60=0` disables |
-| AP1 opening loop fling (`stg510`) | `path_correct_60.cpp`: the path lateral correction `fn_80187880` sets lateral velocity = offset / dt, which overshoots and diverges at small dt; it now runs with dt = 1/30 (same position fix, 30 FPS lateral speed, band timer still advances by real dt). `SCR_PATH_CORRECT_30=0` disables |
+| AP1 opening loop fling (`stg510`) | `path_correct_60.cpp`: the path lateral correction `fn_80187880` sets lateral velocity = offset / dt, which overshoots and diverges at small dt; it now runs with dt = 1/30 (same position fix, 30 FPS lateral speed, band timer still advances by real dt). Not for the Cyan Laser posture's call (return address 0x80284348): there it only sets the lateral velocity, which the laser needs at full e / dt to follow its path (PW Act 4 laser stopped short of the dash panel). `SCR_PATH_CORRECT_30=0` disables |
+| Cyan Laser prism loop (TR Act 4) | `laser_prism_60.cpp`: after a reflection the laser ignores that prism for 0.1 s (`fn_8020DA60`, ignore kind 2, one slot), but the prism re-sends its reflect message every step while Sonic overlaps it, so above 30 FPS a step lands after the 0.1 s while he is still inside and the prism catches him again. The ignore is now 0.1 s + 2 × (1/30 − dt), and the prism before the last one is ignored for 0.5 s of game time (`fn_8020DAE0`). `SCR_LASER_PRISM_30=0` disables, `SCR_LASER_DIAG=1` logs reflections |
 
 Evidence (TR1 `tools/a5q_tr1_enter.txt`, RTX 3080, 120 Hz panel, `--no-vsync --scale 2`):
 

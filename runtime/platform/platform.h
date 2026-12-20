@@ -87,6 +87,9 @@ uint64_t Platform_TickMs();          // milliseconds since some point (GetTickCo
 uint64_t Platform_PerfCounter();     // high-resolution counter
 uint64_t Platform_PerfFrequency();   // its ticks per second
 void Platform_SleepMs(uint32_t ms);
+// Sleeps about `us` microseconds without spinning (Windows: a high-resolution waitable
+// timer; Sleep(0) there only yields, so short waits spun a core). 0 yields.
+void Platform_SleepUs(uint32_t us);
 // Working-set / RSS of this process in mebibytes (0 if unknown).
 uint64_t Platform_ProcessRssMb();
 
@@ -113,6 +116,12 @@ public:
 void Platform_TimerThreadSetup();
 // Waits until `wake` is set or `hns` (100 ns units) have passed.
 void Platform_TimerWait(PlatformEvent& wake, uint64_t hns);
+// The heavy side of an asymmetric memory barrier: when it returns, every other thread of
+// this process has made its earlier stores visible, as if each had run a full fence. The
+// other side then needs only a compiler barrier (std::atomic_signal_fence). Returns false
+// where the system has no such call (the caller must fall back to fences on both sides).
+// Costs microseconds (an interrupt on each CPU running this process): for rare paths only.
+bool Platform_ProcessMemoryBarrier();
 
 // ---------------------------------------------------------------- memory
 // Zeroed, page-aligned memory that is never freed.

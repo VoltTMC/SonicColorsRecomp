@@ -28,6 +28,9 @@ bool Perf_UnlockedVariableDt();
 // holds / cooldowns that must not depend on how many steps run per second.
 double Perf_GuestSimSeconds();
 float Perf_LastGuestDt();   // dt (seconds) the last guest step was given
+// dt (seconds) of the guest step running now. Call it from inside a guest step (overrides
+// of game functions); between steps it is the dt the next step will get.
+float Perf_CurrentGuestDt();
 void Renderer_RepeatLastXfb();
 
 void Perf_OnGuestFrameBegin();

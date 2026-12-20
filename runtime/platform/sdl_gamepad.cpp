@@ -232,7 +232,16 @@ bool SdlGamepad_Read(int index, PadState& out)
     // an explicit UpdateJoysticks here, XInput/HIDAPI pads stay stale up to ~250 ms
     // (regression from 4205982). Linux window loop pumps every frame; this call is still
     // correct and cheap (XInputGetState per open pad).
-    SDL_UpdateJoysticks();
+    //
+    // Once per 500 us at most, not per read: a sample of all four slots read every pad
+    // four times, and the frame pacer samples on every wait step (about once a ms).
+    // 0.5 ms is far below a frame and below any pad's report interval.
+    static std::atomic<uint64_t> s_lastUpdateNs{ 0 };
+    const uint64_t nowNs = SDL_GetTicksNS();
+    uint64_t prevNs = s_lastUpdateNs.load(std::memory_order_relaxed);
+    if (nowNs - prevNs >= 500000 &&
+        s_lastUpdateNs.compare_exchange_strong(prevNs, nowNs, std::memory_order_relaxed))
+        SDL_UpdateJoysticks();
     // Player 1 is polled every frame on both platforms. A pad SDL dropped and
     // then listed again is reopened here, not only from the window thread.
     if (index == 0)

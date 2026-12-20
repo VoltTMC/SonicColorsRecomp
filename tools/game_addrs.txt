@@ -210,3 +210,8 @@ ScreenFadePtr                data 808F35EC
 # Snaps the body back toward the path and sets its lateral velocity to offset / dt; above 30 FPS
 # that overshoots every step and diverges (AP1 opening loop). runtime/debug/path_correct_60.cpp
 PathLateralCorrect           func 80187880
+# Player ignore list (player context +0x34, one {time, handle} slot per kind, counted down by
+# fn_8009251C): add (r3 player, r4 kind, r5 handle, f1 s) / check (→ r3). Kind 2 is the Cyan
+# Laser prism reflection (fn_801629F4); runtime/debug/laser_prism_60.cpp
+PlayerIgnoreObjSet           func 8020DA60
+PlayerIgnoreObjCheck         func 8020DAE0

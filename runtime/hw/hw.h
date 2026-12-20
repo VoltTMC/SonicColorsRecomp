@@ -89,7 +89,8 @@ inline void GxWordPipe_Write(uint32_t v)
     }
     if (p.credit < 4)
     {
-        const size_t used = p.localW - g_wordRingR.load(std::memory_order_relaxed);
+        // Acquire: the GX thread has finished reading the bytes before ringR (free on x86).
+        const size_t used = p.localW - g_wordRingR.load(std::memory_order_acquire);
         if (used > RING - 256)
         {
             GPFifo_Write32(v);

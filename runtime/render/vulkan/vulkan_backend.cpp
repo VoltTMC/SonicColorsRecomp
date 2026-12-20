@@ -709,7 +709,8 @@ void main() {
     vec4 c;
     if (u.iparams.z != 0) {
         float d = texture(srcDepth, vUV).r;
-        uint z = uint(clamp(d, 0.0, 1.0) * 16777215.0);
+        // Depth is gx_z / 2^24 (the D3D11 copy and the shaders' depth divide by 16777216).
+        uint z = min(uint(clamp(d, 0.0, 1.0) * 16777216.0), 16777215u);
         float h = float((z >> 16) & 0xFFu) / 255.0;
         float m = float((z >> 8) & 0xFFu) / 255.0;
         float l = float(z & 0xFFu) / 255.0;

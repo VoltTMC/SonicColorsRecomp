@@ -7,6 +7,7 @@
 #include "sdl.h"
 #include "../../audio/audio_out.h"
 #include "../../config.h"
+#include "../../gx/gfx_diag.h"
 #include "../../input/input_edges.h"
 #include "../../log.h"
 #include "../../ui/overlay.h"
@@ -23,6 +24,9 @@ static std::atomic<bool> s_focused{ false };
 static std::atomic<int> s_pixelW{ 0 }, s_pixelH{ 0 };
 static std::atomic<int> s_mouseX{ -1 }, s_mouseY{ -1 };
 static std::atomic<bool> s_mouseInside{ false };
+// Display refresh (Hz, 0 = unknown). SDL3 display queries are main-thread only, and the
+// guest thread asks every frame in unlocked mode, so the main thread keeps this current.
+static std::atomic<float> s_refreshHz{ 0.0f };
 static int s_windowW = 1, s_windowH = 1;   // in window coordinates (mouse), main thread
 static int s_lastWindowedW = 0, s_lastWindowedH = 0;
 static bool s_maximized = false;
@@ -62,8 +66,20 @@ static int SdlKeyToVk(SDL_Keycode k)
     }
 }
 
+static void UpdateRefreshHz()
+{
+    if (!s_window) return;
+    SDL_DisplayID disp = SDL_GetDisplayForWindow(s_window);
+    const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(disp);
+    if (!mode || mode->refresh_rate <= 0.0f)
+        mode = SDL_GetDesktopDisplayMode(disp);
+    s_refreshHz.store((mode && mode->refresh_rate > 0.0f) ? (float)mode->refresh_rate : 0.0f,
+                      std::memory_order_relaxed);
+}
+
 static void UpdateSize()
 {
+    UpdateRefreshHz();   // a resize also follows a move to another display or a mode change
     int w = 0, h = 0;
     SDL_GetWindowSizeInPixels(s_window, &w, &h);
     s_pixelW = w;
@@ -248,6 +264,7 @@ static void SetFullscreenOnMain(void* on)
     if (!s_window) return;
     ApplyFullscreenMode();
     SDL_SetWindowFullscreen(s_window, on != nullptr);
+    UpdateRefreshHz();   // an exclusive mode can change the rate
 }
 
 void Window_SetFullscreen(bool on) { SDL_RunOnMainThread(SetFullscreenOnMain, on ? (void*)1 : nullptr, false); }
@@ -307,15 +324,7 @@ bool Window_Cursor(int& x, int& y)
     return true;
 }
 
-float Window_DisplayRefreshHz()
-{
-    if (!s_window) return 0.0f;
-    SDL_DisplayID disp = SDL_GetDisplayForWindow(s_window);
-    const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(disp);
-    if (!mode || mode->refresh_rate <= 0.0f)
-        mode = SDL_GetDesktopDisplayMode(disp);
-    return (mode && mode->refresh_rate > 0.0f) ? (float)mode->refresh_rate : 0.0f;
-}
+float Window_DisplayRefreshHz() { return s_refreshHz.load(std::memory_order_relaxed); }
 
 bool Window_CursorInClient(int x, int y, float& u, float& v)
 {
@@ -341,6 +350,11 @@ static void HandleEvent(const SDL_Event& e)
         Window_PersistSize();
         { void Gamepad_StopRumble(); Gamepad_StopRumble(); }
         Platform_Terminate(0);
+    case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+    case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED:
+    case SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED:
+        UpdateRefreshHz();
+        break;
     case SDL_EVENT_WINDOW_RESIZED:
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
         UpdateSize();
@@ -369,7 +383,11 @@ static void HandleEvent(const SDL_Event& e)
         break;
     case SDL_EVENT_KEY_DOWN:
         if (e.key.repeat) break;
-        if (int vk = SdlKeyToVk(e.key.key)) InputEdges_KeyDown(vk);
+        if (int vk = SdlKeyToVk(e.key.key))
+        {
+            if (GfxDiag::OnKeyDown(vk)) break;   // SCR_GFX_DIAG_KEYS=1 only
+            InputEdges_KeyDown(vk);
+        }
         {
             const int vkFs = Config_HotkeyVk(g_config.hotkeyFullscreen, 0x7A);   // VK_F11
             const int vkSet = Config_HotkeyVk(g_config.hotkeySettings, 0x70);    // VK_F1

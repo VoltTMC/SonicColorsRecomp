@@ -66,6 +66,8 @@ PictureFrameUpdate
 PictureFrameWait
 PlayerGetPos
 PlayerGetWorldMtxPtr
+PlayerIgnoreObjCheck
+PlayerIgnoreObjSet
 SIGetType
 ScnMdlSimpleCalcWorld
 SelectThread

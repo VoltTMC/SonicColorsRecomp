@@ -53,8 +53,10 @@ void DeliverReadCompletions()
 
         if (!j.cancel && j.result == 0 && j.guestOutAddr && j.len)
         {
-            const uint32_t n = j.bytesReturned ? j.bytesReturned : j.len;
-            memcpy(PhysPtr(j.guestOutAddr), j.hostBuf.data(), std::min(n, j.len));
+            // Only bytesReturned bytes were read (hostBuf is not zero-filled); a 0-byte
+            // read used to copy the whole buffer as if it were data.
+            const uint32_t n = std::min(j.bytesReturned, j.len);
+            memcpy(PhysPtr(j.guestOutAddr), j.hostBuf.data(), n);
             if (n < j.len)
                 memset(PhysPtr(j.guestOutAddr) + n, 0, j.len - n);
         }
@@ -87,7 +89,6 @@ IOSReply QueueRead(const IOSRequest& r, uint64_t pos, uint32_t len, bool raw)
     job.guestOutAddr = r.outAddr;
     job.replyAddr = r.addr;
     job.readyTb = Timebase_Now() + ReadTicks(len);
-    job.hostBuf.resize(len);
 
     const uint64_t seq = AsyncIo_Submit(std::move(job));
     if (!seq)

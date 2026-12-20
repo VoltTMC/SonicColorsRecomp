@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <set>
 #include <vector>
 
@@ -22,6 +23,9 @@ std::string s_dir;
 bool s_active = false;
 int s_overrideCount = 0;
 std::set<std::string> s_loggedOpen;  // lower disc rel already logged
+// OnDiscPath runs on the disc reader's worker threads (two by default): two movie files
+// opening at once inserted into the set concurrently.
+std::mutex s_loggedMu;
 
 std::string Lower(std::string s)
 {
@@ -242,7 +246,10 @@ void MovieMod_Init()
 {
     s_active = false;
     s_overrideCount = 0;
-    s_loggedOpen.clear();
+    {
+        std::lock_guard lk(s_loggedMu);
+        s_loggedOpen.clear();
+    }
     s_dir.clear();
 
     if (!g_config.movieModsEnabled)
@@ -318,7 +325,10 @@ void MovieMod_Shutdown()
 {
     s_active = false;
     s_overrideCount = 0;
-    s_loggedOpen.clear();
+    {
+        std::lock_guard lk(s_loggedMu);
+        s_loggedOpen.clear();
+    }
 }
 
 bool MovieMod_Active() { return s_active; }
@@ -334,6 +344,9 @@ void MovieMod_OnDiscPath(const std::string& path)
     {
         if (l.size() < 5 || l.substr(l.size() - 4) != ".sfd") return;
     }
-    if (!s_loggedOpen.insert(l).second) return;
+    {
+        std::lock_guard lk(s_loggedMu);
+        if (!s_loggedOpen.insert(l).second) return;
+    }
     LOG_INFO("[MOVIE] disc read {}", path);
 }

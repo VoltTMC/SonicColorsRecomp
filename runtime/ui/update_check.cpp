@@ -3,6 +3,7 @@
 #include "update_apply.h"
 #include "../log.h"
 #include "../net/http.h"
+#include "../net/sha256.h"
 #include "../platform/platform.h"
 #include "../platform/ui.h"
 #include "../version.h"
@@ -22,6 +23,11 @@
 #include <thread>
 #include <vector>
 
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 namespace fs = std::filesystem;
 
 namespace
@@ -33,6 +39,7 @@ std::string s_url = "https://github.com/VoltTMC/SonicColorsRecomp/releases";
 std::string s_assetUrl;
 std::string s_assetName;
 uint64_t s_assetSize = 0;
+std::string s_assetSha256;   // lowercase hex from the asset's "digest", empty if none
 std::atomic<bool> s_busy{ false };
 std::atomic<bool> s_done{ false };
 std::atomic<bool> s_newer{ false };
@@ -54,6 +61,37 @@ std::string NormTag(std::string s)
     return s;
 }
 
+// The numbers of a release tag: "v0.5.5" or `git describe` output such as
+// "v0.5.5-12-gabc1234-dirty" give {0, 5, 5}. Empty when it does not start with
+// numbers (a bare commit hash from `git describe --always`).
+std::vector<uint32_t> TagNumbers(const std::string& tag)
+{
+    std::vector<uint32_t> v;
+    std::string s = NormTag(tag);
+    size_t i = 0;
+    while (i < s.size() && v.size() < 4)
+    {
+        if (!std::isdigit((unsigned char)s[i])) return v.size() >= 2 ? v : std::vector<uint32_t>{};
+        uint64_t n = 0;
+        while (i < s.size() && std::isdigit((unsigned char)s[i]) && n < 0xFFFFFFFFull) n = n * 10 + (uint32_t)(s[i++] - '0');
+        v.push_back((uint32_t)std::min<uint64_t>(n, 0xFFFFFFFFull));
+        if (i < s.size() && s[i] != '.') break;
+        if (i < s.size()) i++;
+    }
+    return v.size() >= 2 ? v : std::vector<uint32_t>{};
+}
+
+// <0 when a is older than b, 0 same, >0 newer. Missing parts count as 0 (0.6 == 0.6.0).
+int CompareVersions(const std::vector<uint32_t>& a, const std::vector<uint32_t>& b)
+{
+    for (size_t i = 0; i < std::max(a.size(), b.size()); i++)
+    {
+        const uint32_t x = i < a.size() ? a[i] : 0, y = i < b.size() ? b[i] : 0;
+        if (x != y) return x < y ? -1 : 1;
+    }
+    return 0;
+}
+
 const char* WantedAssetNeedle()
 {
 #ifdef _WIN32
@@ -63,11 +101,12 @@ const char* WantedAssetNeedle()
 #endif
 }
 
-void PickAsset(const nlohmann::json& j, std::string& url, std::string& name, uint64_t& size)
+void PickAsset(const nlohmann::json& j, std::string& url, std::string& name, uint64_t& size, std::string& sha256)
 {
     url.clear();
     name.clear();
     size = 0;
+    sha256.clear();
     if (!j.contains("assets") || !j["assets"].is_array()) return;
     const char* needle = WantedAssetNeedle();
     for (const auto& a : j["assets"])
@@ -77,6 +116,17 @@ void PickAsset(const nlohmann::json& j, std::string& url, std::string& name, uin
         name = n;
         url = a.value("browser_download_url", "");
         size = a.value("size", (uint64_t)0);
+        // GitHub lists "digest": "sha256:<hex>" for assets uploaded since mid-2025.
+        if (a.contains("digest") && a["digest"].is_string())
+        {
+            std::string d = a["digest"].get<std::string>();
+            if (d.rfind("sha256:", 0) == 0 && d.size() == 7 + 64)
+            {
+                d.erase(0, 7);
+                std::transform(d.begin(), d.end(), d.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+                if (d.find_first_not_of("0123456789abcdef") == std::string::npos) sha256 = d;
+            }
+        }
         break;
     }
 }
@@ -107,6 +157,20 @@ void PruneDownloads(const fs::path& dir)
         fs::remove(files[i].path, ec);
         ec.clear();
     }
+}
+
+// fsync a file or a folder (its entries). Linux only: the AppImage path is Linux only.
+bool SyncToDisk([[maybe_unused]] const fs::path& path, [[maybe_unused]] bool dir)
+{
+#ifdef _WIN32
+    return true;
+#else
+    const int fd = ::open(path.c_str(), (dir ? O_RDONLY | O_DIRECTORY : O_RDONLY) | O_CLOEXEC);
+    if (fd < 0) return false;
+    const bool ok = ::fsync(fd) == 0;
+    ::close(fd);
+    return ok;
+#endif
 }
 
 void MakeExecutableIfAppImage(const fs::path& path)
@@ -142,11 +206,12 @@ void UpdateCheck_Start(bool force)
         s_assetUrl.clear();
         s_assetName.clear();
         s_assetSize = 0;
+        s_assetSha256.clear();
     }
     std::thread([] {
         std::string body, err, msg, notes;
         std::string url = "https://github.com/VoltTMC/SonicColorsRecomp/releases";
-        std::string assetUrl, assetName;
+        std::string assetUrl, assetName, assetSha256;
         uint64_t assetSize = 0;
         bool newer = false;
         const bool ok = Http_Get(
@@ -160,12 +225,20 @@ void UpdateCheck_Start(bool force)
                 auto j = nlohmann::json::parse(body);
                 const std::string tag = j.value("tag_name", "");
                 url = j.value("html_url", url);
-                PickAsset(j, assetUrl, assetName, assetSize);
+                PickAsset(j, assetUrl, assetName, assetSize, assetSha256);
                 const std::string local(g_version);
+                // Compare version numbers, not strings: a build ahead of the latest
+                // release (or a bare commit hash) was offered that release as an update.
+                const std::vector<uint32_t> remoteV = TagNumbers(tag), localV = TagNumbers(local);
+                const int cmp = (!remoteV.empty() && !localV.empty()) ? CompareVersions(remoteV, localV) : 0;
                 if (tag.empty())
                     msg = "No release tag in the API response.";
-                else if (NormTag(tag) == NormTag(local))
+                else if (NormTag(tag) == NormTag(local) || (!remoteV.empty() && !localV.empty() && cmp == 0))
                     msg = std::format("Up to date (latest {}).", tag);
+                else if (!remoteV.empty() && !localV.empty() && cmp < 0)
+                    msg = std::format("This build ({}) is newer than the latest release ({}).", local, tag);
+                else if (!remoteV.empty() && localV.empty())
+                    msg = std::format("Latest release is {} (this build: {}, a development build).", tag, local);
                 else
                 {
                     newer = true;
@@ -188,6 +261,7 @@ void UpdateCheck_Start(bool force)
             s_assetUrl = std::move(assetUrl);
             s_assetName = std::move(assetName);
             s_assetSize = assetSize;
+            s_assetSha256 = std::move(assetSha256);
         }
         s_newer.store(newer, std::memory_order_relaxed);
         s_done.store(true, std::memory_order_release);
@@ -237,20 +311,21 @@ void UpdateCheck_StartDownload()
     s_dlProgress.done.store(0);
     s_dlProgress.total.store(0);
     s_dlProgress.cancel.store(false);
-    std::string url, name;
+    std::string url, name, sha256;
     uint64_t size = 0;
     {
         std::lock_guard lk(s_mu);
         url = s_assetUrl;
         name = s_assetName;
         size = s_assetSize;
+        sha256 = s_assetSha256;
     }
     {
         std::lock_guard lk(s_dlMu);
         s_dlPath.clear();
         s_dlMsg = std::format("Downloading {}…", name);
     }
-    std::thread([url, name, size] {
+    std::thread([url, name, size, sha256] {
         std::error_code ec;
         fs::path dir = Platform_UserDir() / "downloads";
         fs::create_directories(dir, ec);
@@ -270,6 +345,13 @@ void UpdateCheck_StartDownload()
             {
                 ok = false;
                 err = vErr;
+            }
+            else if (!sha256.empty() && Sha256_FileHex(dest) != sha256)
+            {
+                // TLS covers the transfer; this also catches a truncated or corrupted
+                // file and a CDN serving the wrong bytes.
+                ok = false;
+                err = "downloaded file does not match the release's SHA-256 checksum";
             }
             else
             {
@@ -426,7 +508,6 @@ bool UpdateCheck_ApplyAppImageAndRelaunch(std::string& err)
         return false;
     }
     const fs::path tmp = dest.string() + ".new";
-    const fs::path bak = dest.string() + ".preupdate";
     std::error_code ec;
     fs::remove(tmp, ec);
     ec.clear();
@@ -437,10 +518,17 @@ bool UpdateCheck_ApplyAppImageAndRelaunch(std::string& err)
         return false;
     }
     MakeExecutableIfAppImage(tmp);
-    fs::remove(bak, ec);
-    ec.clear();
-    fs::copy_file(dest, bak, fs::copy_options::overwrite_existing, ec);
-    // Backup is best-effort; continue even if it fails on some filesystems.
+    // The new AppImage must be on disk before the rename replaces the old one: otherwise
+    // a power cut (a Steam Deck battery running out) right after could leave an empty or
+    // half-written AppImage that does not start. No ".preupdate" copy: a failed rename
+    // leaves the old AppImage untouched, so it protected nothing and cost a full copy.
+    if (!SyncToDisk(tmp, false))
+    {
+        fs::remove(tmp, ec);
+        err = "Preparing installation failed: could not write the update to disk. "
+              "Your previous AppImage is unchanged.";
+        return false;
+    }
     if (!Platform_ReplaceFile(tmp.string(), dest.string()))
     {
         fs::remove(tmp, ec);
@@ -449,7 +537,8 @@ bool UpdateCheck_ApplyAppImageAndRelaunch(std::string& err)
         return false;
     }
     MakeExecutableIfAppImage(dest);
-    fs::remove(bak, ec);
+    SyncToDisk(dest.parent_path(), true);   // the rename itself; best effort
+    fs::remove(fs::path(dest.string() + ".preupdate"), ec);   // left by older versions
     LOG_INFO("applied AppImage update → {}", dest.string());
     Platform_RelaunchExecutable(dest.string());
     err = "Restart failed after install; relaunch the AppImage manually.";

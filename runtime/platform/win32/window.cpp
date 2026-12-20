@@ -1,6 +1,7 @@
 // The game window on Windows: its own thread runs the message loop.
 #include "../window.h"
 #include "../../config.h"
+#include "../../gx/gfx_diag.h"
 #include "../../input/input_edges.h"
 #include "../../log.h"
 #include "../../ui/overlay.h"
@@ -20,6 +21,23 @@ static std::atomic<bool> s_resized{ false };
 static bool s_fullscreen = false;   // window thread only
 static int s_lastWindowedW = 0, s_lastWindowedH = 0;
 static bool s_maximized = false;
+// Display refresh (Hz, 0 = unknown), re-read only after the window moves, resizes or the
+// display mode changes: the unlocked frame rate asks every frame, and EnumDisplaySettings
+// is too slow for that.
+static std::atomic<float> s_refreshHz{ 0.0f };
+static std::atomic<bool> s_refreshStale{ true };
+static HMONITOR s_refreshMon = nullptr;   // window thread only: monitor s_refreshHz is for
+
+// WM_MOVE / WM_SIZE arrive for every step of a drag. Re-reading the rate on each of them
+// ran EnumDisplaySettings on the guest thread every frame while the window moved; only a
+// move onto another monitor can change it. MonitorFromWindow is cheap.
+static void NoteMonitor(HWND hwnd)
+{
+    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    if (mon == s_refreshMon) return;
+    s_refreshMon = mon;
+    s_refreshStale = true;
+}
 constexpr UINT WM_APP_FULLSCREEN = WM_APP + 1;   // wParam: 1 fullscreen, 0 windowed
 constexpr UINT WM_APP_WINDOWSIZE = WM_APP + 2;   // wParam: width, lParam: height
 
@@ -96,7 +114,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         { void Gamepad_StopRumble(); Gamepad_StopRumble(); }
         TerminateProcess(GetCurrentProcess(), 0);
         return 0;
+    case WM_MOVE:
+        NoteMonitor(hwnd);
+        break;
+    case WM_DISPLAYCHANGE:   // mode change: same monitor, maybe another rate
+        s_refreshStale = true;
+        break;
     case WM_SIZE:
+        NoteMonitor(hwnd);   // maximizing / fullscreen can land on another monitor
         s_resized = true;
         if (wp == SIZE_MINIMIZED || wp == SIZE_RESTORED || wp == SIZE_MAXIMIZED)
         {
@@ -133,7 +158,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_SYSKEYDOWN:
         // Bit 30 set ⇒ was already down (auto-repeat). Only latch true edges.
         if (!(lp & (1u << 30)))
+        {
+            if (msg == WM_KEYDOWN && GfxDiag::OnKeyDown((int)wp)) return 0;   // SCR_GFX_DIAG_KEYS=1 only
             InputEdges_KeyDown((int)wp);
+        }
         if (msg == WM_KEYDOWN)
         {
             const int vkFs = Config_HotkeyVk(g_config.hotkeyFullscreen, VK_F11);
@@ -290,14 +318,19 @@ bool Window_Cursor(int& x, int& y)
 float Window_DisplayRefreshHz()
 {
     if (!s_hwnd) return 0.0f;
+    if (!s_refreshStale.exchange(false, std::memory_order_relaxed))
+        return s_refreshHz.load(std::memory_order_relaxed);
+    float hz = 0.0f;
     HMONITOR mon = MonitorFromWindow(s_hwnd, MONITOR_DEFAULTTONEAREST);
     MONITORINFOEXW mi{};
     mi.cbSize = sizeof(mi);
-    if (!GetMonitorInfoW(mon, &mi)) return 0.0f;
     DEVMODEW dm{};
     dm.dmSize = sizeof(dm);
-    if (!EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) return 0.0f;
-    return dm.dmDisplayFrequency > 0 ? (float)dm.dmDisplayFrequency : 0.0f;
+    if (GetMonitorInfoW(mon, &mi) && EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) &&
+        dm.dmDisplayFrequency > 1)   // 0 and 1 mean "hardware default"
+        hz = (float)dm.dmDisplayFrequency;
+    s_refreshHz.store(hz, std::memory_order_relaxed);
+    return hz;
 }
 
 bool Window_CursorInClient(int x, int y, float& u, float& v)

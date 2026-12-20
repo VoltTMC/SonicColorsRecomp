@@ -73,6 +73,8 @@ PPC_EXTERN_FUNC(ovr_PictureFrameUpdate);
 PPC_EXTERN_FUNC(ovr_PictureFrameWait);
 PPC_EXTERN_FUNC(ovr_PlayerGetPos);
 PPC_EXTERN_FUNC(ovr_PlayerGetWorldMtxPtr);
+PPC_EXTERN_FUNC(ovr_PlayerIgnoreObjCheck);
+PPC_EXTERN_FUNC(ovr_PlayerIgnoreObjSet);
 PPC_EXTERN_FUNC(ovr_SIGetType);
 PPC_EXTERN_FUNC(ovr_ScnMdlSimpleCalcWorld);
 PPC_EXTERN_FUNC(ovr_SelectThread);
@@ -14648,9 +14650,9 @@ PPC_GEN_FUNC(fn_8020D998);
 PPC_GEN_FUNC(fn_8020D9C0);
 PPC_GEN_FUNC(fn_8020D9E8);
 PPC_GEN_FUNC(fn_8020DA18);
-PPC_GEN_FUNC(fn_8020DA60);
+PPC_GEN_FUNC(fn_8020DA60_impl); PPC_FORCEINLINE PPC_GEN_FUNC(fn_8020DA60) { ovr_PlayerIgnoreObjSet(ctx, base); }
 PPC_GEN_FUNC(fn_8020DAAC);
-PPC_GEN_FUNC(fn_8020DAE0);
+PPC_GEN_FUNC(fn_8020DAE0_impl); PPC_FORCEINLINE PPC_GEN_FUNC(fn_8020DAE0) { ovr_PlayerIgnoreObjCheck(ctx, base); }
 PPC_GEN_FUNC(fn_8020DB1C);
 PPC_GEN_FUNC(fn_8020DB54);
 PPC_GEN_FUNC(fn_8020DB7C);

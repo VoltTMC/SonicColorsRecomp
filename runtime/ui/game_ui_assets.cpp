@@ -362,6 +362,7 @@ bool GameUi_DecodeTpl(const uint8_t* d, size_t size, std::vector<GameUiImage>& o
     if (size < 12 || BE32(d) != 0x0020AF30) return false;
     const uint32_t n = BE32(d + 4), table = BE32(d + 8);
     if (n > 1024 || (uint64_t)table + (uint64_t)n * 8 > size) return false;
+    std::vector<uint8_t> palette;
     for (uint32_t i = 0; i < n; i++)
     {
         const uint32_t ih = BE32(d + table + i * 8), ph = BE32(d + table + i * 8 + 4);
@@ -388,7 +389,13 @@ bool GameUi_DecodeTpl(const uint8_t* d, size_t size, std::vector<GameUiImage>& o
             tlutFmt = BE32(d + ph + 4);
             const uint32_t pd = BE32(d + ph + 8);
             if ((uint64_t)pd + entries * 2ull > size) return false;
-            tlut = d + pd;
+            // The decoder indexes the palette with every value the format can hold, not
+            // just the entry count the file gives, so a short palette is copied into a
+            // full-size one (missing entries black) instead of reading past the file.
+            const size_t full = img.gxFormat == TF_C4 ? 16 : img.gxFormat == TF_C8 ? 256 : 0x4000;
+            palette.assign(full * 2, 0);
+            memcpy(palette.data(), d + pd, std::min<size_t>(entries, full) * 2);
+            tlut = palette.data();
         }
         img.rgba.assign((size_t)img.width * img.height, 0);
         GXTex_Decode(img.rgba.data(), d + data, img.width, img.height, img.gxFormat, tlut, tlutFmt);

@@ -90,6 +90,19 @@ int main()
         Expect(idx[0] == 0 && idx[1] == 1 && idx[2] == 2, "quad t0");
         Expect(idx[3] == 0 && idx[4] == 2 && idx[5] == 3, "quad t1");
 
+        // 4k+3 quad vertices: the last three draw a triangle (Dolphin AddQuads).
+        idx.clear();
+        Expect(NativeDraw::ExpandGxPrimitive(0, 10, 7, nullptr, idx, topo), "quad tail");
+        Expect(idx.size() == 9, "quad tail count");
+        Expect(idx[6] == 14 && idx[7] == 15 && idx[8] == 16, "quad tail tri");
+        idx.clear();
+        uint8_t qskip[7] = {0, 0, 0, 0, 0, 0, 0};
+        Expect(NativeDraw::ExpandGxPrimitive(1, 0, 7, qskip, idx, topo), "quad tail skip path");
+        Expect(idx.size() == 9 && idx[6] == 4 && idx[8] == 6, "quad tail skip tri");
+        idx.clear();
+        Expect(NativeDraw::ExpandGxPrimitive(0, 0, 6, nullptr, idx, topo), "quad 4k+2");
+        Expect(idx.size() == 6, "quad 4k+2 drops two");
+
         idx.clear();
         Expect(NativeDraw::ExpandGxPrimitive(5, 0, 4, nullptr, idx, topo), "lines");
         Expect(topo == NativeDraw::Topology::LineList && idx.size() == 4, "lines");

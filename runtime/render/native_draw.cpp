@@ -178,7 +178,7 @@ bool ExpandGxPrimitive(int gxPrim, uint32_t vertexBase, uint32_t vertexCount, co
         switch (gxPrim)
         {
         case 0:
-        case 1: need = (size_t)(vertexCount / 4) * 6; break;
+        case 1: need = (size_t)(vertexCount / 4) * 6 + (vertexCount % 4 == 3 ? 3 : 0); break;
         case 2: need = (size_t)(vertexCount / 3) * 3; break;
         case 3:
         case 4: need = vertexCount >= 2 ? (size_t)(vertexCount - 2) * 3 : 0; break;
@@ -201,7 +201,8 @@ bool ExpandGxPrimitive(int gxPrim, uint32_t vertexBase, uint32_t vertexCount, co
         case 1:
         {
             const size_t old = outIndices.size();
-            const size_t add = (size_t)(vertexCount / 4) * 6;
+            const bool tail = vertexCount % 4 == 3;
+            const size_t add = (size_t)(vertexCount / 4) * 6 + (tail ? 3 : 0);
             outIndices.resize(old + add);
             uint32_t* dst = outIndices.data() + old;
             for (uint32_t i = 0; i + 3 < vertexCount; i += 4)
@@ -213,6 +214,14 @@ bool ExpandGxPrimitive(int gxPrim, uint32_t vertexBase, uint32_t vertexCount, co
                 dst[4] = vertexBase + i + 2;
                 dst[5] = vertexBase + i + 3;
                 dst += 6;
+            }
+            // Three vertices left over draw one triangle (Dolphin IndexGenerator
+            // AddQuads). Dropping them left a hole at the end of the run.
+            if (tail)
+            {
+                dst[0] = vertexBase + vertexCount - 3;
+                dst[1] = vertexBase + vertexCount - 2;
+                dst[2] = vertexBase + vertexCount - 1;
             }
             s_stats.expansions++;
             return true;
@@ -298,6 +307,8 @@ bool ExpandGxPrimitive(int gxPrim, uint32_t vertexBase, uint32_t vertexCount, co
             emitTri(i, i + 1, i + 2);
             emitTri(i, i + 2, i + 3);
         }
+        if (vertexCount % 4 == 3)
+            emitTri(vertexCount - 3, vertexCount - 2, vertexCount - 1);
         break;
     case 2: // triangles
         for (uint32_t i = 0; i + 2 < vertexCount; i += 3)

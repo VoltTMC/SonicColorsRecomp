@@ -312,7 +312,10 @@ void WritePB(uint32_t addr, const AXPBWii& pb)
 }
 
 // ---------------------------------------------------------------- voice processing
-uint32_t Resample(const std::function<int16_t(uint32_t)>& input, int16_t* output, uint32_t count, int16_t* last, uint32_t pos, uint32_t ratio, int srctype, const int16_t* coeffs)
+// Input is a template parameter, not std::function: it is called once per sample per
+// voice on the game thread, and an indirect call there could not be inlined.
+template <typename Input>
+uint32_t Resample(const Input& input, int16_t* output, uint32_t count, int16_t* last, uint32_t pos, uint32_t ratio, int srctype, const int16_t* coeffs)
 {
     int readCount = 0;
     if (coeffs && srctype == SRCTYPE_POLYPHASE)
@@ -782,11 +785,14 @@ void AX_ProcessCommandList(uint32_t addr, uint16_t size)
     if (size >= 512) { LOG_ERROR("AX: command list too large ({})", size); return; }
     CopyFromEmuSwapped16(s_cmdlist, addr, size * 2);
     uint32_t i = 0;
-    auto nxt = [&]() -> uint16_t { return i < 512 ? s_cmdlist[i++] : 0; };
+    // Only `size` words were copied in; past them are stale words of an earlier list.
+    auto nxt = [&]() -> uint16_t { return i < size ? s_cmdlist[i++] : 0; };
     auto nxt32 = [&]() -> uint32_t { uint32_t hi = nxt(); return (hi << 16) | nxt(); };
     uint32_t pbAddr = 0;
     for (int guard = 0; guard < 256; guard++)
     {
+        // A list that ends without its end command stops here, not on whatever follows.
+        if (i >= size) return;
         uint16_t cmd = nxt();
         if (s_oldAXWii)
         {

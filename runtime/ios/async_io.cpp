@@ -100,7 +100,7 @@ void RunJob(AsyncIoJob& j)
         return;
     }
 
-    j.hostBuf.assign(j.len, 0);
+    j.hostBuf.resize(j.len);   // not zeroed (NoInitAllocator); delivery zeroes past bytesReturned
     j.bytesReturned = 0;
     bool ok = false;
     switch (j.kind)

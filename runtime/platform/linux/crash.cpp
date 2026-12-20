@@ -45,6 +45,12 @@ static void CrashHandler(int sig, siginfo_t* si, void* uc)
 {
     static std::atomic<bool> inHandler{ false };
     if (inHandler.exchange(true)) _exit(2);
+    // The report below allocates and takes the log lock. A crash inside malloc (heap
+    // corruption) or inside a log write leaves that lock held by this thread, and the
+    // report would wait on it forever: the game froze with no report. SIGALRM's default
+    // action ends the process, so a stuck report still exits (Windows gives up after 60 s).
+    signal(SIGALRM, SIG_DFL);
+    alarm(10);
     uintptr_t rip = ContextPC(uc);
     uintptr_t addr = (sig == SIGSEGV || sig == SIGBUS) ? (uintptr_t)si->si_addr : 0;
     LOG_ERROR("=== host exception {} (code {}) at rip={:x} (fault addr {:x}) ===", SignalName(sig), si->si_code, rip, addr);
@@ -68,6 +74,7 @@ static void CrashHandler(int sig, siginfo_t* si, void* uc)
     fflush(stdout);
     Log_MarkAbnormalExit("Host crash — see SonicColorsRecomp.log (becomes .1.log on next launch).");
     Gamepad_StopRumble();
+    alarm(300);   // the report is written; the box waits for the player, so give it longer
     if (!g_noMessageBox)
         Platform_ErrorBox("Sonic Colors - Recompiled",
                           "The game crashed. Details are in SonicColorsRecomp.log "

@@ -16,6 +16,12 @@
 // the band's timer (prm +8, which the function advances by its dt) is pre-adjusted so it still
 // advances by the real dt. At 30 FPS and below nothing changes.
 // SCR_PATH_CORRECT_30=0 disables it.
+//
+// Not for the Cyan Laser on a path (CPosturePhantomLaser, call at 0x80284344): there the
+// function only replaces the lateral velocity (no position move), and the laser needs that
+// e / dt to bend onto its path every step. With dt = 1/30 at 120 FPS the pull is a quarter, the
+// laser drifts off the curve and its flight ends early (Planet Wisp Act 4: the laser stops
+// short of the dash panel). The laser keeps the real dt.
 #include "../game_addrs.h"
 #include "../kernel/memory.h"
 
@@ -59,6 +65,9 @@ void WriteF32(uint32_t a, float f)
 
 constexpr float kRefDt = 1.0f / 30.0f;
 
+// Return address of the laser posture's call (fn_80283E94, bl at 0x80284344).
+constexpr uint32_t kLaserPostureLr = 0x80284348;
+
 }  // namespace
 
 // r3 owner, r4 body, r5 path, r6 prm {+0 T, +4 band, +8 t}, r7 flag, f1 dt
@@ -66,7 +75,8 @@ PPC_OVERRIDE(PathLateralCorrect)
 {
     const uint32_t prm = ctx.r[6];
     const float dt = (float)ctx.f[1].f64;
-    if (!Enabled() || !IsGuestEa(prm) || !(dt > 0.0f) || dt >= kRefDt * 0.999f)
+    if (!Enabled() || !IsGuestEa(prm) || !(dt > 0.0f) || dt >= kRefDt * 0.999f ||
+        ctx.lr == kLaserPostureLr)
     {
         PPC_ORIGINAL(PathLateralCorrect);
         return;

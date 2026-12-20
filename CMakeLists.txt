@@ -366,6 +366,22 @@ if(WIN32 OR LINUX)
                                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
                                                                  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
 
+    # Display-list replay applies the list's current BP / XF / indexed-XF values
+    # after the list is rewritten in place (black / tinted objects regression).
+    add_executable(scr_dl_replay_ir_refresh_test EXCLUDE_FROM_ALL
+                   tools/dl_replay_ir_refresh_test/main.cpp runtime/gx/gx_dl_replay.cpp)
+    target_include_directories(scr_dl_replay_ir_refresh_test PRIVATE runtime)
+    if(LINUX OR MINGW)
+        target_compile_options(scr_dl_replay_ir_refresh_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(scr_dl_replay_ir_refresh_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    if(MSVC_FRONTEND)
+        target_compile_options(scr_dl_replay_ir_refresh_test PRIVATE /EHsc /utf-8)
+    endif()
+    set_target_properties(scr_dl_replay_ir_refresh_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${SCR_OUT_DIR}
+                                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
+                                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
+
     # A6e: Vulkan default / resolve precedence (no GPU required).
     add_executable(scr_a6e_renderer_default_test EXCLUDE_FROM_ALL
                    tools/a6e_renderer_default_test/main.cpp runtime/gx/gfx_backend.cpp)
@@ -1172,7 +1188,7 @@ if(WIN32 OR LINUX)
                                                           RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${SCR_OUT_DIR}
                                                           RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
 
-    add_executable(scr_config_test EXCLUDE_FROM_ALL tools/config_test/main.cpp runtime/config.cpp)
+    add_executable(scr_config_test EXCLUDE_FROM_ALL tools/config_test/main.cpp runtime/config.cpp runtime/ios/fs_atomic.cpp)
     target_include_directories(scr_config_test PRIVATE runtime)
     if(LINUX)
         target_compile_options(scr_config_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)

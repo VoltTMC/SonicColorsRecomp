@@ -102,7 +102,7 @@ static bool FstFile(const std::vector<uint8_t>& fst, const char* name, uint64_t&
 
 static std::string Read(uint64_t off, uint32_t len)
 {
-    std::string s(len, '\0');
+    std::string s(len, 'z');   // not zero: gaps must be cleared by the read itself
     Disc_ReadPartition(off, len, (uint8_t*)s.data());
     return s;
 }

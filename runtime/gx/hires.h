@@ -12,13 +12,19 @@ void HiRes_Init(const std::string& configuredDir);
 bool HiRes_Enabled();
 size_t HiRes_LoadedCount();
 // Drop HD replacements unused for a long time / over a hard cap (VRAM bound on long sessions).
-void HiRes_TickEvict(uint32_t frame);
+// The renderer's frame number, stamped on each replacement texture as it is used.
+void HiRes_SetFrame(uint32_t frame);
+// Releases replacement textures last used before frame `cutoff` (0 = none), then
+// enforces the hard cap. The renderer calls it about once a second.
+void HiRes_EvictBefore(uint32_t cutoff);
 
 // Looks up a replacement for a texture about to be decoded. `data` covers the base
 // level, `tlut` the 512-byte-aligned TMEM palette (CI formats). Returns an SRV with
-// a reference owned by the caller, or nullptr.
+// a reference owned by the caller, or nullptr. Replacements are read and decoded on a
+// loader thread: while one is, this returns nullptr with *pending set; draw the original
+// and ask again on a later frame.
 ID3D11ShaderResourceView* HiRes_Find(const uint8_t* data, uint32_t dataSize, const uint8_t* tlut, uint32_t tlutSize,
-                                     uint32_t fmt, uint32_t w, uint32_t h, bool mipmapped);
+                                     uint32_t fmt, uint32_t w, uint32_t h, bool mipmapped, bool* pending = nullptr);
 
 // --dump-textures: writes every decoded texture as <exe>/dump/textures/<game ID>/<name>.png
 extern bool g_dumpTextures;
