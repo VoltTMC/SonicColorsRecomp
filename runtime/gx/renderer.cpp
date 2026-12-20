@@ -19,6 +19,9 @@
 #include "../tas/tas.h"
 #include "../debug/a2g_natural_trace.h"
 #include <algorithm>
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 #include <memory>
 #include <unordered_map>
 #include <type_traits>
@@ -92,6 +95,57 @@ static uint64_t Hash64(const void* data, size_t n, uint64_t seed = 0x9E3779B97F4
     h *= M;
     h ^= h >> 29;
     return h;
+}
+
+// Texture data hash: each texture is re-hashed the first time it is used in a frame
+// (about 7 MB a frame in heavy stg110 scenes). XXH3-style SSE2 accumulation over
+// 64-byte stripes, about twice Hash64's speed. The keys advance every stripe, so
+// moving a block changes the hash. Values live only in the in-memory texture cache.
+static uint64_t HashBlock(const void* data, size_t n, uint64_t seed = 0x9E3779B97F4A7C15ull)
+{
+#if defined(__SSE2__) || defined(_M_X64)
+    const uint8_t* p = (const uint8_t*)data;
+    const __m128i step = _mm_set_epi64x(0x165667B19E3779F9ll, (long long)0x9E3779B185EBCA87ull);
+    __m128i k0 = _mm_set_epi64x(0x1CAD21F72C81017Cll, (long long)0xBE4BA423396CFEB8ull);
+    __m128i k1 = _mm_set_epi64x((long long)0xDB979083E96DD4DEull, 0x1F67B3B7A4A44072ll);
+    __m128i k2 = _mm_set_epi64x(0x78E5C0CC4EE679CBll, 0x2172FFCC7DD05A82ll);
+    __m128i k3 = _mm_set_epi64x((long long)0x8E2443F7744608B8ull, 0x4C263A81E69035E0ll);
+    __m128i a0 = _mm_set1_epi64x((long long)(seed ^ n)), a1 = _mm_set1_epi64x((long long)(seed * 3));
+    __m128i a2 = _mm_set1_epi64x((long long)~seed), a3 = _mm_set1_epi64x((long long)(seed + n));
+    size_t i = 0;
+    auto acc = [&](__m128i& a, __m128i k, size_t off) {
+        const __m128i d = _mm_loadu_si128((const __m128i*)(p + i + off));
+        const __m128i x = _mm_xor_si128(d, k);
+        const __m128i prod = _mm_mul_epu32(x, _mm_shuffle_epi32(x, 0x31));
+        a = _mm_add_epi64(a, _mm_add_epi64(prod, _mm_shuffle_epi32(d, 0x4E)));
+    };
+    for (; i + 64 <= n; i += 64)
+    {
+        acc(a0, k0, 0);
+        acc(a1, k1, 16);
+        acc(a2, k2, 32);
+        acc(a3, k3, 48);
+        k0 = _mm_add_epi64(k0, step);
+        k1 = _mm_add_epi64(k1, step);
+        k2 = _mm_add_epi64(k2, step);
+        k3 = _mm_add_epi64(k3, step);
+    }
+    uint64_t lanes[8];
+    _mm_storeu_si128((__m128i*)lanes, a0);
+    _mm_storeu_si128((__m128i*)(lanes + 2), a1);
+    _mm_storeu_si128((__m128i*)(lanes + 4), a2);
+    _mm_storeu_si128((__m128i*)(lanes + 6), a3);
+    const uint64_t M = 0x9FB21C651E98DF25ull;
+    uint64_t h = seed ^ n;
+    for (int l = 0; l < 8; l++)
+    {
+        h = (h ^ lanes[l]) * M;
+        h ^= h >> 29;
+    }
+    return Hash64(p + i, n - i, h);   // tail under 64 bytes
+#else
+    return Hash64(data, n, seed);
+#endif
 }
 
 template <typename K>
@@ -1796,7 +1850,7 @@ static ID3D11ShaderResourceView* GetTexture(int map, uint32_t* outW, uint32_t* o
     else
     {
         const uint64_t tHash = FrameProfOn() ? Platform_PerfCounter() : 0;
-        dataHash = Hash64(src, total);
+        dataHash = HashBlock(src, total);
         if (tHash)
         {
             s_texHashBytes += total;
