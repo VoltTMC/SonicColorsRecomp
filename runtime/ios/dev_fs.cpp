@@ -21,9 +21,12 @@ static fs::path HostPath(const std::string& nandPath)
     return fs::path(IOS_NandRoot()) / fs::path(std::u8string(p.begin(), p.end()));
 }
 
+// A NAND path stays under the NAND root: no "..", and no ':' or '\\', which on
+// Windows make a drive or root-relative path that replaces the root when joined.
 static bool ValidPath(const std::string& p)
 {
-    return !p.empty() && p[0] == '/' && p.find("..") == std::string::npos;
+    return !p.empty() && p[0] == '/' && p.find("..") == std::string::npos &&
+           p.find_first_of(":\\") == std::string::npos;
 }
 
 // ------------------------------------------------------------------ file handle
@@ -288,6 +291,9 @@ public:
                 Write32(0x80000000 | r.io[0].addr, (uint32_t)names.size());
                 return { IPC_SUCCESS };
             }
+            // The listing form takes the path and the entry limit in, the names and
+            // the count out. Any other shape would index past the vectors.
+            if (r.in.size() < 2 || r.io.size() < 2) return { FS_EINVAL };
             uint32_t maxEntries = Read32(0x80000000 | r.in[1].addr);
             uint8_t* o = PhysPtr(r.io[0].addr);
             memset(o, 0, r.io[0].size);

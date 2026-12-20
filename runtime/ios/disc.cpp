@@ -1,4 +1,6 @@
 #include "disc.h"
+
+#include <cstring>
 #include "host_io.h"
 #include "../audio/music_mod.h"
 #include "movie_mod.h"
@@ -110,21 +112,39 @@ bool Disc_Open(const std::string& dataDir, const std::string& isoPath, const std
     // Walk the FST
     struct FstFile { uint32_t entry; std::string rel; uint64_t offset; uint32_t size; };
     std::vector<FstFile> files;
+    // fst.bin is checked against the install's file hashes, but a damaged or hand-edited
+    // copy should fail with a message rather than read past the table.
+    auto badFst = [&](const char* why) {
+        LOG_ERROR("fst.bin is damaged ({}); verify or reinstall the game data", why);
+        return false;
+    };
+    if (fst.size() < 12) return badFst("shorter than the root entry");
     uint32_t numEntries = BE32(&fst[8]);
-    const uint8_t* strings = fst.data() + numEntries * 12;
+    if (numEntries == 0 || (uint64_t)numEntries * 12 > fst.size()) return badFst("entry count past the end");
+    const uint8_t* strings = fst.data() + (size_t)numEntries * 12;
+    const size_t stringsSize = fst.size() - (size_t)numEntries * 12;
     std::vector<std::pair<uint32_t, std::string>> dirStack;   // (end index, path relative to files/)
     dirStack.push_back({ numEntries, "" });
     for (uint32_t i = 1; i < numEntries; i++)
     {
-        while (!dirStack.empty() && i >= dirStack.back().first)
+        while (dirStack.size() > 1 && i >= dirStack.back().first)
             dirStack.pop_back();
-        const uint8_t* e = fst.data() + i * 12;
+        const uint8_t* e = fst.data() + (size_t)i * 12;
         bool isDir = e[0] != 0;
         uint32_t nameOff = BE32(e) & 0xFFFFFF;
-        std::string name((const char*)strings + nameOff);
+        if (nameOff >= stringsSize) return badFst("name offset past the end");
+        const size_t nameLen = strnlen((const char*)strings + nameOff, stringsSize - nameOff);
+        if (nameOff + nameLen >= stringsSize) return badFst("unterminated name");
+        std::string name((const char*)strings + nameOff, nameLen);
+        if (name.empty() || name == "." || name == ".." || name.find_first_of("/\\:") != std::string::npos)
+            return badFst("invalid file name");
         std::string rel = dirStack.back().second.empty() ? name : dirStack.back().second + "/" + name;
         if (isDir)
-            dirStack.push_back({ BE32(e + 8), rel });
+        {
+            const uint32_t end = BE32(e + 8);
+            if (end <= i || end > dirStack.back().first) return badFst("directory end out of range");
+            dirStack.push_back({ end, rel });
+        }
         else
             files.push_back({ i, rel, (uint64_t)BE32(e + 4) << 2, BE32(e + 8) });
     }
