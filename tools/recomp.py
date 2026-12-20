@@ -63,6 +63,10 @@ class FuncGen:
         self.out = []
         self.labels = set()
         self.calls = set()
+        # CR bits this function reads and writes, and whether it may keep them in
+        # locals (see crl_finish)
+        self.cr_r, self.cr_w = set(), set()
+        self.cr_bad = False
 
     def inside(self, t):
         return self.start <= t < self.end
@@ -105,7 +109,47 @@ class FuncGen:
         return f'{fn}(base, {ea_expr}, {val});'
 
     def cr_record(self, val):
-        self.emit(f'PPC_CR0({val});')
+        self.crf_w(0)
+        self.emit(f'PPC_CR0_A($CR, {val});')
+
+    # ------------------------------------------------------------ CR locals
+    # A function keeps its CR bits in `uint8_t crl[32]` (SROA turns it into
+    # registers) unless it hands the whole CR to something else: mfcr/mtcrf (CR
+    # save/restore), sc/rfi/traps/illegal ops (the interpreter or OS reads ctx.cr),
+    # a runtime patch, or a write to cr2-cr4 (callee-saved, so a well-formed function
+    # writes them only after saving the CR with mfcr). Text is emitted with $CR for the
+    # array; crl_finish picks crl or ctx.cr. In a crl function:
+    # - bits it reads are loaded from ctx.cr at entry (a caller's crclr 6 for varargs);
+    # - cr logical ops and mcrf also write ctx.cr ($WT), so a call sees them;
+    # - bits it writes are stored to ctx.cr before every tail jump ($SPILL), in case
+    #   the function boundary splits code that shares a compare.
+    # Volatile fields (cr0, cr1, cr5-cr7) are not stored at calls or returns: the
+    # ABI lets a callee clobber them and no caller reads them after a call.
+    def crb(self, k):
+        self.cr_r.add(k)
+        return f'$CR[{k}]'
+
+    def crf_w(self, f):
+        self.cr_w.update(range(4 * f, 4 * f + 4))
+
+    def crl_finish(self, entries):
+        bad = self.cr_bad or any(8 <= k < 20 for k in self.cr_w)
+        bad = bad or any(('ppc_illegal(' in t or 'ppc_sc(' in t or 'ppc_rfi(' in t or 'ppc_trap(' in t)
+                         for t in entries)
+        bad = bad or any(self.inside(a) for a in self.rc.patches)
+        local = not bad and bool(self.cr_w or self.cr_r)
+        arr = 'crl' if local else 'ctx.cr'
+        spill = ''.join(f'ctx.cr[{k}] = crl[{k}]; ' for k in sorted(self.cr_w)) if local else ''
+        wt = (lambda m: f' ctx.cr[{m.group(1)}] = crl[{m.group(1)}];') if local else (lambda m: '')
+        out = []
+        for t in entries:
+            t = re.sub(r'\$WT\((\d+)\)', wt, t)
+            t = t.replace('$SPILL', spill).replace('$CR', arr)
+            out.append(t)
+        if local:
+            init = ''.join(f' crl[{k}] = ctx.cr[{k}];' for k in sorted(self.cr_r))
+            out[0] = f'\tuint8_t crl[32];{init}\n' + out[0]
+        return out
 
     def lname(self, t):
         # by offset: the same in every release's copy of the function
@@ -118,8 +162,8 @@ class FuncGen:
     def tailcall(self, target):
         if self.rc.is_func(target):
             self.calls.add(target)
-            return f'{{ {self.rc.fname(target)}(ctx, base); return; }}'
-        return f'{{ PPC_CALL_INDIRECT({h(target)}); return; }}'
+            return f'{{ $SPILL{self.rc.fname(target)}(ctx, base); return; }}'
+        return f'{{ $SPILLPPC_CALL_INDIRECT({h(target)}); return; }}'
 
     def cond(self, bo, bi):
         pre = ''
@@ -128,7 +172,7 @@ class FuncGen:
             pre = '--ctx.ctr; '
             parts.append('ctx.ctr == 0' if (bo & 2) else 'ctx.ctr != 0')
         if not (bo & 0x10):
-            parts.append(f'ctx.cr[{bi}]' if (bo & 8) else f'!ctx.cr[{bi}]')
+            parts.append(self.crb(bi) if (bo & 8) else '!' + self.crb(bi))
         return pre, (' && '.join(parts) if parts else 'true')
 
     def goto(self, a, t):
@@ -164,6 +208,7 @@ class FuncGen:
             # falls through into the next function
             self.emit(self.tailcall(self.end))
         entries.append('\n'.join(self.out))
+        entries = self.crl_finish(entries)
         # label positions as entry indices (the label goes before that entry)
         labels = frozenset(1 + (t - self.start) // 4 for t in self.labels)
         return Body(self.f.get('name'), labels, entries)
@@ -230,7 +275,7 @@ class FuncGen:
                 lines = [f'switch (ctx.ctr - {h(self.start)}) {{']
                 for t in sorted(set(self.jt[a])):
                     lines.append(f'\tcase {h(t - self.start)}: {self.goto(a, t)}')
-                lines.append(f'\tdefault: {{ PPC_CALL_INDIRECT(ctx.ctr); return; }}')
+                lines.append(f'\tdefault: {{ $SPILLPPC_CALL_INDIRECT(ctx.ctr); return; }}')
                 lines.append('\t}')
                 body = '\n\t'.join(lines)
                 if c != 'true':
@@ -239,9 +284,9 @@ class FuncGen:
                 e(pre + body)
                 return True
             if c == 'true':
-                e(pre + '{ PPC_CALL_INDIRECT(ctx.ctr); return; }')
+                e(pre + '{ $SPILLPPC_CALL_INDIRECT(ctx.ctr); return; }')
                 return True
-            e(f'{pre}if ({c}) {{ PPC_CALL_INDIRECT(ctx.ctr); return; }}')
+            e(f'{pre}if ({c}) {{ $SPILLPPC_CALL_INDIRECT(ctx.ctr); return; }}')
             return False
         if op == 'rfi':
             e('ppc_rfi(ctx, base); return;')
@@ -279,14 +324,15 @@ class FuncGen:
             return False
         if op in ('cmpi', 'cmpli', 'cmp', 'cmpl'):
             f_ = i.crfd
+            self.crf_w(f_)
             if op == 'cmpi':
-                e(f'PPC_CMPS({f_}, (int32_t){R(A)}, {i.simm});')
+                e(f'PPC_CMPS_A($CR, {f_}, (int32_t){R(A)}, {i.simm});')
             elif op == 'cmpli':
-                e(f'PPC_CMPU({f_}, {R(A)}, {h(i.uimm)}u);')
+                e(f'PPC_CMPU_A($CR, {f_}, {R(A)}, {h(i.uimm)}u);')
             elif op == 'cmp':
-                e(f'PPC_CMPS({f_}, (int32_t){R(A)}, (int32_t){R(B)});')
+                e(f'PPC_CMPS_A($CR, {f_}, (int32_t){R(A)}, (int32_t){R(B)});')
             else:
-                e(f'PPC_CMPU({f_}, {R(A)}, {R(B)});')
+                e(f'PPC_CMPU_A($CR, {f_}, {R(A)}, {R(B)});')
             return False
 
         S = i.rs
@@ -443,7 +489,8 @@ class FuncGen:
             e(f'ea = {self.ra0(A)} + {R(B)}; ctx.reserve = 1; ctx.reserve_addr = ea; {R(d)} = {self.ld(4, "ea", -1)};')
             return False
         if op == 'stwcx.':
-            e(f'ea = {self.ra0(A)} + {R(B)}; {self.st(4, "ea", R(S), -1)} ctx.cr[0] = 0; ctx.cr[1] = 0; ctx.cr[2] = 1; ctx.cr[3] = ctx.xer_so; ctx.reserve = 0;')
+            e(f'ea = {self.ra0(A)} + {R(B)}; {self.st(4, "ea", R(S), -1)} $CR[0] = 0; $CR[1] = 0; $CR[2] = 1; $CR[3] = ctx.xer_so; ctx.reserve = 0;')
+            self.crf_w(0)
             return False
 
         # paired single loads/stores
@@ -530,9 +577,11 @@ class FuncGen:
             e(f'ctx.sr[{R(B)} >> 28] = {R(S)};')
             return False
         if op == 'mfcr':
+            self.cr_bad = True
             e(f'{R(d)} = ppc_get_cr(ctx);')
             return False
         if op == 'mtcrf':
+            self.cr_bad = True
             if i.crm == 0xFF:
                 e(f'ppc_set_cr(ctx, {R(S)});')
             else:
@@ -540,15 +589,19 @@ class FuncGen:
             return False
         if op == 'mcrf':
             df, sf = i.crfd, i.crfs
-            e(f'memcpy(&ctx.cr[{4 * df}], &ctx.cr[{4 * sf}], 4);')
+            src = [self.crb(4 * sf + k) for k in range(4)]
+            self.crf_w(df)
+            e('{ ' + ''.join(f'uint8_t m{k}_ = {src[k]}; ' for k in range(4))
+              + ''.join(f'$CR[{4 * df + k}] = m{k}_;$WT({4 * df + k}) ' for k in range(4)) + '}')
             return False
         if op == 'mcrxr':
             df = i.crfd
-            e(f'ctx.cr[{4 * df}] = ctx.xer_so; ctx.cr[{4 * df + 1}] = ctx.xer_ov; ctx.cr[{4 * df + 2}] = ctx.xer_ca; ctx.cr[{4 * df + 3}] = 0; ctx.xer_so = ctx.xer_ov = ctx.xer_ca = 0;')
+            self.crf_w(df)
+            e(f'$CR[{4 * df}] = ctx.xer_so; $CR[{4 * df + 1}] = ctx.xer_ov; $CR[{4 * df + 2}] = ctx.xer_ca; $CR[{4 * df + 3}] = 0; ctx.xer_so = ctx.xer_ov = ctx.xer_ca = 0;')
             return False
         if op in ('crand', 'cror', 'crxor', 'crnand', 'crnor', 'creqv', 'crandc', 'crorc'):
             bd, ba, bb = i.crbd, i.crba, i.crbb
-            ca, cb = f'ctx.cr[{ba}]', f'ctx.cr[{bb}]'
+            ca, cb = f'$CR[{ba}]', f'$CR[{bb}]'
             expr = {
                 'crand': f'{ca} & {cb}', 'cror': f'{ca} | {cb}', 'crxor': f'{ca} ^ {cb}',
                 'crnand': f'!({ca} & {cb})', 'crnor': f'!({ca} | {cb})',
@@ -558,7 +611,10 @@ class FuncGen:
                 expr = '0'
             if op == 'creqv' and ba == bb:
                 expr = '1'
-            e(f'ctx.cr[{bd}] = (uint8_t)({expr});')
+            if '$CR' in expr:
+                self.cr_r.update((ba, bb))
+            self.cr_w.add(bd)
+            e(f'$CR[{bd}] = (uint8_t)({expr});$WT({bd})')
             return False
         if op in ('tw', 'twi'):
             b_ = R(B) if op == 'tw' else h(i.simm)
@@ -649,7 +705,8 @@ class FuncGen:
         elif op == 'fsel':
             e(f'{F(d)} = ({F(A)} >= 0.0) ? {F(C)} : {F(B)};')
         elif op in ('fcmpu', 'fcmpo'):
-            e(f'PPC_FCMP({i.crfd}, {F(A)}, {F(B)});')
+            self.crf_w(i.crfd)
+            e(f'PPC_FCMP_A($CR, {i.crfd}, {F(A)}, {F(B)});')
             return False
         elif op == 'frsp':
             e(f'{{ double v_ = (double)(float){F(B)}; ctx.f[{d}].f64 = v_; ctx.f[{d}].ps1 = v_; }}')
@@ -681,13 +738,15 @@ class FuncGen:
             sf = i.crfs
             df = i.crfd
             sh = 28 - 4 * sf
-            e(f'{{ uint32_t v_ = (ctx.fpscr >> {sh}) & 0xF; ctx.cr[{4 * df}] = (v_ >> 3) & 1; ctx.cr[{4 * df + 1}] = (v_ >> 2) & 1; ctx.cr[{4 * df + 2}] = (v_ >> 1) & 1; ctx.cr[{4 * df + 3}] = v_ & 1; }}')
+            self.crf_w(df)
+            e(f'{{ uint32_t v_ = (ctx.fpscr >> {sh}) & 0xF; $CR[{4 * df}] = (v_ >> 3) & 1; $CR[{4 * df + 1}] = (v_ >> 2) & 1; $CR[{4 * df + 2}] = (v_ >> 1) & 1; $CR[{4 * df + 3}] = v_ & 1; }}')
             return False
         else:
             e(f'ppc_illegal(ctx, base, {h(a)}, {h(i.w)});')
             return False
         if i.rc:
-            e('PPC_CR1();')
+            self.crf_w(1)
+            e('PPC_CR1_A($CR);')
         return False
 
     def paired(self, a, i):
@@ -755,10 +814,12 @@ class FuncGen:
         elif op == 'ps_merge11':
             setps(a1, b1, rnd=False)
         elif op in ('ps_cmpu0', 'ps_cmpo0'):
-            e(f'PPC_FCMP({i.crfd}, {a0}, {b0});')
+            self.crf_w(i.crfd)
+            e(f'PPC_FCMP_A($CR, {i.crfd}, {a0}, {b0});')
             return False
         elif op in ('ps_cmpu1', 'ps_cmpo1'):
-            e(f'PPC_FCMP({i.crfd}, {a1}, {b1});')
+            self.crf_w(i.crfd)
+            e(f'PPC_FCMP_A($CR, {i.crfd}, {a1}, {b1});')
             return False
         elif op == 'dcbz_l':
             e(f'ppc_dcbz(base, {self.ra0(A)} + ctx.r[{B}]);')
@@ -767,7 +828,8 @@ class FuncGen:
             e(f'ppc_illegal(ctx, base, {h(a)}, {h(i.w)});')
             return False
         if i.rc:
-            e('PPC_CR1();')
+            self.crf_w(1)
+            e('PPC_CR1_A($CR);')
         return False
 
 

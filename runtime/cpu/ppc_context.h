@@ -251,12 +251,19 @@ PPC_FORCEINLINE void ppc_dcbz(uint8_t* base, uint32_t ea)
 PPC_FORCEINLINE void ppc_dcbi(uint8_t* base, uint32_t ea) { (void)base; (void)ea; }
 
 // ------------------------------------------------------------------ integer helpers
-#define PPC_CMPS(f, a, b) do { int32_t a_ = (a), b_ = (b); ctx.cr[4*(f)] = a_ < b_; ctx.cr[4*(f)+1] = a_ > b_; ctx.cr[4*(f)+2] = a_ == b_; ctx.cr[4*(f)+3] = ctx.xer_so; } while (0)
-#define PPC_CMPU(f, a, b) do { uint32_t a_ = (a), b_ = (b); ctx.cr[4*(f)] = a_ < b_; ctx.cr[4*(f)+1] = a_ > b_; ctx.cr[4*(f)+2] = a_ == b_; ctx.cr[4*(f)+3] = ctx.xer_so; } while (0)
-#define PPC_CR0(v) PPC_CMPS(0, (int32_t)(v), 0)
-#define PPC_CR1() do { ctx.cr[4] = (ctx.fpscr >> 31) & 1; ctx.cr[5] = (ctx.fpscr >> 30) & 1; ctx.cr[6] = (ctx.fpscr >> 29) & 1; ctx.cr[7] = (ctx.fpscr >> 28) & 1; } while (0)
-#define PPC_FCMP(f, a, b) do { double a_ = (a), b_ = (b); ctx.cr[4*(f)] = a_ < b_; ctx.cr[4*(f)+1] = a_ > b_; ctx.cr[4*(f)+2] = a_ == b_; ctx.cr[4*(f)+3] = (a_ != a_) || (b_ != b_); \
-    ctx.fpscr = (ctx.fpscr & ~0xF000u) | ((uint32_t)ctx.cr[4*(f)] << 15) | ((uint32_t)ctx.cr[4*(f)+1] << 14) | ((uint32_t)ctx.cr[4*(f)+2] << 13) | ((uint32_t)ctx.cr[4*(f)+3] << 12); } while (0)
+// The _A forms take the CR bit array: ctx.cr, or crl, the local copy the recompiler
+// keeps in functions that never hand the whole CR to anything else (tools/recomp.py).
+#define PPC_CMPS_A(c, f, a, b) do { int32_t a_ = (a), b_ = (b); c[4*(f)] = a_ < b_; c[4*(f)+1] = a_ > b_; c[4*(f)+2] = a_ == b_; c[4*(f)+3] = ctx.xer_so; } while (0)
+#define PPC_CMPU_A(c, f, a, b) do { uint32_t a_ = (a), b_ = (b); c[4*(f)] = a_ < b_; c[4*(f)+1] = a_ > b_; c[4*(f)+2] = a_ == b_; c[4*(f)+3] = ctx.xer_so; } while (0)
+#define PPC_CR0_A(c, v) PPC_CMPS_A(c, 0, (int32_t)(v), 0)
+#define PPC_CR1_A(c) do { c[4] = (ctx.fpscr >> 31) & 1; c[5] = (ctx.fpscr >> 30) & 1; c[6] = (ctx.fpscr >> 29) & 1; c[7] = (ctx.fpscr >> 28) & 1; } while (0)
+#define PPC_FCMP_A(c, f, a, b) do { double a_ = (a), b_ = (b); c[4*(f)] = a_ < b_; c[4*(f)+1] = a_ > b_; c[4*(f)+2] = a_ == b_; c[4*(f)+3] = (a_ != a_) || (b_ != b_); \
+    ctx.fpscr = (ctx.fpscr & ~0xF000u) | ((uint32_t)c[4*(f)] << 15) | ((uint32_t)c[4*(f)+1] << 14) | ((uint32_t)c[4*(f)+2] << 13) | ((uint32_t)c[4*(f)+3] << 12); } while (0)
+#define PPC_CMPS(f, a, b) PPC_CMPS_A(ctx.cr, f, a, b)
+#define PPC_CMPU(f, a, b) PPC_CMPU_A(ctx.cr, f, a, b)
+#define PPC_CR0(v) PPC_CR0_A(ctx.cr, v)
+#define PPC_CR1() PPC_CR1_A(ctx.cr)
+#define PPC_FCMP(f, a, b) PPC_FCMP_A(ctx.cr, f, a, b)
 
 PPC_FORCEINLINE uint32_t ppc_divw(uint32_t a, uint32_t b)
 {
