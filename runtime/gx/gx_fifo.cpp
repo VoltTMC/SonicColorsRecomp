@@ -1183,12 +1183,14 @@ static void GpuThread()
         size_t w = s_ringW.load(std::memory_order_acquire);
         if (w == r)
         {
+            g_probeGxBusy.store(0, std::memory_order_relaxed);
             // A99: typed Imm/idx cmds can be ready after the ring has caught up
             // (SkipPipeBytes does not advance localW/ringW). Drain them before sleep;
             // otherwise WakeGpu alone leaves the GPU looping on an empty ring forever
             // while typedPending>0 and the guest waits for PE/CP effects.
             if (GfxNative_TypedReady(s_fifoDecodedW))
             {
+                g_probeGxBusy.store(1, std::memory_order_relaxed);
                 std::lock_guard lk(s_gpuLock);
                 ProcessFifoAndTyped();
                 if (s_cpuWaiting.load()) s_cpuWake->Set();
@@ -1217,6 +1219,7 @@ static void GpuThread()
             }
             continue;
         }
+        g_probeGxBusy.store(1, std::memory_order_relaxed);
         std::lock_guard lk(s_gpuLock);
         size_t n = w - r;
         size_t off = r % RING_SIZE;
@@ -1300,6 +1303,7 @@ std::unique_lock<std::mutex> GX_SyncGPU()
         }
     }
     Perf_OnGxSyncBegin();
+    const uint8_t prevBlocked = g_probeGuestBlocked.exchange(2, std::memory_order_relaxed);
     s_cpuWaiting++;
     const uint64_t tSync = Platform_PerfCounter();
     for (;;)
@@ -1317,6 +1321,7 @@ std::unique_lock<std::mutex> GX_SyncGPU()
         s_cpuWake->Wait(1);
     }
     s_cpuWaiting--;
+    g_probeGuestBlocked.store(prevBlocked, std::memory_order_relaxed);
     Perf_OnGxSyncEnd();
     GfxNative_NoteA173SyncGpuMiss();
     const uint64_t freq = Platform_PerfFrequency();
@@ -1388,7 +1393,9 @@ static inline void Gather(const uint8_t* b, int n)
             Publish();
             s_gpuWake->Set();
             s_cpuWaiting++;
+            const uint8_t prevBlocked = g_probeGuestBlocked.exchange(2, std::memory_order_relaxed);
             s_cpuWake->Wait(1);
+            g_probeGuestBlocked.store(prevBlocked, std::memory_order_relaxed);
             s_cpuWaiting--;
         }
         size_t off = s_localW % RING_SIZE;

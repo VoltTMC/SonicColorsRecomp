@@ -3,6 +3,7 @@
 #include "../cpu/cpu.h"
 #include "../env.h"
 #include "../hw/hw.h"
+#include "../perf.h"
 #include "../log.h"
 #include "../platform/platform.h"
 
@@ -140,6 +141,7 @@ void Sched_IdleWait()
     // Run anything already due; otherwise sleep until the timer thread or a
     // hardware completion signals us.
     const uint64_t t0 = Platform_PerfCounter();
+    const uint8_t prevBlocked = g_probeGuestBlocked.exchange(1, std::memory_order_relaxed);
     SchedIdleCause cause = IDLE_TIMEOUT;
     for (int spins = 0; spins < 1000; spins++)
     {
@@ -152,6 +154,7 @@ void Sched_IdleWait()
         }
         s_idleWake->Wait(2);
     }
+    g_probeGuestBlocked.store(prevBlocked, std::memory_order_relaxed);
     const uint64_t freq = Platform_PerfFrequency();
     if (freq)
     {

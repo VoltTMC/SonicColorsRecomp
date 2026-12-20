@@ -42,6 +42,7 @@
 #include "input/input_edges.h"
 
 #include <atomic>
+#include <thread>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -424,6 +425,9 @@ static uint64_t ThreadCpuNs()
 }
 static uint64_t Freq() { return Platform_PerfFrequency(); }
 
+std::atomic<uint8_t> g_probeGuestBlocked{ 0 };
+std::atomic<uint8_t> g_probeGxBusy{ 0 };
+
 namespace
 {
 struct SampleSlot
@@ -437,6 +441,31 @@ std::atomic<uint64_t> g_sampleHits{ 0 };
 std::atomic<uint64_t> g_otherHits{ 0 };
 std::atomic<uint64_t> g_gapHits{ 0 };
 std::atomic<int> g_inGuestGap{ 0 };
+
+// [guest: 0 running, 1 idle, 2 GX wait, 3 frame-pacing wait][GX busy], in ns
+static std::atomic<uint64_t> s_ovlNs[4][2];
+static void StartOverlapProbe()
+{
+    const char* e = std::getenv("SCR_OVERLAP_PROBE");
+    if (!(e && e[0] && e[0] != '0')) return;
+    static bool started = false;
+    if (started) return;
+    started = true;
+    std::thread([] {
+        uint64_t last = Now();
+        for (;;)
+        {
+            Platform_SleepUs(100);
+            const uint64_t now = Now();
+            int g = g_inGuestGap.load(std::memory_order_relaxed) ? g_probeGuestBlocked.load(std::memory_order_relaxed) : 3;
+            if (g > 3) g = 0;
+            const int x = g_probeGxBusy.load(std::memory_order_relaxed) ? 1 : 0;
+            s_ovlNs[g][x].fetch_add(now - last, std::memory_order_relaxed);
+            last = now;
+        }
+    }).detach();
+    LOG_INFO("overlap probe on (SCR_OVERLAP_PROBE)");
+}
 SampleSlot g_gapSamples[4096];
 pthread_t g_sampleThread{};
 
@@ -526,6 +555,7 @@ void Perf_SetEnabled(bool on)
     {
         g_perfGxTiming = true;
         StartGuestSampler();
+        StartOverlapProbe();
     }
 }
 bool Perf_Enabled() { return s_on; }
@@ -992,6 +1022,19 @@ void Perf_LogStatus(double secs)
                                 g_schedIdleCauseNames[i], idleNs[i] * 1e-6 / guestN, (double)idleN[i] / guestN);
         idleBuf[len] = 0;
         LOG_INFO("idle-wait: {:.2f} ms/frame |{}", idleTot * 1e-6 / guestN, idleBuf);
+        {
+            uint64_t o[4][2];
+            uint64_t ot = 0;
+            for (int g = 0; g < 4; g++)
+                for (int x = 0; x < 2; x++)
+                    ot += (o[g][x] = s_ovlNs[g][x].exchange(0, std::memory_order_relaxed));
+            // Now() ticks, as the gap counters
+            auto ms = [&](uint64_t t) { return t * nsToMs / guestN; };
+            if (ot)
+                LOG_INFO("overlap: guest+gx {:.2f} | guest only (gx idle) {:.2f} | gx only, guest idle {:.2f} | "
+                         "gx only, guest in GX sync {:.2f} | both idle {:.2f} | pacing wait gx busy/idle {:.2f}/{:.2f} ms/frame",
+                         ms(o[0][1]), ms(o[0][0]), ms(o[1][1]), ms(o[2][1]), ms(o[1][0] + o[2][0]), ms(o[3][1]), ms(o[3][0]));
+        }
         // otherInWait is FrameLoopWait minus the VIGetRetraceCount equal-count spin.
         // On the heavy path the spin is 0 and otherInWait is the pad to the next
         // VI field: gap + in-wait lands on 3 fields (50 ms) once the gap passes 33.3 ms.

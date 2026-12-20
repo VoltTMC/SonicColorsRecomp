@@ -1,5 +1,13 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
+
+// Overlap probe (SCR_OVERLAP_PROBE=1 with --perf): a sampler thread reads these and
+// reports how much of each frame the guest and the GX thread spend working at once.
+// Guest: 0 running, 1 idle (every guest thread blocked), 2 blocked on the GX thread
+// (GX_SyncGPU / ring full). GX: 1 while it has commands to process.
+extern std::atomic<uint8_t> g_probeGuestBlocked;
+extern std::atomic<uint8_t> g_probeGxBusy;
 
 // Lightweight frame-pipeline diagnostics (--perf). Separates guest sim, VI, GX sync,
 // host render/present so an in-stage 30 Hz cap can be attributed correctly.
