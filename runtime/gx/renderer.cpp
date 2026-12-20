@@ -337,6 +337,8 @@ static bool s_flushFromIndexedXf = false;
 // A3s mid-stage CPU timers (ns); reset via Render_MidProfReset.
 static uint64_t s_midFlushNs = 0, s_midXfUploadNs = 0, s_midDrawDecodeNs = 0, s_midFlushPrepNs = 0;
 static uint64_t s_midFlushCount = 0, s_midDrawCount = 0, s_midDrawIndexed = 0;
+// SCR_FRAME_PROFILE: texture data hashed by GetTexture (once per texture per frame).
+static uint64_t s_texHashBytes = 0, s_texHashN = 0, s_texHashNs = 0;
 static uint64_t s_frameFlushNs = 0, s_frameXfUploadNs = 0, s_frameFlushPrepNs = 0, s_frameDecodeNs = 0;
 static uint64_t s_frameFlushCount = 0, s_frameDrawIndexed = 0;
 static int s_midProf = -1;
@@ -357,6 +359,10 @@ static ID3D11DepthStencilState* s_boundDepth = nullptr;
 static ID3D11RenderTargetView* s_boundRtv = nullptr;
 static ID3D11DepthStencilView* s_boundDsv = nullptr;
 static ID3D11InputLayout* s_boundLayout = nullptr;
+// VB/IB stay bound at offset 0; draws select their range with DrawIndexed's start
+// index and base vertex instead of rebinding at a new offset every Flush.
+static ID3D11Buffer* s_boundVb = nullptr;
+static ID3D11Buffer* s_boundIb = nullptr;
 static bool s_boundVsCb = false, s_boundPsCb = false, s_boundXfSrv = false;
 static VSConstants s_lastVsCb{};
 static PSConstants s_lastPsCb{};
@@ -421,6 +427,7 @@ static void InvalidateHostBindCache()
     s_boundRtv = nullptr;
     s_boundDsv = nullptr;
     s_boundLayout = nullptr;
+    s_boundVb = s_boundIb = nullptr;
     s_boundVsCb = s_boundPsCb = s_boundXfSrv = false;
     s_haveVsCb = s_havePsCb = false;
     s_texFpValid = false;
@@ -1788,7 +1795,15 @@ static ID3D11ShaderResourceView* GetTexture(int map, uint32_t* outW, uint32_t* o
         dataHash = e.dataHash;
     else
     {
+        const uint64_t tHash = FrameProfOn() ? Platform_PerfCounter() : 0;
         dataHash = Hash64(src, total);
+        if (tHash)
+        {
+            s_texHashBytes += total;
+            s_texHashN++;
+            const uint64_t freq = Platform_PerfFrequency();
+            if (freq) s_texHashNs += (Platform_PerfCounter() - tHash) * 1000000000ull / freq;
+        }
         if (isCI)
         {
             e.dataHash = dataHash;
@@ -2096,6 +2111,7 @@ static void EnsureBuffers(uint32_t vbytes, uint32_t ibytes)
     if (vbytes > s_vbCap)
     {
         if (s_vb) s_vb->Release();
+        s_boundVb = nullptr;
         s_vbCap = std::max(vbytes, 32u << 20);
         s_vbPos = s_vbCap;   // force a discard on first use
         D3D11_BUFFER_DESC d{ s_vbCap, D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0 };
@@ -2104,6 +2120,7 @@ static void EnsureBuffers(uint32_t vbytes, uint32_t ibytes)
     if (ibytes > s_ibCap)
     {
         if (s_ib) s_ib->Release();
+        s_boundIb = nullptr;
         s_ibCap = std::max(ibytes, 8u << 20);
         s_ibPos = s_ibCap;
         D3D11_BUFFER_DESC d{ s_ibCap, D3D11_USAGE_DYNAMIC, D3D11_BIND_INDEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0 };
@@ -2161,6 +2178,14 @@ void Render_MidProfGetPrep(uint64_t* flushPrepNs)
 }
 
 void Render_SubmitProfReset() { s_submit = {}; }
+
+void Render_TexHashTake(uint64_t& bytes, uint64_t& n, uint64_t& ns)
+{
+    bytes = s_texHashBytes;
+    n = s_texHashN;
+    ns = s_texHashNs;
+    s_texHashBytes = s_texHashN = s_texHashNs = 0;
+}
 
 void Render_SubmitProfGet(RenderSubmitProf* out)
 {
@@ -3956,8 +3981,11 @@ static void Flush()
         // per frame even when the matrix block did not change. Upload a
         // seqlock snapshot: the guest thread writes these matrices while this
         // thread reads them, and a torn matrix is a triangle explosion.
-        uint32_t snap[NativeTransform::kDrawBankWords];
-        static uint32_t uploaded[NativeTransform::kDrawBankWords];
+        // Two banks: the snapshot becomes `uploaded` by a pointer swap rather than a
+        // third 6.6 KB copy (heavy scenes upload this about 1,800 times a frame).
+        static uint32_t bankA[NativeTransform::kDrawBankWords], bankB[NativeTransform::kDrawBankWords];
+        static uint32_t* uploaded = bankA;
+        uint32_t* const snap = uploaded == bankA ? bankB : bankA;
         static uint32_t uploadedSeq = 0xFFFFFFFFu;
         static bool have = false;
         const uint32_t seqNow = NativeTransform::WriteSeq();
@@ -3986,15 +4014,15 @@ static void Flush()
             if (seq != 0xFFFFFFFFu)
             {
                 settled = true;
-                if (!have || std::memcmp(uploaded, snap, sizeof(snap)) != 0)
+                if (!have || std::memcmp(uploaded, snap, sizeof(bankA)) != 0)
                 {
-                    static_assert(sizeof(snap) == 0x680 * 4, "XF SRV is 0x680 floats");
+                    static_assert(sizeof(bankA) == 0x680 * 4, "XF SRV is 0x680 floats");
                     D3D11_MAPPED_SUBRESOURCE xm;
                     if (SUCCEEDED(g_ctx->Map(s_xfBuf, 0, D3D11_MAP_WRITE_DISCARD, 0, &xm)))
                     {
-                        std::memcpy(xm.pData, snap, sizeof(snap));
+                        std::memcpy(xm.pData, snap, sizeof(bankA));
                         g_ctx->Unmap(s_xfBuf, 0);
-                        std::memcpy(uploaded, snap, sizeof(snap));
+                        uploaded = snap;
                         have = true;
                         if (SubmitProfOn())
                         {
@@ -4280,7 +4308,10 @@ static void Flush()
     drawCount = (UINT)s_indices.size();
     }
 
-    UINT offset = vbOff;
+    // Ring offsets become the draw's base vertex and start index (vbOff is a multiple
+    // of the stride), so the buffers are bound only when they change.
+    const INT baseVertex = (INT)(vbOff / stride);
+    drawStart += ibOff / 4;
     if (s_layout != s_boundLayout)
     {
         g_ctx->IASetInputLayout(s_layout);
@@ -4288,10 +4319,21 @@ static void Flush()
         if (SubmitProfOn()) s_submit.bindCalls++;
     }
     else if (SubmitProfOn()) s_submit.bindSkipped++;
-    // VB/IB offsets change every Flush — always rebind.
-    g_ctx->IASetVertexBuffers(0, 1, &drawVb, &stride, &offset);
-    g_ctx->IASetIndexBuffer(drawIb, DXGI_FORMAT_R32_UINT, ibOff);
-    if (SubmitProfOn()) s_submit.bindCalls += 2;
+    if (drawVb != s_boundVb)
+    {
+        const UINT zero = 0;
+        g_ctx->IASetVertexBuffers(0, 1, &drawVb, &stride, &zero);
+        s_boundVb = drawVb;
+        if (SubmitProfOn()) s_submit.bindCalls++;
+    }
+    else if (SubmitProfOn()) s_submit.bindSkipped++;
+    if (drawIb != s_boundIb)
+    {
+        g_ctx->IASetIndexBuffer(drawIb, DXGI_FORMAT_R32_UINT, 0);
+        s_boundIb = drawIb;
+        if (SubmitProfOn()) s_submit.bindCalls++;
+    }
+    else if (SubmitProfOn()) s_submit.bindSkipped++;
     if (s_topo != s_boundTopo)
     {
         g_ctx->IASetPrimitiveTopology(s_topo == Topo::Tri ? D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST
@@ -4425,7 +4467,7 @@ static void Flush()
     }
     {
         const uint64_t tDix = (SubmitProfOn() || a5kProf) ? Platform_PerfCounter() : 0;
-        g_ctx->DrawIndexed(drawCount, drawStart, 0);
+        g_ctx->DrawIndexed(drawCount, drawStart, baseVertex);
         if (tDix)
         {
             const uint64_t freq = Platform_PerfFrequency();

@@ -1236,6 +1236,13 @@ void Perf_LogStatus(double secs)
                          "{:08x}:{:016x}/{:016x}/{} {:08x}:{:016x}/{:016x}/{}",
                          s16v, slowv, kwhy[0], k0[0], k1[0], kv[0], kwhy[1], k0[1], k1[1], kv[1], kwhy[2],
                          k0[2], k1[2], kv[2]);
+            {
+                extern void Render_TexHashTake(uint64_t& bytes, uint64_t& n, uint64_t& ns);
+                uint64_t thB = 0, thN = 0, thNs = 0;
+                Render_TexHashTake(thB, thN, thNs);
+                LOG_INFO("perf: tex_hash {:.2f} ms/xfb {:.2f} MB/xfb {:.0f} textures/xfb",
+                         thNs / 1e6 / xfb, thB / 1048576.0 / xfb, thN / xfb);
+            }
             LOG_INFO("perf: frame_flush {:.2f} ms/xfb (prep {:.2f} xf {:.2f}) decode {:.2f} flushes {:.0f} dix {:.0f} "
                      "map {:.2f} ms x{} xfUp {} bind {}/{} cb {}/{} tex {}",
                      (flushNs * nsToMs) / xfb, (prepNs * nsToMs) / xfb, (xfNs * nsToMs) / xfb,
