@@ -102,7 +102,7 @@ std::string Config_Text(const Config& c)
     s += "; last launcher tab: 0=Play 1=Settings 2=Mods 3=Music\n";
     s += std::format("launcher_tab = {}\n", std::clamp(c.launcherTab, 0, 3));
     s += "; last settings sub-tab: 0=Video 1=Input 2=Audio 3=System\n";
-    s += std::format("settings_tab = {}\n", std::clamp(c.settingsTab, 0, 3));
+    s += std::format("settings_tab = {}\n", std::clamp(c.settingsTab, 0, 4));
     s += "; last launcher window size (logical pixels)\n";
     s += std::format("launcher_width = {}\nlauncher_height = {}\n", c.launcherWidth, c.launcherHeight);
     s += "; last build version shown on the Play What's new banner (empty until first launch)\n";
@@ -157,6 +157,12 @@ std::string Config_Text(const Config& c)
     s += "; Empty dir → <userdata>/movie (or next to the exe when portable).\n";
     s += "; Also: mods/<name>/files/movie/*.sfd via the Mods tab.\n";
     s += std::format("enabled = {}\nmovie_dir = {}\n", Bool(c.movieModsEnabled), c.movieModsDir);
+    s += "\n[Netplay]\n";
+    s += "; online player-state sync (proof of concept). mode = off, host or join.\n";
+    s += "; host: others join this PC on UDP <port>. join: address = host name or IP of the host.\n";
+    s += std::format("mode = {}\naddress = {}\nport = {}\nname = {}\n", c.netMode, c.netAddress, c.netPort, c.netName);
+    s += "; colour others see you in (markers, fur): RRGGBB hex, or auto.\n";
+    s += std::format("color = {}\n", c.netColor < 0 ? std::string("auto") : std::format("{:06X}", c.netColor));
     return s;
 }
 
@@ -694,7 +700,7 @@ void Config_Load(const std::string& path)
             else if (key == "hotkey_screenshot") c.hotkeyScreenshot = Config_HotkeyName(val, "F12");
             else if (key == "hotkey_fullscreen") c.hotkeyFullscreen = Config_HotkeyName(val, "F11");
             else if (key == "launcher_tab") c.launcherTab = std::clamp(atoi(val.c_str()), 0, 3);
-            else if (key == "settings_tab") c.settingsTab = std::clamp(atoi(val.c_str()), 0, 3);
+            else if (key == "settings_tab") c.settingsTab = std::clamp(atoi(val.c_str()), 0, 4);
             else if (key == "launcher_width") c.launcherWidth = std::clamp(atoi(val.c_str()), 800, 7680);
             else if (key == "launcher_height") c.launcherHeight = std::clamp(atoi(val.c_str()), 560, 4320);
             else if (key == "last_seen_version") c.lastSeenVersion = val;
@@ -747,6 +753,19 @@ void Config_Load(const std::string& path)
         {
             if (key == "enabled") c.movieModsEnabled = ParseBool(val);
             else if (key == "movie_dir") c.movieModsDir = val;
+        }
+        else if (section == "netplay")
+        {
+            if (key == "mode") c.netMode = val;
+            else if (key == "address") c.netAddress = val;
+            else if (key == "port") c.netPort = std::clamp(atoi(val.c_str()), 1, 65535);
+            else if (key == "name") c.netName = val;
+            else if (key == "color")
+            {
+                char* end = nullptr;
+                const unsigned long v = std::strtoul(val.c_str() + (val.rfind('#', 0) == 0 ? 1 : 0), &end, 16);
+                c.netColor = (val.empty() || val == "auto" || !end || *end) ? -1 : (int)(v & 0xFFFFFF);
+            }
         }
     }
     AudioOut_ApplyVolumes(g_config.masterVolume, g_config.speakerVolume);

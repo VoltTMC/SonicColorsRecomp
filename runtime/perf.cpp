@@ -28,6 +28,7 @@
 #include "audio/music_mod.h"
 #include "debug/a1_xf_capture.h"
 #include "debug/a1b_pose_capture.h"
+#include "net/netplay.h"
 #include "debug/a1c_gx_capture.h"
 #include "debug/a2b_fifo_archive.h"
 #include "debug/a3a_draw_attr.h"
@@ -803,6 +804,7 @@ void Perf_OnGuestFrameEnd()
     A2b_OnSimFrameEnd();  // no-op unless SCR_A2B_FIFO_CAPTURE=1
     A3a_OnSimFrameEnd();  // no-op unless SCR_A3A_DRAW_ATTR=1
     A3b_OnSimFrameEnd();  // no-op unless SCR_A3B_CAMERA_INTERP=1
+    Netplay_OnSimFrameEnd();  // no-op unless [Netplay] mode / SCR_NET_MODE is host or join
     if (!s_on || !t_guest0) return;
     const uint64_t now = Now();
     s_guestNs.fetch_add(now - t_guest0, std::memory_order_relaxed);

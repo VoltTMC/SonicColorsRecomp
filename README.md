@@ -25,6 +25,8 @@ You must own the game. No disc image or assets are shipped in this repository or
 2. Install a build from [Releases](https://github.com/VoltTMC/SonicColorsRecomp/releases), or use [RecompLauncher](https://recomplauncher.com) (Easy Setup picks your disc and extracts game data).
 3. Or run the built-in launcher and choose **Install from disc image…**.
 
+**Multiplayer:** play alongside friends, each in your own game and seeing each other in the same stage. Set it up under Settings → Online. See the [multiplayer guide](docs/MULTIPLAYER.md) for same-network and internet play.
+
 ## Play a build (no compile)
 
 Download a package from [Releases](https://github.com/VoltTMC/SonicColorsRecomp/releases) when available:

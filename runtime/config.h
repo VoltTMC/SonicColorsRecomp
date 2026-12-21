@@ -43,7 +43,7 @@ struct Config
     std::string hotkeyScreenshot = "F12";
     std::string hotkeyFullscreen = "F11";
     int launcherTab = 0;                 // 0 Play, 1 Settings, 2 Mods, 3 Music
-    int settingsTab = 0;                 // 0 Video, 1 Input, 2 Audio, 3 System
+    int settingsTab = 0;                 // 0 Video, 1 Input, 2 Audio, 3 System, 4 Online
     int launcherWidth = 1060;            // last launcher window size (logical px)
     int launcherHeight = 740;
     std::string lastSeenVersion;         // g_version last acknowledged on Play (What's new)
@@ -87,6 +87,12 @@ struct Config
     // [Movie] A3y loose SFD cutscene replacements (userdata/movie/*.sfd)
     bool movieModsEnabled = true;
     std::string movieModsDir;   // empty: <user>/movie
+    // [Netplay] online player-state sync (runtime/net/netplay.h); env SCR_NET_* overrides
+    std::string netMode = "off";   // off | host | join
+    std::string netAddress;        // join: host name or IP (optionally host:port)
+    int netPort = 27020;           // UDP port to host on / join
+    std::string netName;           // shown to other players (empty: "Player")
+    int netColor = -1;             // 0xRRGGBB marker / fur colour others see; -1: automatic
 };
 
 extern Config g_config;

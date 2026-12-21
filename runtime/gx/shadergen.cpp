@@ -303,6 +303,7 @@ cbuffer PSConst : register(b0)
     int4 fogColor;
     float4 fogRange[3];
     float4 depthParams;
+    float4 tint;
 };
 Texture2D tex[8] : register(t0);
 SamplerState samp[8] : register(s0);
@@ -552,6 +553,13 @@ int4 sampleTex(uint m, int2 uv)
     bool rgba6 = k.pixelFormat == 1;
     if (rgba6) W(s, "\to.col.rgb = float3(prev.rgb >> 2) / 63.0;\n");
     else W(s, "\to.col.rgb = float3(prev.rgb) / 255.0;\n");
+    // Netplay puppet recolour: blue-dominant pixels (Sonic's fur) take the tint's hue at
+    // their own brightness; skin, gloves and shoes keep theirs.
+    W(s, "\tif (tint.a > 0.0)\n\t{\n"
+         "\t\tfloat3 c = o.col.rgb;\n"
+         "\t\tfloat blueness = smoothstep(0.06, 0.2, (c.b - max(c.r, c.g)) / max(c.b, 0.001));\n"
+         "\t\tfloat3 tn = tint.rgb / max(max(tint.r, tint.g), max(tint.b, 0.001));\n"
+         "\t\to.col.rgb = lerp(c, tn * max(c.b, max(c.r, c.g)), blueness * tint.a);\n\t}\n");
     if (k.dstAlphaEnable)
         W(s, rgba6 ? "\to.col.a = float(alphaRef.z >> 2) / 63.0;\n" : "\to.col.a = float(alphaRef.z) / 255.0;\n");
     else

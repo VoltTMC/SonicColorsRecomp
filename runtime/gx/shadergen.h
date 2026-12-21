@@ -64,4 +64,8 @@ struct alignas(16) PSConstants
     int32_t fogColor[4];
     float fogRange[3][4];
     float depthParams[4];      // x = farZ, y = zRange (24-bit units)
+    float tint[4];             // netplay puppet fur recolour: rgb hue, a strength (0 = none), BP 0x5D
 };
+
+// Host-only BP register (unused by GX): a netplay puppet tint, 0xRRGGBB, 0 = none.
+constexpr uint32_t kBpHostTint = 0x5D;

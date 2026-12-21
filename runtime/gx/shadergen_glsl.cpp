@@ -328,6 +328,7 @@ layout(set=0, binding=2) uniform PSConst
     ivec4 fogColor;
     vec4 fogRange[3];
     vec4 depthParams;
+    vec4 tint;
 } ps;
 layout(set=0, binding=3) uniform sampler2D tex[8];
 int idot(ivec3 a, ivec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
@@ -550,6 +551,11 @@ ivec4 sampleTex(uint m, ivec2 uv)
     bool rgba6 = k.pixelFormat == 1;
     if (rgba6) W(s, "\toutColor.rgb = vec3(prev.rgb >> 2) / 63.0;\n");
     else W(s, "\toutColor.rgb = vec3(prev.rgb) / 255.0;\n");
+    W(s, "\tif (ps.tint.a > 0.0)\n\t{\n"
+         "\t\tvec3 c = outColor.rgb;\n"
+         "\t\tfloat blueness = smoothstep(0.06, 0.2, (c.b - max(c.r, c.g)) / max(c.b, 0.001));\n"
+         "\t\tvec3 tn = ps.tint.rgb / max(max(ps.tint.r, ps.tint.g), max(ps.tint.b, 0.001));\n"
+         "\t\toutColor.rgb = mix(c, tn * max(c.b, max(c.r, c.g)), blueness * ps.tint.a);\n\t}\n");
     if (k.dstAlphaEnable)
         W(s, rgba6 ? "\toutColor.a = float(ps.alphaRef.z >> 2) / 63.0;\n" : "\toutColor.a = float(ps.alphaRef.z) / 255.0;\n");
     else

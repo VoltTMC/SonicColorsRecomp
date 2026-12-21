@@ -38559,10 +38559,14 @@ static const PPCFunc Originals[] = {
 	fn_80088CB8_impl,   // BoostPluginTick
 	fn_80033C78_impl,   // PlayerGetWorldMtxPtr
 	fn_80033C34_impl,   // PlayerGetPos
+	fn_80033C08_impl,   // PlayerGetPosPtr
 	fn_80053718_impl,   // BodyGetWorldMtx
 	fn_80571720_impl,   // CameraManagerTick
 	nullptr,   // PlayerSingletonPtr
 	fn_805B87D0_impl,   // ScnMdlSimpleCalcWorld
+	fn_805B07D0_impl,   // DrawResMdlDirectly
+	nullptr,   // CalcViewCpu
+	nullptr,   // EnvelopeWorld
 	fn_803C6920_impl,   // CModelImplCreateWrap
 	nullptr,   // CModelImplCreate
 	fn_80379820_impl,   // sprintf
@@ -38689,6 +38693,6 @@ static const uint32_t Deltas[] = {
 
 // last three: the HOME menu module recompiled at its boot-time link address (tools/rso.py),
 // text begin, end and FNV-1a hash; used only once the module in memory matches
-extern const PPCRegionCode Code = { "SNCP8P", 0, FuncMappings, Originals, 163, Deltas, 0, 0, 0 };
+extern const PPCRegionCode Code = { "SNCP8P", 0, FuncMappings, Originals, 167, Deltas, 0, 0, 0 };
 
 }   // namespace sncp8p

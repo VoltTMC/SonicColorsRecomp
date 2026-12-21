@@ -1732,7 +1732,7 @@ if(WIN32)
     # zlib via scr_archive (SCR_ZLIB_LIB); host_inflate uses the same headers/libs.
     target_link_libraries(SonicColorsRecomp PRIVATE scr_installer imgui scr_archive scr_json SDL3::SDL3
                           winhttp windowscodecs bcrypt d3d11 dxgi d3dcompiler winmm ole32 uuid shell32
-                          psapi ${SCR_XAUDIO_LIB} dbghelp dwmapi)
+                          psapi ${SCR_XAUDIO_LIB} dbghelp dwmapi ws2_32)
 else()
     target_link_libraries(SonicColorsRecomp PRIVATE scr_installer imgui scr_archive scr_json SDL3::SDL3 dxvk vkd3d_shader pthread dl)
 endif()

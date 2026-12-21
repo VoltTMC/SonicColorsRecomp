@@ -40,6 +40,7 @@ struct FragmentParams
     int32_t fogColor[4]{};
     float fogRange[3][4]{};
     float depthParams[4]{}; // farZ, zRange (24-bit units)
+    float tint[4]{};        // netplay puppet tint (PSConstants::tint)
 };
 
 // Immutable per-draw parameter snapshot (not shader identity).
@@ -63,7 +64,7 @@ struct alignas(16) GpuVertexUbo
     float pixelOffset[4];
 };
 
-// Exact GPU memory for binding=2 PSConst (576 bytes).
+// Exact GPU memory for binding=2 PSConst (592 bytes).
 struct alignas(16) GpuFragmentUbo
 {
     int32_t colors[4][4];
@@ -78,10 +79,11 @@ struct alignas(16) GpuFragmentUbo
     int32_t fogColor[4];
     float fogRange[3][4];
     float depthParams[4];
+    float tint[4];
 };
 
 static_assert(sizeof(GpuVertexUbo) == 160, "VSConst GPU size");
-static_assert(sizeof(GpuFragmentUbo) == 576, "PSConst GPU size");
+static_assert(sizeof(GpuFragmentUbo) == 592, "PSConst GPU size");
 static_assert(alignof(GpuVertexUbo) == 16, "VSConst align");
 static_assert(alignof(GpuFragmentUbo) == 16, "PSConst align");
 

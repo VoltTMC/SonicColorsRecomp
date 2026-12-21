@@ -21,6 +21,7 @@ PPC_EXTERN_FUNC(ovr_CModelImplCreateWrap);
 PPC_EXTERN_FUNC(ovr_CameraManagerTick);
 PPC_EXTERN_FUNC(ovr_DamageColliderEnable);
 PPC_EXTERN_FUNC(ovr_DashPanelContact);
+PPC_EXTERN_FUNC(ovr_DrawResMdlDirectly);
 PPC_EXTERN_FUNC(ovr_EffectManagerCalc);
 PPC_EXTERN_FUNC(ovr_EnemyChangeState);
 PPC_EXTERN_FUNC(ovr_EventSet);
@@ -93,6 +94,7 @@ PPC_EXTERN_FUNC(ovr_PictureFrameUpdate);
 PPC_EXTERN_FUNC(ovr_PictureFrameWait);
 PPC_EXTERN_FUNC(ovr_PlayerChangeState);
 PPC_EXTERN_FUNC(ovr_PlayerGetPos);
+PPC_EXTERN_FUNC(ovr_PlayerGetPosPtr);
 PPC_EXTERN_FUNC(ovr_PlayerGetWorldMtxPtr);
 PPC_EXTERN_FUNC(ovr_PlayerIgnoreObjCheck);
 PPC_EXTERN_FUNC(ovr_PlayerIgnoreObjSet);
@@ -1209,7 +1211,7 @@ PPC_GEN_FUNC(fn_80033B18);
 PPC_GEN_FUNC(fn_80033B24);
 PPC_GEN_FUNC(fn_80033B6C);
 PPC_GEN_FUNC(fn_80033BD0);
-PPC_GEN_FUNC(fn_80033C08);
+PPC_GEN_FUNC(fn_80033C08_impl); PPC_FORCEINLINE PPC_GEN_FUNC(fn_80033C08) { ovr_PlayerGetPosPtr(ctx, base); }
 PPC_GEN_FUNC(fn_80033C18);
 PPC_GEN_FUNC(fn_80033C28);
 PPC_GEN_FUNC(fn_80033C34_impl); PPC_FORCEINLINE PPC_GEN_FUNC(fn_80033C34) { ovr_PlayerGetPos(ctx, base); }
@@ -32882,7 +32884,7 @@ PPC_GEN_FUNC(fn_805B0220);
 PPC_GEN_FUNC(fn_805B03F0);
 PPC_GEN_FUNC(fn_805B0500);
 PPC_GEN_FUNC(fn_805B0660);
-PPC_GEN_FUNC(fn_805B07D0);
+PPC_GEN_FUNC(fn_805B07D0_impl); PPC_FORCEINLINE PPC_GEN_FUNC(fn_805B07D0) { ovr_DrawResMdlDirectly(ctx, base); }
 PPC_GEN_FUNC(fn_805B0A00);
 PPC_GEN_FUNC(fn_805B0A40);
 PPC_GEN_FUNC(fn_805B0AB0);

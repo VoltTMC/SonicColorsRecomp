@@ -5,6 +5,7 @@
 #include "../log.h"
 #include "../platform/platform.h"
 #include "a1b_pose_capture.h"
+#include "../net/netplay.h"
 
 #include <cmath>
 #include <cstring>
@@ -29,6 +30,7 @@ PPC_OVERRIDE(BoostPluginSnBoost)
 {
     const uint32_t self = ctx.r[3];
     const uint32_t player = ctx.r[4];
+    Netplay_NotePlayerShell(player, NetShellSource::BoostEnter);
     if (A1b_PoseCaptureEnabled())
         A1b_CachePlayerShell(player);
     float f14 = 0.f, f18 = 0.f;
@@ -80,6 +82,7 @@ PPC_OVERRIDE(BoostPluginTick)
     const uint32_t self = ctx.r[3];
     const uint32_t player = ctx.r[4];
     // A1b: BoostPluginTick r4 is the live player shell during stage (fn_80088CB8).
+    Netplay_NotePlayerShell(player, NetShellSource::BoostTick);
     if (A1b_PoseCaptureEnabled())
         A1b_CachePlayerShell(player);
     uint32_t st1c = 0;

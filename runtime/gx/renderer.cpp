@@ -1,4 +1,5 @@
 // GX -> host renderer (D3D11 today; native Vulkan in A4b stages).
+#include "../net/netplay.h"
 #include "gx_state.h"
 #include "gx_defer.h"
 #include "gfx_backend.h"
@@ -1995,6 +1996,13 @@ static void FillPSConstants(PSConstants& c, const uint32_t* texW, const uint32_t
     }
     c.depthParams[0] = XFFloat(0x1000 + XF_VIEWPORT + 5);
     c.depthParams[1] = XFFloat(0x1000 + XF_VIEWPORT + 2);
+    if (const uint32_t t = BP(kBpHostTint))
+    {
+        c.tint[0] = (float)((t >> 16) & 0xFF) / 255.0f;
+        c.tint[1] = (float)((t >> 8) & 0xFF) / 255.0f;
+        c.tint[2] = (float)(t & 0xFF) / 255.0f;
+        c.tint[3] = 1.0f;   // recolour strength (see the shader generators)
+    }
 }
 
 int32_t g_tevKonst[4][4];
@@ -4714,6 +4722,9 @@ bool Render_HasPendingDraw() { return !s_indices.empty() || s_ret.count != 0; }
 void Render_OnXF(uint32_t addr, uint32_t count, bool indexed)
 {
     if (addr < 0x1000) MarkXfDirtyRange(addr, count);
+    // Netplay markers keep the last perspective projection (XF regs 0x1020..0x1026).
+    if (addr <= 0x1026 && addr + count > 0x1020)
+        Netplay_OnXfWrite(addr, count);
     // Channel / dual-tex / texmtx XF regs feed VSKey — invalidate when deferred.
     if (GxDefer_Enabled() && addr >= XF_NUMCOLORS && addr < XF_POSTMTXINFO + 8)
         GxDefer_Mark(GxDeferFamily::Light | GxDeferFamily::GenMode);

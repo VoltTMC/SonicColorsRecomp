@@ -70,6 +70,9 @@ BoostPluginTick              func 80088CB8
 PlayerGetWorldMtxPtr         func 80033C78
 # A1b: copy world position (fn_80033C34); r3=dst float[3], r4=shell (widely called)
 PlayerGetPos                 func 80033C34
+# Netplay: player position pointer accessor (fn_80033C08) → body+0x58; r3=shell. ~111 callers,
+# so it runs every frame in a stage (unlike PlayerGetPos, which reads the up vector +0x168).
+PlayerGetPosPtr              func 80033C08
 # A1c: body world-mtx accessor (fn_80053718); refreshes +0x0C via fn_800533E8 if dirty bit0; returns body+0x0C
 BodyGetWorldMtx              func 80053718
 # cCameraManager large method containing PushWorldUpVector @ 80571B44; r3=this at entry
@@ -80,6 +83,17 @@ PlayerSingletonPtr           data 808F3378
 #   G3dProc itself (805B8DC0/805BBF40) is NOT hooked — vtable/interrupt call sites faulted under PPC_OVERRIDE.
 #   ViewPos provenance is joined via this+0xF4 against A3h indexed-XF palette bases.
 ScnMdlSimpleCalcWorld        func 805B87D0
+# Netplay puppets: nw4r DrawResMdlDirectly(r3=&ResMdl, r4=ViewPos[], r5=ViewNrm[] (Mtx33),
+#   r6=ViewEnv[], r7=opa bytecode, r8=xlu bytecode, r9=replacement, r10=draw mode).
+#   Reached only by 6 plain `bl` calls (no tail branch / address taken); G3dProc's draw task
+#   passes the active palette slot (this+0xF4/+0xF8/+0xFC + slot * Align32(n * size)).
+DrawResMdlDirectly           func 805B07D0
+# Netplay puppets: nw4r CalcView CPU fallback (G3dProc CALC_VIEW when the locked cache is
+#   not acquired): r3 ViewPos out, r4 ViewNrm out|0, r5 World[], r6 World attribs (+0xF0),
+#   r7 count, r8 view MTX34*, r9 &ResMdl, r10 ViewEnv out|0. Envelopes (NodeMix) included.
+#   Called by the runtime, not overridden.
+CalcViewCpu                  func 805AE000
+EnvelopeWorld                func 805AF500
 # A3j: ViewA/B/C (805AE820/805AE340/805AE000) and G3dProc are NOT hooked —
 #   PPC_OVERRIDE late-faults (guest EA 818000a8). Provenance via CalcWorld this
 #   fields (+0xF4 ViewPos, +0xF8 ViewNrm, +0xFC ViewEnv) + A3h palette join.

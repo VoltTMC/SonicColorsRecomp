@@ -1,4 +1,5 @@
 // Approach A3i — live Sonic ScnMdl ownership + world/view calculation provenance.
+#include "../net/netplay.h"
 #include "a3i_model_ownership.h"
 #include "a3j_model_palette.h"
 #include "a3k_owner_transform.h"
@@ -1061,6 +1062,7 @@ PPC_OVERRIDE(ScnMdlSimpleCalcWorld)
         uint32_t gate = 0, resSel = 0;
         const bool inputs = ReadScaleGate(ctx, gate) && ReadResSel(Read32(self + 0xE8), resSel);
         PPC_ORIGINAL(ScnMdlSimpleCalcWorld);
+        Netplay_OnCalcWorld(self);   // netplay markers: camera from Sonic's model (no-op when off)
         uint32_t vout = 0;
         const bool voutOk = inputs && ReadVirtOut(ctx, base, self, vout);
         if (inputs) CalcWorldRemember(self, parent, gate, resSel, vout, voutOk);
@@ -1077,6 +1079,7 @@ PPC_OVERRIDE(ScnMdlSimpleCalcWorld)
     if (A3k_AnyEnabled())
         A3k_OnCalcWorld(th, param);
     PPC_ORIGINAL(ScnMdlSimpleCalcWorld);
+    Netplay_OnCalcWorld(th);
     if (PoseCapture_Enabled())
         PoseCapture_OnCalcWorld(th);
 }

@@ -9,6 +9,8 @@
 #include "../gx/video.h"
 #include "../log.h"
 #include "../perf.h"
+#include "../net/netplay.h"
+#include "../gx/present_layout.h"
 #include "../debug/a1_xf_capture.h"
 #include "../debug/a1b_pose_capture.h"
 #include "../debug/a1c_gx_capture.h"
@@ -550,6 +552,59 @@ void Overlay_BuildFrame(float w, float h)
                 A2gNat_OverlayLine(nat, sizeof(nat));
                 if (nat[0])
                     ImGui::TextUnformatted(nat);
+            }
+        }
+        ImGui::End();
+    }
+
+    if (Netplay_Enabled() && !s_open)
+    {
+        // Other players' markers, drawn over the game image.
+        const PresentLetterbox lb = Present_ComputeLetterbox(w, h, g_config.widescreen, g_config.integerScale);
+        ImDrawList* dl = ImGui::GetBackgroundDrawList();
+        for (const NetScreenMarker& m : Netplay_ScreenMarkers(lb.x, lb.y, lb.w, lb.h))
+        {
+            const ImVec2 c(m.x, m.y);
+            const float r = (m.onScreen ? 9.0f : 6.0f) * scale;
+            if (m.self)
+            {
+                // Alignment test: a ring with a cross, so Sonic stays visible underneath.
+                dl->AddCircle(c, r, 0xFF000000u, 24, 4.0f * scale);
+                dl->AddCircle(c, r, m.color, 24, 2.0f * scale);
+                dl->AddLine(ImVec2(c.x - r * 1.6f, c.y), ImVec2(c.x + r * 1.6f, c.y), m.color, 1.5f * scale);
+                dl->AddLine(ImVec2(c.x, c.y - r * 1.6f), ImVec2(c.x, c.y + r * 1.6f), m.color, 1.5f * scale);
+            }
+            else
+            {
+                dl->AddCircleFilled(c, r + 2.0f * scale, 0xC0000000u, 24);
+                dl->AddCircleFilled(c, r, m.color, 24);
+            }
+            char label[64];
+            if (m.self) std::snprintf(label, sizeof(label), "%s", m.name.c_str());
+            else std::snprintf(label, sizeof(label), "%s  %.0f", m.name.c_str(), m.distance);
+            const ImVec2 ts = ImGui::CalcTextSize(label);
+            ImVec2 tp(c.x - ts.x * 0.5f, c.y - r - 4.0f * scale - ts.y);
+            if (tp.y < lb.y) tp.y = c.y + r + 4.0f * scale;   // edge marker at the top: label below
+            tp.x = std::clamp(tp.x, lb.x + 2.0f, lb.x + lb.w - ts.x - 2.0f);
+            dl->AddRectFilled(ImVec2(tp.x - 4.0f * scale, tp.y - 1.0f), ImVec2(tp.x + ts.x + 4.0f * scale, tp.y + ts.y + 1.0f),
+                              0x90000000u, 3.0f * scale);
+            dl->AddText(tp, m.onScreen ? m.color : (m.color & 0x00FFFFFFu) | 0xB0000000u, label);
+        }
+
+        const std::vector<std::string> lines = Netplay_OverlayLines();
+        const ImGuiViewport* vp = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - 12.0f * scale, vp->WorkPos.y + 12.0f * scale),
+                                ImGuiCond_Always, ImVec2(1.0f, 0.0f));
+        ImGui::SetNextWindowBgAlpha(0.50f);
+        ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
+                                 ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove |
+                                 ImGuiWindowFlags_NoInputs;
+        if (ImGui::Begin("##scr_netplay", nullptr, flags))
+        {
+            for (size_t i = 0; i < lines.size(); i++)
+            {
+                if (i == 0) ImGui::TextDisabled("%s", lines[i].c_str());
+                else ImGui::TextUnformatted(lines[i].c_str());
             }
         }
         ImGui::End();

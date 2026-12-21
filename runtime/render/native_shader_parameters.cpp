@@ -79,6 +79,7 @@ void FromLegacyConstantsInto(const VSConstants& vs, const PSConstants& ps, Param
         CopyArray(out.fragment.fogColor, ps.fogColor);
         CopyArray2(out.fragment.fogRange, ps.fogRange);
         CopyArray(out.fragment.depthParams, ps.depthParams);
+        CopyArray(out.fragment.tint, ps.tint);
     }
     s_stats.translations++;
 }
@@ -111,6 +112,7 @@ void ToLegacyConstants(const Parameters& p, VSConstants& vs, PSConstants& ps)
     CopyArray(ps.fogColor, p.fragment.fogColor);
     CopyArray2(ps.fogRange, p.fragment.fogRange);
     CopyArray(ps.depthParams, p.fragment.depthParams);
+    CopyArray(ps.tint, p.fragment.tint);
 }
 
 void SerializeVertexInto(const VertexParams& in, GpuVertexUbo& out, bool bulkLayout)
@@ -163,6 +165,7 @@ void SerializeFragmentInto(const FragmentParams& in, GpuFragmentUbo& out, bool b
         CopyArray(out.fogColor, in.fogColor);
         CopyArray2(out.fogRange, in.fogRange);
         CopyArray(out.depthParams, in.depthParams);
+        CopyArray(out.tint, in.tint);
     }
     s_stats.serializePs++;
 }

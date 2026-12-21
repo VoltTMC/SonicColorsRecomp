@@ -29,6 +29,7 @@
 #include "version.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -320,7 +321,17 @@ int main(int argc, char** argv)
             Platform_RequestPortable();
     }
     std::string root = Platform_UserDir().string();   // the exe directory on Windows
-    Log_Open((root + "/SonicColorsRecomp.log").c_str());
+    {
+        // Two copies on one PC (netplay testing): SCR_NET_NAME gives each its own log.
+        std::string logName = "SonicColorsRecomp";
+        if (const char* nn = std::getenv("SCR_NET_NAME"); nn && nn[0])
+        {
+            logName += '-';
+            for (const char* c = nn; *c && logName.size() < 48; c++)
+                logName += std::isalnum((unsigned char)*c) ? *c : '_';
+        }
+        Log_Open((root + "/" + logName + ".log").c_str());
+    }
     Config_Load(root + "/config.ini");
     std::string dataDir = g_config.dataDir, isoPath = g_config.isoPath;
     uint32_t watchAddr = 0;

@@ -12,6 +12,7 @@
 #include "../input/gamepad.h"
 #include "../ios/nand_paths.h"
 #include "../log.h"
+#include "../net/netplay.h"
 #include "mods_ui.h"
 #include "../version.h"
 #include "../platform/input.h"
@@ -25,6 +26,7 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <format>
@@ -517,6 +519,140 @@ void AudioTab(SettingsHost host)
         Help("Linux: pick a playback device (SDL). Windows uses the system default output.");
     }
     Setting(host, "remote_speaker");
+}
+
+void OnlineTab(SettingsHost host)
+{
+    Config& c = g_config;
+    const char* rs = RestartTag(host, true);
+    ImGui::SeparatorText("Multiplayer");
+    ImGui::TextDisabled("Play alongside friends in their own games: you see each other as Sonics in the same stage.");
+
+    static const char* const kModes[] = { "off", "host", "join" };
+    static const char* const kModeLabels[] = { "Off", "Host a session", "Join a session" };
+    int mode = 0;
+    for (int i = 0; i < 3; i++)
+        if (!_stricmp(c.netMode.c_str(), kModes[i])) mode = i;
+    if (!_stricmp(c.netMode.c_str(), "client")) mode = 2;
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+    if (ImGui::Combo((std::string("Mode") + rs).c_str(), &mode, kModeLabels, 3))
+    {
+        c.netMode = kModes[mode];
+        Changed(host, true);
+    }
+    Help("Host: others join your PC. Join: connect to someone hosting. Off: single player.");
+
+    auto text = [&](const char* label, std::string& value, size_t maxLen, const char* help) {
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "%s", value.c_str());
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+        if (ImGui::InputText((std::string(label) + rs).c_str(), buf, std::min(sizeof(buf), maxLen + 1)))
+        {
+            value = buf;
+            Changed(host, true);
+        }
+        Help(help);
+    };
+    text("Name", c.netName, 15, "Shown above your Sonic in other players' games (up to 15 characters).");
+    if (mode == 2)
+        text("Host address", c.netAddress, 120,
+             "The host's IP address or host name. Add :port to use a port other than the one below.");
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8);
+    if (ImGui::InputInt((std::string("UDP port") + rs).c_str(), &c.netPort, 1, 100))
+    {
+        c.netPort = std::clamp(c.netPort, 1, 65535);
+        Changed(host, true);
+    }
+    Help(mode == 1 ? "Players join on this UDP port. Over the internet it must be forwarded on your router."
+                   : "The UDP port the host uses (27020 unless they changed it).");
+
+    if (mode == 1)
+    {
+        ImGui::SeparatorText("Your address");
+        // Refreshed every few seconds (Wi-Fi changes); the lookup sends nothing.
+        static std::string s_lan;
+        static double s_lanAt = -100.0;
+        if (ImGui::GetTime() - s_lanAt > 5.0)
+        {
+            s_lan = Netplay_LanAddress();
+            s_lanAt = ImGui::GetTime();
+        }
+        if (s_lan.empty())
+            ImGui::TextDisabled("No network connection found.");
+        else
+        {
+            const std::string share = c.netPort == 27020 ? s_lan : std::format("{}:{}", s_lan, c.netPort);
+            ImGui::Text("Same network (home Wi-Fi / LAN):  %s", share.c_str());
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Copy")) ImGui::SetClipboardText(share.c_str());
+            Help("Players on your network type this into Host address.");
+        }
+        ImGui::TextWrapped("Over the internet: players use your public IP instead (search \"what is my IP\" in a "
+                           "browser) and you forward UDP port %d on your router to this PC. See the guide below.",
+                           c.netPort);
+    }
+
+    if (ImGui::CollapsingHeader("How to connect"))
+    {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(
+            "Everyone needs the same version of the game. One player hosts, everyone else joins.\n\n"
+            "Same network: the host shares the address shown under Your address. Joiners pick "
+            "Join a session, type it in as Host address, and restart.\n\n"
+            "Over the internet:\n"
+            "  1. The host forwards UDP port (default 27020) on their router to their PC "
+            "(router settings, usually Port Forwarding or Virtual Server).\n"
+            "  2. The host allows the game through their firewall (Windows asks the first time you host; "
+            "on Linux, open the UDP port in ufw or firewalld if you use one).\n"
+            "  3. The host shares their public IP (search \"what is my IP\"). Joiners use it as Host address.\n\n"
+            "If port forwarding is not possible (some ISPs share one public IP between customers, "
+            "called CGNAT), use a virtual LAN such as Tailscale, ZeroTier or Radmin VPN: everyone "
+            "joins the same virtual network and the host shares their address on it.\n\n"
+            "Nobody showing up? Check the host's mode is Host, the port numbers match, and the "
+            "firewall allows the game. The on-screen panel shows who is connected.");
+        ImGui::PopTextWrapPos();
+    }
+
+    ImGui::SeparatorText("Your colour");
+    ImGui::TextDisabled("Your marker and your Sonic's fur in everyone else's game.");
+    bool chosen = c.netColor >= 0;
+    if (ImGui::Checkbox((std::string("Choose my colour") + rs).c_str(), &chosen))
+    {
+        c.netColor = chosen ? 0x3080FF : -1;
+        Changed(host, true);
+    }
+    Help("Off: a colour is picked for you at random each session.");
+    if (chosen)
+    {
+        static const uint32_t kPresets[] = { 0xFF3030, 0xFF9020, 0xFFE030, 0x40E040, 0x30E0E0,
+                                             0x3080FF, 0xA050FF, 0xFF50C0, 0xF0F0F0, 0x505050 };
+        for (int i = 0; i < (int)std::size(kPresets); i++)
+        {
+            const uint32_t p = kPresets[i];
+            if (i) ImGui::SameLine();
+            ImGui::PushID(i);
+            const ImVec4 col((p >> 16 & 0xFF) / 255.0f, (p >> 8 & 0xFF) / 255.0f, (p & 0xFF) / 255.0f, 1.0f);
+            const float sz = ImGui::GetFrameHeight() * 1.2f;
+            if (ImGui::ColorButton("##preset", col, ImGuiColorEditFlags_NoTooltip, ImVec2(sz, sz)))
+            {
+                c.netColor = (int)p;
+                Changed(host, true);
+            }
+            ImGui::PopID();
+        }
+        float rgb[3] = { (c.netColor >> 16 & 0xFF) / 255.0f, (c.netColor >> 8 & 0xFF) / 255.0f,
+                         (c.netColor & 0xFF) / 255.0f };
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+        if (ImGui::ColorEdit3((std::string("Custom") + rs).c_str(), rgb, ImGuiColorEditFlags_DisplayHex))
+        {
+            auto ch = [](float f) { return (int)std::lround(std::clamp(f, 0.0f, 1.0f) * 255.0f); };
+            c.netColor = ch(rgb[0]) << 16 | ch(rgb[1]) << 8 | ch(rgb[2]);
+            Changed(host, true);
+        }
+        Help("Any colour. Very dark or grey colours make the fur dark or grey.");
+    }
+    if (host == SettingsHost::InGame)
+        ImGui::TextDisabled("Multiplayer settings take effect the next time the game starts.");
 }
 
 void SystemTab(SettingsHost host)
@@ -1147,7 +1283,7 @@ void SettingsUI_Draw(SettingsHost host)
     if (ImGui::BeginTabBar("settings"))
     {
         struct Tab { const char* name; void (*draw)(SettingsHost); };
-        static const Tab tabs[] = { { "Video", VideoTab }, { "Input", InputTab }, { "Audio", AudioTab }, { "System", SystemTab } };
+        static const Tab tabs[] = { { "Video", VideoTab }, { "Input", InputTab }, { "Audio", AudioTab }, { "System", SystemTab }, { "Online", OnlineTab } };
         // test aid: SCR_UI_SHOT_SUBTAB=<tab name> (legacy BKR_*) opens that tab first
         static const char* shotTab = EnvGet("SCR_UI_SHOT_SUBTAB", "BKR_UI_SHOT_SUBTAB");
         static int shotFrames = 0;
@@ -1155,7 +1291,7 @@ void SettingsUI_Draw(SettingsHost host)
         bool shot = shotTab && shotFrames++ < 2;
         const bool forceRemembered = !shotTab && bootFrames++ < 2;
         static int selected = -1;
-        if (selected < 0) selected = std::clamp(g_config.settingsTab, 0, 3);
+        if (selected < 0) selected = std::clamp(g_config.settingsTab, 0, (int)std::size(tabs) - 1);
         int pick = SettingsUI_PadTab(selected, (int)std::size(tabs), false);
         for (int i = 0; i < (int)std::size(tabs); i++)
         {

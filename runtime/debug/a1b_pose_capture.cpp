@@ -21,6 +21,7 @@
 #include "../gx/gx_state.h"
 #include "../kernel/memory.h"
 #include "../log.h"
+#include "../net/netplay.h"
 #include "../perf.h"
 
 #include "../platform/platform.h"
@@ -459,6 +460,7 @@ void A1b_OverlayLine(char* buf, size_t bufSize)
 
 PPC_OVERRIDE(PlayerGetWorldMtxPtr)
 {
+    Netplay_NotePlayerShell(ctx.r[3], NetShellSource::GetWorldMtx);
     if (EnvOn())
     {
         const uint32_t shell = ctx.r[3];
@@ -470,6 +472,7 @@ PPC_OVERRIDE(PlayerGetWorldMtxPtr)
 
 PPC_OVERRIDE(PlayerGetPos)
 {
+    Netplay_NotePlayerShell(ctx.r[4], NetShellSource::GetPos);
     if (EnvOn())
     {
         // fn_80033C34(dst, shell): r3 = float*, r4 = player shell

@@ -14,6 +14,7 @@ CModelImplCreateWrap
 CameraManagerTick
 DamageColliderEnable
 DashPanelContact
+DrawResMdlDirectly
 EffectManagerCalc
 EnemyChangeState
 EventSet
@@ -86,6 +87,7 @@ PictureFrameUpdate
 PictureFrameWait
 PlayerChangeState
 PlayerGetPos
+PlayerGetPosPtr
 PlayerGetWorldMtxPtr
 PlayerIgnoreObjCheck
 PlayerIgnoreObjSet
