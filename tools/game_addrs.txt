@@ -215,3 +215,6 @@ PathLateralCorrect           func 80187880
 # Laser prism reflection (fn_801629F4); runtime/debug/laser_prism_60.cpp
 PlayerIgnoreObjSet           func 8020DA60
 PlayerIgnoreObjCheck         func 8020DAE0
+# Launch message 0x6004 (rainbow/dash rings, springs); runtime/debug/launch_arc_60.cpp
+PlayerLaunchMessage          func 800CE13C  # default 0x6004 handler of every player state (r4 ctx, r5 msg)
+BodyAirGravity               func 8005448C  # (r3 body, f1 dt, f2 turn) gravity + air turn; keep-velocity flag 0x20

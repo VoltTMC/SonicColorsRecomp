@@ -5,6 +5,7 @@
 extern "C" uint32_t g_cfgFrameRate;
 extern "C" uint32_t Perf_WaitFields();
 extern "C" uint32_t Perf_DtFields();
+PPC_EXTERN_FUNC(ovr_BodyAirGravity);
 PPC_EXTERN_FUNC(ovr_BodyGetWorldMtx);
 PPC_EXTERN_FUNC(ovr_BoostPluginSnBoost);
 PPC_EXTERN_FUNC(ovr_BoostPluginTick);
@@ -75,6 +76,7 @@ PPC_EXTERN_FUNC(ovr_PlayerGetPos);
 PPC_EXTERN_FUNC(ovr_PlayerGetWorldMtxPtr);
 PPC_EXTERN_FUNC(ovr_PlayerIgnoreObjCheck);
 PPC_EXTERN_FUNC(ovr_PlayerIgnoreObjSet);
+PPC_EXTERN_FUNC(ovr_PlayerLaunchMessage);
 PPC_EXTERN_FUNC(ovr_SIGetType);
 PPC_EXTERN_FUNC(ovr_ScnMdlSimpleCalcWorld);
 PPC_EXTERN_FUNC(ovr_SelectThread);
@@ -2154,7 +2156,7 @@ PPC_GEN_FUNC(fn_80053F80);
 PPC_GEN_FUNC(fn_800540A8);
 PPC_GEN_FUNC(fn_80054250);
 PPC_GEN_FUNC(fn_800542F8);
-PPC_GEN_FUNC(fn_8005448C);
+PPC_GEN_FUNC(fn_8005448C_impl); PPC_FORCEINLINE PPC_GEN_FUNC(fn_8005448C) { ovr_BodyAirGravity(ctx, base); }
 PPC_GEN_FUNC(fn_8005454C);
 PPC_GEN_FUNC(fn_800545CC);
 PPC_GEN_FUNC(fn_800545E8);
@@ -5831,7 +5833,7 @@ PPC_GEN_FUNC(fn_800CDC34);
 PPC_GEN_FUNC(fn_800CDCDC);
 PPC_GEN_FUNC(fn_800CDD54);
 PPC_GEN_FUNC(fn_800CDF68);
-PPC_GEN_FUNC(fn_800CE13C);
+PPC_GEN_FUNC(fn_800CE13C_impl); PPC_FORCEINLINE PPC_GEN_FUNC(fn_800CE13C) { ovr_PlayerLaunchMessage(ctx, base); }
 PPC_GEN_FUNC(fn_800CE32C);
 PPC_GEN_FUNC(fn_800CE4C8);
 PPC_GEN_FUNC(fn_800CE690);
