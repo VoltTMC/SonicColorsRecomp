@@ -38653,6 +38653,13 @@ static const PPCFunc Originals[] = {
 	fn_80187880_impl,   // PathLateralCorrect
 	fn_8020DA60_impl,   // PlayerIgnoreObjSet
 	fn_8020DAE0_impl,   // PlayerIgnoreObjCheck
+	fn_80162210_impl,   // LaserFlightUpdate
+	fn_80283E94_impl,   // LaserPostureUpdate
+	fn_8004ABC4_impl,   // PlayerRayCast
+	fn_801616F8_impl,   // LaserStateMessage
+	fn_800339EC_impl,   // PlayerChangeState
+	fn_800536D8_impl,   // BodySetVelocity
+	fn_8020B4E8_impl,   // PlayerWispCancel
 	fn_800CE13C_impl,   // PlayerLaunchMessage
 	fn_8005448C_impl,   // BodyAirGravity
 	fn_801E7474_impl,   // BigChaserUpdate
@@ -38682,6 +38689,6 @@ static const uint32_t Deltas[] = {
 
 // last three: the HOME menu module recompiled at its boot-time link address (tools/rso.py),
 // text begin, end and FNV-1a hash; used only once the module in memory matches
-extern const PPCRegionCode Code = { "SNCP8P", 0, FuncMappings, Originals, 156, Deltas, 0, 0, 0 };
+extern const PPCRegionCode Code = { "SNCP8P", 0, FuncMappings, Originals, 163, Deltas, 0, 0, 0 };
 
 }   // namespace sncp8p

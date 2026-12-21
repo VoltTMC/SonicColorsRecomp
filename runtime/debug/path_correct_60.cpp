@@ -20,8 +20,9 @@
 // Not for the Cyan Laser on a path (CPosturePhantomLaser, call at 0x80284344): there the
 // function only replaces the lateral velocity (no position move), and the laser needs that
 // e / dt to bend onto its path every step. With dt = 1/30 at 120 FPS the pull is a quarter, the
-// laser drifts off the curve and its flight ends early (Planet Wisp Act 4: the laser stops
-// short of the dash panel). The laser keeps the real dt.
+// laser drifts off the curve. The laser keeps the real dt. (The Planet Wisp Act 4 laser stopping
+// short of the dash panel was first put down to this; it is the cancel trigger, see
+// laser_cancel_60.cpp.)
 #include "../game_addrs.h"
 #include "../kernel/memory.h"
 #include "../log.h"
@@ -72,6 +73,7 @@ constexpr uint32_t kLaserPostureLr = 0x80284348;
 
 }  // namespace
 
+bool LaserDiag_Enabled();
 bool DashDiag_Tracing();
 
 namespace {
@@ -110,6 +112,18 @@ PPC_OVERRIDE(PathLateralCorrect)
 {
     const uint32_t prm = ctx.r[6];
     const float dt = (float)ctx.f[1].f64;
+    if (ctx.lr == kLaserPostureLr && LaserDiag_Enabled() && IsGuestEa(ctx.r[4]))
+    {
+        const uint32_t body = ctx.r[4];
+        const float vx = ReadF32(body + 0xC), vy = ReadF32(body + 0x10), vz = ReadF32(body + 0x14);
+        const float band = ReadF32(prm + 4), t0 = ReadF32(prm + 8);
+        PPC_ORIGINAL(PathLateralCorrect);
+        LOG_INFO("laser-path: t={:.4f} dt={:.4f} band={:.3f} bt={:.4f}->{:.4f} vel=({:.1f},{:.1f},{:.1f})"
+                 "->({:.1f},{:.1f},{:.1f})",
+                 Perf_GuestSimSeconds(), dt, band, t0, ReadF32(prm + 8), vx, vy, vz,
+                 ReadF32(body + 0xC), ReadF32(body + 0x10), ReadF32(body + 0x14));
+        return;
+    }
     const bool trace = IsGuestEa(prm) && IsGuestEa(ctx.r[4]) && DashDiag_Tracing();
     const BodySnap before = trace ? Snap(ctx.r[4]) : BodySnap{};
     const float bt0 = trace ? ReadF32(prm + 8) : 0.0f;

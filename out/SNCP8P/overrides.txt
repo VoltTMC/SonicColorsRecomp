@@ -7,6 +7,7 @@ BigChaserUpdate
 BodyAirGravity
 BodyGetWorldMtx
 BodySetPosition
+BodySetVelocity
 BoostPluginSnBoost
 BoostPluginTick
 CModelImplCreateWrap
@@ -43,6 +44,9 @@ GXSetTexCoordCylWrap
 GXSetTexCoordScale
 GXSetZMode
 KPADReadCore
+LaserFlightUpdate
+LaserPostureUpdate
+LaserStateMessage
 MainFrameUpdate
 MainGxSync
 MainRenderWalk
@@ -80,12 +84,15 @@ PictureFrameBegin
 PictureFrameDriver
 PictureFrameUpdate
 PictureFrameWait
+PlayerChangeState
 PlayerGetPos
 PlayerGetWorldMtxPtr
 PlayerIgnoreObjCheck
 PlayerIgnoreObjSet
 PlayerLaunchMessage
 PlayerPathHoldMsg
+PlayerRayCast
+PlayerWispCancel
 SIGetType
 ScnMdlSimpleCalcWorld
 SelectThread

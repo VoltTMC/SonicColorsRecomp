@@ -215,6 +215,13 @@ PathLateralCorrect           func 80187880
 # Laser prism reflection (fn_801629F4); runtime/debug/laser_prism_60.cpp
 PlayerIgnoreObjSet           func 8020DA60
 PlayerIgnoreObjCheck         func 8020DAE0
+LaserFlightUpdate            func 80162210  # CStatePhantomLaser flight update (SCR_LASER_DIAG)
+LaserPostureUpdate           func 80283E94  # CPosturePhantomLaser update (SCR_LASER_DIAG)
+PlayerRayCast                func 8004ABC4  # player ray cast; laser casts logged by SCR_LASER_DIAG
+LaserStateMessage            func 801616F8  # CStatePhantomLaser message handler (SCR_LASER_DIAG)
+PlayerChangeState            func 800339EC  # (r3 player ctx, r4 state id); logged near the laser by SCR_LASER_DIAG
+BodySetVelocity              func 800536D8  # (r3 body, r4 vec) → body +0xC; zero sets near the laser logged by SCR_LASER_DIAG
+PlayerWispCancel             func 8020B4E8  # (r3 player ctx, f1 time) ends the Wisp power; laser_cancel_60.cpp defers the 0x6023 call
 # Launch message 0x6004 (rainbow/dash rings, springs); runtime/debug/launch_arc_60.cpp
 PlayerLaunchMessage          func 800CE13C  # default 0x6004 handler of every player state (r4 ctx, r5 msg)
 BodyAirGravity               func 8005448C  # (r3 body, f1 dt, f2 turn) gravity + air turn; keep-velocity flag 0x20
