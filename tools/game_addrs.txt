@@ -218,3 +218,23 @@ PlayerIgnoreObjCheck         func 8020DAE0
 # Launch message 0x6004 (rainbow/dash rings, springs); runtime/debug/launch_arc_60.cpp
 PlayerLaunchMessage          func 800CE13C  # default 0x6004 handler of every player state (r4 ctx, r5 msg)
 BodyAirGravity               func 8005448C  # (r3 body, f1 dt, f2 turn) gravity + air turn; keep-velocity flag 0x20
+# Big Chaser (Aquarium Park rail chase robot); runtime/debug/bigchaser_60.cpp (SCR_BIGCHASER_30, SCR_BIGCHASER_DIAG)
+BigChaserUpdate              func 801E7474  # (r3 self, r4 -> {dt}) mover, animation, state machine
+BigChaserChaseMove           func 801E77E8  # (r3 self, f1 dt) fly-chase move toward Sonic - trailing distance
+BigChaserCatch               func 801E81D4  # (r3 self) explosion at the chaser, removes it
+BigChaserArmEvent            func 801E84D4  # (r3 self, r6 -> event id) punch hit box on/off
+EnemyChangeState             func 800E1948  # (r3 enemy, r4 state id) shared enemy state machine
+DamageColliderEnable         func 80115330  # (r3 damage collider, r4 on) adds/removes its shapes from the physics world
+BigChaserArm0Bone            func 801E87B8  # (r3 self, r5 bone mtx) places arm hit box +0x1A8
+BigChaserArm1Bone            func 801E88A8  # (r3 self, r5 bone mtx) places arm hit box +0x1AC
+SendMessage                  func 8053E7E4  # (r3 messenger, r4 target id, r5 msg +4 id) every message; logged during the punch by SCR_BIGCHASER_DIAG
+StateMachineChange           func 8004D720  # (r3 state machine, r4 state id) -> r3 ok; Sonic's logged by SCR_BIGCHASER_DIAG
+# Dash panel (CObjDashPanel); runtime/debug/dashpanel_diag.cpp (SCR_DASH_DIAG)
+DashPanelContact             func 800AD624  # (r3 panel, r4 contact msg +8 other id) launch on a new contact (message 0x6001)
+BodySetPosition              func 80052E7C  # (r3 body, r4 vec) body +0x58; SCR_DASH_DIAG logs big moves of Sonic after a dash panel
+PathHoldContactBegin         func 800AFF28  # EventPathHolding contact begin (r3 obj, r4 msg): sends 0x6011(1) if Sonic moves through its front
+PathHoldContactEnd           func 800B0090  # EventPathHolding contact end (r3 obj, r4 msg): sends 0x6011(0)
+PlayerPathHoldMsg            func 800CDC34  # player 0x6011 (r4 player, r5 msg +0x12 on): ray-cast for a path and set/clear player flag 0x80
+PathPostureResync            func 8004C03C  # path re-sync (r4 body, r5 path, f1/f2 distance before/after the step); runtime/debug/path_resync_60.cpp (SCR_PATH_RESYNC_30)
+PathAdvance                  func 8004C328  # held path step advance (r7 +0x10 flag out: path move failed); SCR_DASH_DIAG
+PathAcquire                  func 800B0800  # ray-cast for a path to hold (r3 holder, r4 pos, f1 length); SCR_DASH_DIAG

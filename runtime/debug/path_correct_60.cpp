@@ -24,6 +24,8 @@
 // short of the dash panel). The laser keeps the real dt.
 #include "../game_addrs.h"
 #include "../kernel/memory.h"
+#include "../log.h"
+#include "../perf.h"
 
 #include <cstdint>
 #include <cstdlib>
@@ -70,15 +72,53 @@ constexpr uint32_t kLaserPostureLr = 0x80284348;
 
 }  // namespace
 
+bool DashDiag_Tracing();
+
+namespace {
+
+// SCR_DASH_DIAG: after a dash panel launch, log each correction with the body's motion.
+struct BodySnap
+{
+    float p[3], v[3];
+};
+
+BodySnap Snap(uint32_t body)
+{
+    BodySnap s{};
+    for (int i = 0; i < 3; ++i)
+    {
+        s.p[i] = ReadF32(body + 0x58 + 4 * i);
+        s.v[i] = ReadF32(body + 0xC + 4 * i);
+    }
+    return s;
+}
+
+void LogCorrect(uint32_t body, uint32_t lr, uint32_t prm, const BodySnap& a, float dt, float dtUsed, float t0)
+{
+    const BodySnap b = Snap(body);
+    LOG_INFO("dash-pathfix: t={:.4f} lr={:08x} dt={:.5f} used={:.5f} T={:.3f} band={:.3f} bt={:.4f}->{:.4f} "
+             "pos=({:.1f},{:.1f},{:.1f})->({:.1f},{:.1f},{:.1f}) vel=({:.1f},{:.1f},{:.1f})->({:.1f},{:.1f},{:.1f})",
+             Perf_GuestSimSeconds(), lr, dt, dtUsed, ReadF32(prm), ReadF32(prm + 4), t0,
+             ReadF32(prm + 8), a.p[0], a.p[1], a.p[2], b.p[0], b.p[1], b.p[2], a.v[0], a.v[1], a.v[2], b.v[0],
+             b.v[1], b.v[2]);
+}
+
+}  // namespace
+
 // r3 owner, r4 body, r5 path, r6 prm {+0 T, +4 band, +8 t}, r7 flag, f1 dt
 PPC_OVERRIDE(PathLateralCorrect)
 {
     const uint32_t prm = ctx.r[6];
     const float dt = (float)ctx.f[1].f64;
+    const bool trace = IsGuestEa(prm) && IsGuestEa(ctx.r[4]) && DashDiag_Tracing();
+    const BodySnap before = trace ? Snap(ctx.r[4]) : BodySnap{};
+    const float bt0 = trace ? ReadF32(prm + 8) : 0.0f;
+    const uint32_t body0 = ctx.r[4], lr0 = (uint32_t)ctx.lr;
     if (!Enabled() || !IsGuestEa(prm) || !(dt > 0.0f) || dt >= kRefDt * 0.999f ||
         ctx.lr == kLaserPostureLr)
     {
         PPC_ORIGINAL(PathLateralCorrect);
+        if (trace) LogCorrect(body0, lr0, prm, before, dt, dt, bt0);
         return;
     }
     // The function does t += dt first; leave it at t + real dt.
@@ -87,4 +127,5 @@ PPC_OVERRIDE(PathLateralCorrect)
     ctx.f[1].f64 = (double)kRefDt;
     PPC_ORIGINAL(PathLateralCorrect);
     WriteF32(prm + 8, t + dt);
+    if (trace) LogCorrect(body0, lr0, prm, before, dt, kRefDt, bt0);
 }

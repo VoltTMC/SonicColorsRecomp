@@ -38655,6 +38655,24 @@ static const PPCFunc Originals[] = {
 	fn_8020DAE0_impl,   // PlayerIgnoreObjCheck
 	fn_800CE13C_impl,   // PlayerLaunchMessage
 	fn_8005448C_impl,   // BodyAirGravity
+	fn_801E7474_impl,   // BigChaserUpdate
+	fn_801E77E8_impl,   // BigChaserChaseMove
+	fn_801E81D4_impl,   // BigChaserCatch
+	fn_801E84D4_impl,   // BigChaserArmEvent
+	fn_800E1948_impl,   // EnemyChangeState
+	fn_80115330_impl,   // DamageColliderEnable
+	fn_801E87B8_impl,   // BigChaserArm0Bone
+	fn_801E88A8_impl,   // BigChaserArm1Bone
+	fn_8053E7E4_impl,   // SendMessage
+	fn_8004D720_impl,   // StateMachineChange
+	fn_800AD624_impl,   // DashPanelContact
+	fn_80052E7C_impl,   // BodySetPosition
+	fn_800AFF28_impl,   // PathHoldContactBegin
+	fn_800B0090_impl,   // PathHoldContactEnd
+	fn_800CDC34_impl,   // PlayerPathHoldMsg
+	fn_8004C03C_impl,   // PathPostureResync
+	fn_8004C328_impl,   // PathAdvance
+	fn_800B0800_impl,   // PathAcquire
 };
 
 // this release's g_ppcDelta
@@ -38664,6 +38682,6 @@ static const uint32_t Deltas[] = {
 
 // last three: the HOME menu module recompiled at its boot-time link address (tools/rso.py),
 // text begin, end and FNV-1a hash; used only once the module in memory matches
-extern const PPCRegionCode Code = { "SNCP8P", 0, FuncMappings, Originals, 138, Deltas, 0, 0, 0 };
+extern const PPCRegionCode Code = { "SNCP8P", 0, FuncMappings, Originals, 156, Deltas, 0, 0, 0 };
 
 }   // namespace sncp8p
