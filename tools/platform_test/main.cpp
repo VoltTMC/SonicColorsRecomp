@@ -146,6 +146,7 @@ void Platform_Init(int, char**) {}
 void Platform_RequestPortable() {}
 fs::path Platform_UserDir() { return s_exeDir; }
 fs::path Platform_MusicToolsBinDir() { return s_exeDir / "tools" / "bin"; }
+void MusicDeps_ApplyEnv() {}   // managed Python/tools env (music_deps.cpp, not linked)
 bool Platform_ReplaceFile(const std::string& from, const std::string& to)
 {
     std::error_code ec;

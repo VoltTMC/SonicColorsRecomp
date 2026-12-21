@@ -89,7 +89,7 @@ int main()
     CHECK(std::fabs(g_config.masterVolume - 0.42f) < 0.001f);
     CHECK(std::fabs(g_config.speakerVolume - 0.33f) < 0.001f);
     CHECK(g_config.audioDevice == "Test Speakers");
-    CHECK(g_config.frameRate == 60);
+    CHECK(g_config.frameRate == 0);   // frame_rate is retired: always unlocked
     CHECK(g_config.vsync);
     CHECK(g_config.exclusiveFullscreen);
     CHECK(std::fabs(g_config.stickDeadzone - 0.15f) < 0.001f);
@@ -120,6 +120,11 @@ int main()
     Config_Load(tmp.string());
     CHECK(g_config.hostFpsCap == 120);
     CHECK(Config_Text(g_config).find("host_fps_cap") != std::string::npos);
+    g_config.hostFpsCap = -1;   // uncapped
+    CHECK(Config_Save());
+    g_config = Config{};
+    Config_Load(tmp.string());
+    CHECK(g_config.hostFpsCap == -1);
 
     g_config.stickDeadzone = 0.10f;
     g_config.stickDeadzoneRight = 0.40f;
@@ -247,17 +252,14 @@ int main()
 
     g_config.internalScale = 5;
     g_config.vsync = true;
-    g_config.frameRate = 60;
     g_config.anisotropy = 8;
     CHECK(Config_SaveVideoProfile("unit_video", nullptr));
     g_config.internalScale = 1;
     g_config.vsync = false;
-    g_config.frameRate = 30;
     g_config.anisotropy = 1;
     CHECK(Config_LoadVideoProfile("unit_video"));
     CHECK(g_config.internalScale == 5);
     CHECK(g_config.vsync);
-    CHECK(g_config.frameRate == 60);
     CHECK(g_config.anisotropy == 8);
 
     // Auto (0) pick from display; explicit scales resolve as themselves

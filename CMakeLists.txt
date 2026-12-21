@@ -1114,6 +1114,28 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${SCR_OUT_DIR})
     endforeach()
 
+    # The native-render tests link native_render.cpp without gfx_direct.cpp or the Vulkan
+    # backend: flags, stats and the immediate draw come from shared stubs.
+    foreach(a7_t scr_a7a_native_render_test scr_a7b_geom_ownership_test scr_a7c_texture_ownership_test
+                 scr_a7d_material_ownership_test scr_a7e_clear_facade_test scr_a7e_efb_facade_test
+                 scr_a7e_xfb_facade_test scr_a7f_native_shader_ir_test scr_a7g_native_vertex_layout_test
+                 scr_a7h_native_vertex_stream_test scr_a7i_direct_native_vertex_loader_test
+                 scr_a7j_native_draw_command_test scr_a7k_native_pipeline_test scr_a7l_native_draw_packet_test
+                 scr_a7m_efb_freshness_test scr_a7n_native_texture_upload_test
+                 scr_a7o_native_shader_parameters_test scr_a7p_native_resource_binding_test
+                 scr_a7q_native_resource_lifetime_test scr_a7r_native_frame_stream_test
+                 scr_a7s_native_render_target_test scr_a7t_native_target_resources_test)
+        target_sources(${a7_t} PRIVATE tools/test_stubs/native_render_stubs.cpp)
+    endforeach()
+    target_sources(scr_a7i_direct_native_vertex_loader_test PRIVATE tools/test_stubs/vertex_loader_stubs.cpp)
+    # These check the sealed SubmitDraw contract (A7a seal ownership and what builds on it). The
+    # game no longer takes that path for D3D11 draws (A190: Flush draws immediately), so they run
+    # with the immediate paths off. The immediate path itself has no unit test here.
+    foreach(a7_t scr_a7a_native_render_test scr_a7l_native_draw_packet_test scr_a7q_native_resource_lifetime_test
+                 scr_a7s_native_render_target_test scr_a7t_native_target_resources_test)
+        target_compile_definitions(${a7_t} PRIVATE SCR_TEST_SEALED_SUBMIT=1)
+    endforeach()
+
     # Header-only nand_paths backup/restore (tests use rootOverride; no IOS/platform link)
     add_executable(scr_nand_backup_test EXCLUDE_FROM_ALL tools/nand_backup_test/main.cpp)
     target_include_directories(scr_nand_backup_test PRIVATE runtime)

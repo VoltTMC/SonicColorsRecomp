@@ -1819,6 +1819,9 @@ bool StickyPipeMatches(const GfxDrawBatch& batch, NativeDraw::Topology topo,
                        NativeRenderTarget::DepthFormat depthFmt, uint8_t samples)
 {
     if (!s_stickyPipe.valid || !s_stickyPipe.desc) return false;
+    // An unsealed snapshot means the seal reads blend/depth/cull from the batch's own fields
+    // (SnapshotFromLegacyBatch), which the snapshot compare below cannot see.
+    if (!batch.pipelineSnap.sealed) return false;
     if (!(batch.pipelineSnap == s_stickyPipe.snap)) return false;
     if (batch.nativeShader != s_stickyPipe.shader) return false;
     if (!batch.nativeVertexLayout || !s_stickyPipe.layout) return false;

@@ -183,11 +183,9 @@ void VideoTab(SettingsHost host)
     Setting(host, "vsync");
     Setting(host, "widescreen");
     Setting(host, "integer_scale");
-    Setting(host, "window_size");
 
     ImGui::SeparatorText("Rendering");
     Setting(host, "renderer");
-    Setting(host, "frame_rate");
     Setting(host, "unlocked_fps_limit");
     Setting(host, "internal_resolution");
     Setting(host, "anisotropy");

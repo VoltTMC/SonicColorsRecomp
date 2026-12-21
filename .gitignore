@@ -90,3 +90,10 @@ CTestTestfile.cmake
 # OS
 .DS_Store
 Thumbs.db
+
+# Local build/scratch output
+/out-deck/
+/wt-pre-a3s/
+/.cmake-root/
+/__cmake_systeminformation/
+/shot_*.bmp.json

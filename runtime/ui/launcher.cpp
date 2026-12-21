@@ -138,6 +138,11 @@ struct State
     VerifyProgress verify;
     std::atomic<bool> verifying{ false };
     std::string verifyResult;
+    // Set by the check thread before verifying goes false; the UI thread copies them into
+    // status/problem (CollectVerify), since it reads those every frame.
+    bool verifyDamaged = false;
+    DataStatus verifyStatus = DataStatus::Ok;
+    std::string verifyProblem;
 };
 
 void Check(State& st)
@@ -163,19 +168,31 @@ void StartVerify(State& st)
     st.verify.cancel = false;
     st.verifying = true;
     st.verifyResult.clear();
-    st.verifyThread = std::thread([&st] {
+    st.verifyDamaged = false;
+    st.verifyThread = std::thread([&st, data = st.data] {
         std::string problem;
-        DataStatus r = Install_FullCheck(st.data, st.verify, problem);
+        DataStatus r = Install_FullCheck(data, st.verify, problem);
         if (st.verify.cancel) st.verifyResult = "Check canceled.";
         else if (r == DataStatus::Ok) st.verifyResult = "All game files are intact.";
         else
         {
             st.verifyResult = "Damaged: " + problem;
-            st.status = r;
-            st.problem = problem;
+            st.verifyStatus = r;
+            st.verifyProblem = std::move(problem);
+            st.verifyDamaged = true;
         }
-        st.verifying = false;
+        st.verifying = false;   // releases the fields above to the UI thread
     });
+}
+
+// UI thread: applies a finished check's damage report. The check thread is done with the
+// fields once verifying is false.
+void CollectVerify(State& st)
+{
+    if (st.verifying || !st.verifyDamaged) return;
+    st.verifyDamaged = false;
+    st.status = st.verifyStatus;
+    st.problem = std::move(st.verifyProblem);
 }
 
 void DrawHome(State& st, bool& play, const std::string& isoPath, const fs::path& installDest)
@@ -413,8 +430,10 @@ void DrawHome(State& st, bool& play, const std::string& isoPath, const fs::path&
     ImGui::Spacing();
     ImGui::SeparatorText("Current settings");
     {
-        const char* fps =
-            g_config.frameRate == 30 ? "30 FPS" : g_config.frameRate == 60 ? "60 FPS" : "Unlocked";
+        char fps[32];
+        if (g_config.hostFpsCap > 0) snprintf(fps, sizeof fps, "%d FPS max", g_config.hostFpsCap);
+        else if (g_config.hostFpsCap < 0) snprintf(fps, sizeof fps, "FPS uncapped");
+        else snprintf(fps, sizeof fps, "FPS at refresh rate");
         const int scaleShown = Config_ResolveInternalScale(g_config.internalScale);
         if (g_config.internalScale == 0)
             ImGui::Text("Display: %s · internal Auto (%dx) · %s · UI %.0f%%", fps, scaleShown,
@@ -643,6 +662,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         uint32_t resizeW, resizeH;
         if (!UiWindow_Pump(resizeW, resizeH)) requestQuit();
         if (s_quit) break;
+        CollectVerify(st);
         // Sync every frame (Pump now reports current pixel size continuously).
         if (resizeW && resizeH)
             SyncSwapchainToWindow(resizeW, resizeH);

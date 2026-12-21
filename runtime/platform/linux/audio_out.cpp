@@ -29,6 +29,7 @@ int g_audioPeak = 0;                           // max |sample| since last status
 int g_audioUnderruns = 0, g_audioDrops = 0;   // since last status line
 uint64_t g_audioFrames = 0;                    // stereo frames produced (total)
 int g_audioRepeats = 0;                        // AI blocks identical to the previous one
+int g_audioQueueMinMs = -1;                    // shallowest queue since last status line
 FILE* g_audioDump = nullptr;   // --dump-audio: raw interleaved s16 stereo (host order)
 bool g_audioMute = false;      // --mute (test runs)
 
@@ -252,6 +253,14 @@ void AudioOut_PushDSP(const uint8_t* data, uint32_t bytes, uint32_t sampleRate)
     const int queuedBytes = SDL_GetAudioStreamQueued(s_stream);
     const int available = SDL_GetAudioStreamAvailable(s_stream);
     const int batchBytes = (int)batch * 4;
+    {
+        SDL_AudioSpec src{}, dst{};
+        int depthMs = queuedBytes * 250 / (int)sampleRate;   // input: s16 stereo
+        if (SDL_GetAudioStreamFormat(s_stream, &src, &dst) && dst.freq > 0 && dst.channels > 0)
+            depthMs += (int)((int64_t)available * 1000
+                             / ((int64_t)dst.freq * dst.channels * SDL_AUDIO_BYTESIZE(dst.format)));
+        if (g_audioQueueMinMs < 0 || depthMs < g_audioQueueMinMs) g_audioQueueMinMs = depthMs;
+    }
     if (queuedBytes <= 0 && available <= 0)
     {
         g_audioUnderruns++;

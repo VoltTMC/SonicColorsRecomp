@@ -128,7 +128,7 @@ static void WatchdogThread()
             uint64_t q = Platform_PerfCounter();
             double secs = lastQpc ? (double)(q - lastQpc) / Platform_PerfFrequency() : 3.0;
             lastQpc = q;
-            extern int g_audioUnderruns, g_audioDrops, g_audioRepeats;
+            extern int g_audioUnderruns, g_audioDrops, g_audioRepeats, g_audioQueueMinMs;
             extern uint64_t g_audioFrames;
             static uint64_t lastAudio = 0;
             static uint64_t lastSim = 0, lastXfb = 0, lastUniquePres = 0, lastPresent = 0;
@@ -180,7 +180,7 @@ static void WatchdogThread()
                      "guest_vi_hz {:.2f} | display_refresh_hz {:.0f} | vsync {}{} | "
                      "present {:.2f} ms | GPU blit {:.2f} ms | gx {:.2f} ms | flush {} | "
                      "gap {:.2f}/{:.2f} ms | wait {:.2f} ms | guest {:08X}x{} host {:x} | draws/xfb {} | RSS {} MiB | "
-                     "audio peak {} underruns {} drops {} repeats {} rate {:.0f} Hz",
+                     "audio peak {} underruns {} drops {} repeats {} rate {:.0f} Hz qmin {} ms",
                      tgt,
                      (sim - lastSim) / secs,
                      (xfb - lastXfb) / secs,
@@ -198,7 +198,7 @@ static void WatchdogThread()
                      guestMode, guestModeN, (unsigned long long)hostMode, Perf_LastXfbDraws(),
                      Platform_ProcessRssMb(),
                      g_audioPeak, g_audioUnderruns, g_audioDrops, g_audioRepeats,
-                     (g_audioFrames - lastAudio) / secs);
+                     (g_audioFrames - lastAudio) / secs, g_audioQueueMinMs);
             lastMid = midPres;
             lastPoseOk = dp.uniqueMidPoseOk;
             lastGx = dp.uniqueMidPoseGx;
@@ -207,6 +207,7 @@ static void WatchdogThread()
             g_audioRepeats = 0;
             lastAudio = g_audioFrames;
             g_audioUnderruns = g_audioDrops = 0;
+            g_audioQueueMinMs = -1;
             lastFields = g_viFieldCount;
             lastSim = sim;
             lastXfb = xfb;

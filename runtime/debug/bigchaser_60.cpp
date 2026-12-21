@@ -20,9 +20,15 @@
 // lands in the brief overlap. That schedule alone still hit: the fist's pose in the step that
 // switches the hit box on is about one step further into the swing at 30 FPS (0.04 s ahead), so
 // every test saw the fist elsewhere relative to Sonic. Now, above 30 FPS, from the punch warning
-// (arm event 0/1) until the hit box goes off, the robot's update runs only once 1/30 s of game
-// time has built up, with dt = 1/30, and the hit box is in the physics world only on those steps.
-// Pose, event phase and hit tests then match 30 FPS. The robot animates at 30 FPS for that ~1 s. SCR_BIGCHASER_DIAG=1 also logs the fist and Sonic's position
+// (arm event 0/1) until the hit box goes off, a clock counts the robot's game time in 1/30 s
+// marks. The robot keeps updating (and animating) every host step, but the hit box is in the
+// physics world only on host steps that cross a mark (kPhase + n/30 after the warning, where
+// the 30 FPS run's steps fall in the animation), and it is placed at the fist's pose from the
+// previous mark, since a 30 FPS hit test sees the pose of the step before. The closest pose of
+// the swing then falls in the step the box goes off and is never tested, as at 30 FPS. (An
+// earlier version stepped the whole robot at 30 FPS for that ~1 s, which missed but looked
+// choppy; one with marks from the warning itself and the current pose hit.)
+// SCR_BIGCHASER_DIAG=1 also logs the fist and Sonic's position
 // every step for 4 s after the hit box comes on, every message sent in that time, and Sonic's
 // current state id (state machine +0x30) whenever it changes.
 //
@@ -144,14 +150,25 @@ struct Arm
 };
 std::unordered_map<uint32_t, Arm> s_arms;
 
-// The robot stepped at 30 FPS from the punch warning until its hit box goes off.
+// A 30 FPS clock for the punch, from the warning until its hit box goes off. The robot keeps
+// updating every host step; only its hit box is tested at the clock's marks.
 struct Step30
 {
     bool active = false;
-    bool stepped = true;  // the robot's update ran this host step
-    double acc = 0.0;     // game time not yet given to the robot
+    bool mark = true;     // this host step crossed a 1/30 s mark of the clock
+    double elapsed = 0.0; // robot game time since the warning
+    long lastK = -1;      // last mark crossed
     double until = 0.0;   // safety end
+    // Fist pose (bone matrix, 3x4) at the last mark, per arm, and whether it is set.
+    uint32_t pose[2][12] = {};
+    bool hasPose[2] = { false, false };
 };
+
+// The 30 FPS steps fall this far after the warning event in the robot's animation: from a
+// 30 FPS run (warning, event 6 and hit box on 7 and 25 steps apart, 0.2495 s and 0.8344 s at
+// 300 FPS), between 0.016 and 0.033 s; the fist's pose in the hit box's first step matches the
+// high-rate pose about 0.03 s after the box came on.
+constexpr double kPhase = 0.025;
 std::unordered_map<uint32_t, Step30> s_step;
 double s_traceUntil = -1e9;
 
@@ -284,35 +301,27 @@ PPC_OVERRIDE(BigChaserUpdate)
     const bool shortStep = dt > 0.0f && dt < kRefDt * 0.999f;
     if (st.active && (!Punch30() || !shortStep || now > st.until))
         st.active = false;
-    st.stepped = true;
+    if (!st.active) st.hasPose[0] = st.hasPose[1] = false;
+    // The robot animates at the host rate. The punch clock counts its game time from the warning;
+    // a host step that crosses one of its marks (kPhase + n/30) is where the 30 FPS run steps.
+    // Decided before the update, so the fist bone callbacks know it.
+    st.mark = true;
     if (st.active)
     {
-        // Give the robot whole 1/30 s steps, as at 30 FPS: animation, attack events and the pose
-        // its hit box is placed at then match a 30 FPS run.
-        st.acc += dt;
-        const uint32_t info = ctx.r[4];
-        if (st.acc + 1e-6 < kRefDt || !IsGuestEa(info))
-            st.stepped = false;
-        else
-        {
-            st.acc -= kRefDt;
-            if (st.acc < 0.0) st.acc = 0.0;
-            const uint32_t saved = Read32(info);
-            WriteF32(info, kRefDt);
-            PPC_ORIGINAL(BigChaserUpdate);
-            Write32(info, saved);
-        }
+        st.elapsed += dt;
+        const long k = (long)std::floor((st.elapsed - kPhase) / kRefDt + 1e-4);
+        st.mark = k > st.lastK;
+        if (st.mark) st.lastK = k;
     }
-    else
-        PPC_ORIGINAL(BigChaserUpdate);
-    // 30 FPS hit test schedule for the arm hit boxes the game has on: while the robot steps at
-    // 30 FPS, only on its steps; otherwise on the steps that cross a 1/30 s mark.
+    PPC_ORIGINAL(BigChaserUpdate);
+    // 30 FPS hit test schedule for the arm hit boxes the game has on: during the punch, only on
+    // the clock's marks; otherwise on the steps that cross a 1/30 s mark from when it came on.
     for (auto& [col, a] : s_arms)
     {
         if (a.self != self || !a.on) continue;
         bool want = true;
         if (st.active)
-            want = st.stepped;
+            want = st.mark;
         else if (Punch30() && shortStep)
         {
             const long k = (long)((now - a.t0) / kRefDt + 1e-4);
@@ -406,16 +415,48 @@ void LogFist(PPCContext& ctx, uint8_t* base, int arm)
              std::sqrt(dx * dx + dy * dy + dz * dz));
 }
 
+// During the punch clock the hit box is placed at the fist's pose from the last mark, not the
+// current one. At 30 FPS a step's hit test sees the pose placed the step before, so the pose the
+// fist reaches in the step its hit box goes off is never tested (logged at 30 FPS: closest tested
+// pose 43.6 from Sonic, the untested next one 21.7). The bone matrix is restored afterwards.
+template <typename F>
+void PlaceArm(PPCContext& ctx, uint8_t* base, int arm, F&& original)
+{
+    LogFist(ctx, base, arm);
+    const uint32_t self = ctx.r[3];
+    const uint32_t m = ctx.r[5];
+    auto it = s_step.find(self);
+    if (it == s_step.end() || !it->second.active || !IsGuestEa(m))
+    {
+        original();
+        return;
+    }
+    Step30& st = it->second;
+    uint32_t now[12];
+    for (int i = 0; i < 12; ++i) now[i] = Read32(m + 4 * i);
+    if (st.hasPose[arm])
+    {
+        for (int i = 0; i < 12; ++i) Write32(m + 4 * i, st.pose[arm][i]);
+        original();
+        for (int i = 0; i < 12; ++i) Write32(m + 4 * i, now[i]);
+    }
+    else
+        original();
+    if (st.mark)
+    {
+        std::memcpy(st.pose[arm], now, sizeof(now));
+        st.hasPose[arm] = true;
+    }
+}
+
 PPC_OVERRIDE(BigChaserArm0Bone)
 {
-    LogFist(ctx, base, 0);
-    PPC_ORIGINAL(BigChaserArm0Bone);
+    PlaceArm(ctx, base, 0, [&] { PPC_ORIGINAL(BigChaserArm0Bone); });
 }
 
 PPC_OVERRIDE(BigChaserArm1Bone)
 {
-    LogFist(ctx, base, 1);
-    PPC_ORIGINAL(BigChaserArm1Bone);
+    PlaceArm(ctx, base, 1, [&] { PPC_ORIGINAL(BigChaserArm1Bone); });
 }
 
 // fn_800E1948: r3 enemy, r4 new state id. Shared by every enemy; only chasers are logged.
@@ -461,7 +502,7 @@ PPC_OVERRIDE(BigChaserArmEvent)
         LogLine(ctx, base, self, c, why);
     }
     PPC_ORIGINAL(BigChaserArmEvent);
-    // Events 0/1: punch warning (~0.8 s before the hit box). Step the robot at 30 FPS from here.
+    // Events 0/1: punch warning (~0.8 s before the hit box). Start the punch's 30 FPS clock.
     const float dt = Perf_CurrentGuestDt();
     if ((ev == 0 || ev == 1) && Punch30() && dt > 0.0f && dt < kRefDt * 0.999f)
     {
@@ -469,7 +510,9 @@ PPC_OVERRIDE(BigChaserArmEvent)
         if (!st.active)
         {
             st.active = true;
-            st.acc = 0.0;
+            st.elapsed = 0.0;
+            st.lastK = -1;
+            st.hasPose[0] = st.hasPose[1] = false;
             st.until = Perf_GuestSimSeconds() + 2.5;
             if (Diag())
                 LOG_INFO("bigchaser-step30: t={:.4f} on (event {})", Perf_GuestSimSeconds(), ev);

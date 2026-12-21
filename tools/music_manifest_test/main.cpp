@@ -17,6 +17,7 @@ static fs::path g_testExeDir;
 static fs::path g_testUserDir;
 fs::path Platform_ExeDir() { return g_testExeDir.empty() ? fs::temp_directory_path() : g_testExeDir; }
 fs::path Platform_UserDir() { return g_testUserDir.empty() ? fs::temp_directory_path() : g_testUserDir; }
+const char* Platform_LauncherDataDir() { return nullptr; }   // not run from RecompLauncher
 
 static void WritePcm16Wav(const fs::path& path, int rate = 44100, int frames = 800)
 {

@@ -75,7 +75,7 @@ static uint64_t s_nextSimDeadline = 0;
 static uint64_t s_lastRepeatPresent = 0;
 static std::atomic<uint64_t> s_repeatN{ 0 };
 
-void Perf_SetHostFpsCap(int cap) { s_hostFpsCap.store(std::clamp(cap, 0, 1000), std::memory_order_relaxed); }
+void Perf_SetHostFpsCap(int cap) { s_hostFpsCap.store(std::clamp(cap, -1, 1000), std::memory_order_relaxed); }
 int Perf_HostFpsCap() { return s_hostFpsCap.load(std::memory_order_relaxed); }
 
 // ---- Unlocked frame rate (frame_rate 0): variable timestep --------------------------
@@ -96,8 +96,10 @@ static constexpr uint32_t kFrameDtDivisorEa = 0x808F2D90u;   // SNCP8P lbl_808F2
 // kVarDtMin is the shortest step the game is told about: a loop faster than that would get
 // more game time than wall time. PaceUnlocked never runs the loop above kMaxUnlockedHz,
 // which stays a little under 1 / kVarDtMin so frame-time jitter is not clamped up.
+// An uncapped limit (host_fps_cap -1) still stops at kUncappedHz for the same reason.
 static constexpr float kMaxUnlockedHz = 480.0f;
-static constexpr float kVarDtMin = 1.0f / 500.0f;
+static constexpr float kUncappedHz = 1000.0f;
+static constexpr float kVarDtMin = 1.0f / 1050.0f;
 static constexpr float kVarDtMax = 1.0f / 30.0f;   // the original game's step
 static uint64_t s_varPrevTicks = 0;
 static float s_varDt = 1.0f / 60.0f;      // dt the next guest step is given
@@ -150,6 +152,7 @@ static float UnlockedTargetHz()
     const int cap = s_hostFpsCap.load(std::memory_order_relaxed);
     const float refresh = Video_DisplayRefreshHz();
     const bool knownRefresh = refresh >= 30.0f;
+    if (cap < 0) return kUncappedHz;   // uncapped: only the dt-floor ceiling (VSync still blocks in Present)
     if (Video_VsyncEnabled())
     {
         if (cap > 0 && (!knownRefresh || (float)cap < refresh - 0.5f))

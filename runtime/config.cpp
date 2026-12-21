@@ -47,11 +47,8 @@ std::string Config_Text(const Config& c)
     std::string s;
     s += "; SonicColorsRecomp settings (also editable in the launcher and in game: View button / F1)\n\n";
     s += "[Video]\n";
-    s += "; 30 = original (wait 2). 60 = true 60 Hz guest (wait=1) with spring cooldown gate.\n";
-    s += "; 0 = unlocked: one game step per host frame with a variable timestep (experimental).\n";
-    s += ";     See docs/FRAME_RATE.md\n";
-    s += std::format("frame_rate = {}\n", c.frameRate);
-    s += "; when frame_rate is 0: max frames per second (0 = display refresh rate)\n";
+    s += "; the game always runs unlocked (variable timestep, see docs/FRAME_RATE.md).\n";
+    s += "; max frames per second (0 = display refresh rate, -1 = uncapped)\n";
     s += std::format("host_fps_cap = {}\n", c.hostFpsCap);
     s += "; internal resolution: 0 = Auto (from primary display, capped at 2x for playability); 1 = 640x528, 3 = 1920x1584\n";
     s += std::format("internal_scale = {}\n", c.internalScale);
@@ -477,7 +474,6 @@ std::string Config_VideoProfileText(const Config& c)
 {
     std::string s;
     s += "; Sonic Colors Recomp video profile (display + rendering)\n\n[Video]\n";
-    s += std::format("frame_rate = {}\n", c.frameRate);
     s += std::format("host_fps_cap = {}\n", c.hostFpsCap);
     s += std::format("internal_scale = {}\n", c.internalScale);
     s += std::format("window_width = {}\nwindow_height = {}\n", c.windowWidth, c.windowHeight);
@@ -517,12 +513,8 @@ bool Config_ApplyVideoProfileText(const std::string& text, Config& c)
         std::string val = Trim(line.substr(eq + 1));
         if (section != "video") continue;
         any = true;
-        if (key == "frame_rate")
-        {
-            int v = atoi(val.c_str());
-            c.frameRate = (v <= 0) ? 0 : (v >= 60 ? 60 : 30);
-        }
-        else if (key == "host_fps_cap") c.hostFpsCap = std::clamp(atoi(val.c_str()), 0, 1000);
+        if (key == "frame_rate") {}   // retired: always unlocked (old 30/60 values ignored)
+        else if (key == "host_fps_cap") c.hostFpsCap = std::clamp(atoi(val.c_str()), -1, 1000);
         else if (key == "internal_scale") c.internalScale = std::clamp(atoi(val.c_str()), 0, 8);
         else if (key == "window_width") c.windowWidth = std::max(320, atoi(val.c_str()));
         else if (key == "window_height") c.windowHeight = std::max(240, atoi(val.c_str()));
@@ -665,13 +657,9 @@ void Config_Load(const std::string& path)
         Config& c = g_config;
         if (section == "video")
         {
-            if (key == "frame_rate")
-            {
-                int v = atoi(val.c_str());
-                c.frameRate = (v <= 0) ? 0 : (v >= 60 ? 60 : 30);
-            }
+            if (key == "frame_rate") {}   // retired: always unlocked (old 30/60 values ignored)
             else if (key == "host_fps_cap")
-                c.hostFpsCap = std::clamp(atoi(val.c_str()), 0, 1000);
+                c.hostFpsCap = std::clamp(atoi(val.c_str()), -1, 1000);
             else if (key == "internal_scale") c.internalScale = std::clamp(atoi(val.c_str()), 0, 8);
             else if (key == "window_width") c.windowWidth = std::max(320, atoi(val.c_str()));
             else if (key == "window_height") c.windowHeight = std::max(240, atoi(val.c_str()));

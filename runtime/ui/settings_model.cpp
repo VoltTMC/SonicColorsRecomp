@@ -60,34 +60,14 @@ void PresetSet(int i)
     c.integerScale = false;
 }
 
-const int kSizes[][2] = { { 1280, 720 }, { 1600, 900 }, { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 } };
-const SettingChoice kSizeChoices[] = {
-    { "1280 x 720", 0 }, { "1600 x 900", 1 }, { "1920 x 1080", 2 }, { "2560 x 1440", 3 }, { "3840 x 2160", 4 },
-};
-
-int WindowSizeGet()
-{
-    int idx = 0;
-    for (int i = 0; i < 5; i++)
-        if (kSizes[i][0] == g_config.windowWidth && kSizes[i][1] == g_config.windowHeight) idx = i;
-    return idx;
-}
-
-void WindowSizeSet(int i)
-{
-    g_config.windowWidth = kSizes[i][0];
-    g_config.windowHeight = kSizes[i][1];
-}
-
 // A202: D3D11 is the product renderer (DX11 heavy TR perf). Vulkan is not offered.
 const SettingChoice kRendererChoices[] = { { "D3D11 (DXVK on Linux)", 0 } };
 int RendererGet() { return 0; }
 void RendererSet(int) { g_config.renderer = "d3d11"; }
 
-const SettingChoice kFpsChoices[] = { { "30 (original)", 30 }, { "60", 60 }, { "Unlocked (experimental)", 0 } };
-
 const SettingChoice kFpsCapChoices[] = {
-    { "Display refresh rate", 0 }, { "60", 60 }, { "120", 120 }, { "144", 144 }, { "165", 165 }, { "240", 240 },
+    { "Display refresh rate", 0 }, { "30", 30 }, { "60", 60 }, { "90", 90 }, { "120", 120 },
+    { "240", 240 }, { "480", 480 }, { "Uncapped", -1 },
 };
 
 const SettingChoice kScaleChoices[] = {
@@ -152,26 +132,17 @@ std::vector<SettingDesc> Build()
                   .help = "Present at the largest whole-number multiple of 640×360 (16:9) or 640×480 (4:3) that fits; "
                           "letterbox the rest. Off = fill the window while keeping aspect.",
                   .boolField = &Config::integerScale });
-    v.push_back({ .key = "window_size", .page = V, .kind = Ch, .label = "Window size",
-                  .help = "Size of the window when not fullscreen.", .choices = kSizeChoices,
-                  .choiceCount = Count(kSizeChoices), .getIndex = WindowSizeGet, .setIndex = WindowSizeSet });
 
     // Rendering
     v.push_back({ .key = "renderer", .page = V, .kind = Ch, .label = "Renderer",
                   .help = "D3D11 is the only product GPU path (Linux: DXVK). Applied on next game start.",
                   .choices = kRendererChoices, .choiceCount = Count(kRendererChoices), .getIndex = RendererGet,
                   .setIndex = RendererSet, .needsRestart = true });
-    v.push_back({ .key = "frame_rate", .page = V, .kind = Ch, .label = "Frame rate",
-                  .help = "30 = native wait=2. 60 = true 60 Hz guest (wait=1) with spring cooldown gate. "
-                          "Unlocked = one game step per frame with the real frame time as the step, up to "
-                          "the limit below. Experimental: some gimmicks may behave differently.",
-                  .choices = kFpsChoices, .choiceCount = Count(kFpsChoices), .intField = &Config::frameRate,
-                  .needsRestart = true });
-    v.push_back({ .key = "unlocked_fps_limit", .page = V, .kind = Ch, .label = "Unlocked FPS limit",
-                  .help = "Only when Frame rate is Unlocked: the most frames per second the game runs at. "
-                          "Display refresh rate = match the monitor. 30/60 modes ignore this.",
+    v.push_back({ .key = "unlocked_fps_limit", .page = V, .kind = Ch, .label = "FPS limit",
+                  .help = "The most frames per second the game runs at. "
+                          "Display refresh rate = match the monitor. Uncapped runs as fast as the PC "
+                          "allows (VSync still holds it to the refresh rate).",
                   .choices = kFpsCapChoices, .choiceCount = Count(kFpsCapChoices), .intField = &Config::hostFpsCap,
-                  .visible = [] { return g_config.frameRate == 0; },
                   .apply = [] { Perf_SetHostFpsCap(g_config.hostFpsCap); } });
     v.push_back({ .key = "fps_overlay", .page = V, .kind = T, .label = "Show FPS overlay",
                   .help = "Draw FPS, frame time and other performance figures in the corner while playing.",
@@ -304,7 +275,6 @@ void SettingsModel_ApplyLive()
     g_asyncShaders = g_config.asyncShaders;
     // Re-apply fullscreen so exclusive↔borderless mode changes take effect live.
     Video_SetFullscreen(g_config.fullscreen);
-    Video_SetWindowSize(g_config.windowWidth, g_config.windowHeight);
     Renderer_ResetSamplers();      // anisotropy (D3D11 + Vulkan)
     if (VkGx_IsActive())
     {

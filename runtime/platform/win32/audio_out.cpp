@@ -6,6 +6,7 @@
 #include "../../ui/overlay.h"
 
 #include <algorithm>
+#include <cmath>
 #include <atomic>
 #include <cstdlib>
 #include <deque>
@@ -32,11 +33,22 @@ static std::deque<std::vector<int16_t>> s_inFlight;   // buffers owned until pla
 static std::deque<std::vector<int16_t>> s_freeBufs;   // A6c: recycle submit buffers (capacity kept)
 static constexpr uint32_t BATCH_FRAMES_PER_SEC_DIV = 100;   // 10 ms batches
 static constexpr size_t kMaxFreeBufs = 16;
+// XAudio2 plays straight from the submitted buffers, with no device buffer behind
+// them, so what is queued is the whole cushion. Restart only once 30 ms is queued,
+// and steer the playback rate a little to keep the queue near 40 ms. The guest
+// produces slightly less or more than the nominal rate (clock drift, late events),
+// and without this the queue only ever drains, then clicks on every 10 ms batch.
+static constexpr uint32_t kRestartBuffers = 3;      // 30 ms before (re)starting
+static constexpr double kTargetBuffers = 4.0;       // 40 ms steady-state depth
+static constexpr double kMaxRateAdjust = 0.005;     // ±0.5%: inaudible pitch change
+static bool s_priming = true;                       // voice stopped, filling the cushion
+static double s_freqRatio = 1.0;
+int g_audioQueueMinMs = -1;                         // shallowest queue since last status line
 float g_audioVolume = 1.0f;
 int g_audioPeak = 0;
 int g_audioUnderruns = 0, g_audioDrops = 0;   // since last status line
 uint64_t g_audioFrames = 0;
-int g_audioRepeats = 0;                        // AI blocks identical to the previous one                    // stereo frames produced (total)   // max |sample| since last status line
+int g_audioRepeats = 0;                        // AI blocks identical to the previous one
 FILE* g_audioDump = nullptr;   // --dump-audio: raw interleaved s16 stereo (host order)
 
 static std::string Utf8FromWide(const wchar_t* w)
@@ -128,7 +140,9 @@ static void CreateVoice(uint32_t rate)
         s_voice = nullptr;
         return;
     }
-    s_voice->Start();
+    // Started by AudioOut_PushDSP once the cushion is queued.
+    s_priming = true;
+    s_freqRatio = 1.0;
     s_rate = rate;
 }
 
@@ -391,15 +405,20 @@ void AudioOut_PushDSP(const uint8_t* data, uint32_t bytes, uint32_t sampleRate)
         done.clear();
         if (s_freeBufs.size() < kMaxFreeBufs) s_freeBufs.push_back(std::move(done));
     }
-    const bool restartVoice = st.BuffersQueued == 0;
-    if (restartVoice)
+    if (!s_priming)
     {
-        // The voice is already empty and at least one batch is staged. Holding
-        // that audio until 30 ms is buffered is a gap on every underrun.
-        // XAudio stops a source voice once the queue stays empty. Submit alone
-        // does not start it again.
+        const int depthMs = (int)(st.BuffersQueued * 1000u / BATCH_FRAMES_PER_SEC_DIV);
+        if (g_audioQueueMinMs < 0 || depthMs < g_audioQueueMinMs) g_audioQueueMinMs = depthMs;
+    }
+    if (st.BuffersQueued == 0 && !s_priming)
+    {
+        // Ran dry. Resubmitting one batch and playing on leaves the queue one
+        // batch deep, so every later hiccup is another click. Stop and refill
+        // the cushion instead: one short gap rather than a run of crackles.
         g_audioUnderruns++;
         AudioConvert_AddBackendHints(1, 0);
+        s_voice->Stop();
+        s_priming = true;
     }
     if (st.BuffersQueued > 8)
     {
@@ -429,7 +448,26 @@ void AudioOut_PushDSP(const uint8_t* data, uint32_t bytes, uint32_t sampleRate)
     xb.AudioBytes = (UINT32)(buf.size() * sizeof(int16_t));
     xb.pAudioData = (const BYTE*)buf.data();
     s_voice->SubmitSourceBuffer(&xb);
-    if (restartVoice) s_voice->Start();
+    const uint32_t queued = st.BuffersQueued + 1;
+    if (s_priming)
+    {
+        if (queued >= kRestartBuffers)
+        {
+            s_priming = false;
+            s_voice->Start();
+        }
+        return;
+    }
+    // Drift control: below the target depth play slightly slower, above it slightly
+    // faster. Smoothed, because the depth is only known in 10 ms steps.
+    const double err = ((double)queued - kTargetBuffers) / kTargetBuffers;
+    const double want = 1.0 + std::clamp(err * kMaxRateAdjust, -kMaxRateAdjust, kMaxRateAdjust);
+    const double next = s_freqRatio + (want - s_freqRatio) * 0.05;
+    if (std::abs(next - s_freqRatio) > 1e-5)
+    {
+        s_freqRatio = next;
+        s_voice->SetFrequencyRatio((float)s_freqRatio);
+    }
 }
 
 // ---------------------------------------------------------------- Wii Remote speakers

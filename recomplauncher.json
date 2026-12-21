@@ -56,15 +56,20 @@
   ],
   "settings": [
     {
-      "id": "frame_rate",
-      "label": "Frame rate",
-      "help": "30 is the original Wii pace. 60 doubles guest updates (some stages may behave differently). Unlocked (experimental) runs one game step per frame up to your display refresh rate.",
+      "id": "host_fps_cap",
+      "label": "FPS limit",
+      "help": "The most frames per second the game runs at. Display refresh rate matches your monitor. Uncapped runs as fast as the PC allows (VSync still holds it to the refresh rate).",
       "choices": [
-        { "label": "30 FPS (original)", "set": { "frame_rate": "30" } },
-        { "label": "60 FPS", "set": { "frame_rate": "60" } },
-        { "label": "Unlocked (experimental)", "set": { "frame_rate": "0" } }
+        { "label": "Display refresh rate", "set": { "host_fps_cap": "0" } },
+        { "label": "30", "set": { "host_fps_cap": "30" } },
+        { "label": "60", "set": { "host_fps_cap": "60" } },
+        { "label": "90", "set": { "host_fps_cap": "90" } },
+        { "label": "120", "set": { "host_fps_cap": "120" } },
+        { "label": "240", "set": { "host_fps_cap": "240" } },
+        { "label": "480", "set": { "host_fps_cap": "480" } },
+        { "label": "Uncapped", "set": { "host_fps_cap": "-1" } }
       ],
-      "defaults": { "frame_rate": "30" }
+      "defaults": { "host_fps_cap": "0" }
     },
     {
       "id": "internal_scale",
@@ -82,7 +87,7 @@
     {
       "id": "window",
       "label": "Window",
-      "help": "Fullscreen fills the desktop. Exclusive (Linux) changes the monitor mode. Windowed uses the configured size.",
+      "help": "Fullscreen fills the desktop. Exclusive (Linux) changes the monitor mode. Windowed reopens at the size you last left it.",
       "choices": [
         { "label": "Windowed", "set": { "fullscreen": "false", "exclusive_fullscreen": "false" } },
         { "label": "Borderless fullscreen", "set": { "fullscreen": "true", "exclusive_fullscreen": "false" } },
