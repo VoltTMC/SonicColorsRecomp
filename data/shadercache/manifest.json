@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "gameId": "SNCP8P",
   "gameRev": "00",
-  "generatorId": "scr-shadergen-6",
+  "generatorId": "scr-shadergen-7",
   "api": "d3d11",
   "vsTarget": "vs_5_0",
   "psTarget": "ps_5_0",

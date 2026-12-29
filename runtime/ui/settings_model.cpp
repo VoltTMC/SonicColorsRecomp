@@ -164,7 +164,7 @@ std::vector<SettingDesc> Build()
     v.push_back({ .key = "texture_packs", .page = V, .kind = T, .label = "HD texture packs",
                   .help = "Dolphin-format packs in textures/<game ID> (e.g. SNCP8P, SNCE8P or SNC) next to the game, "
                           "game/textures or Dolphin's Load/Textures.",
-                  .boolField = &Config::texturePack, .needsRestart = true });
+                  .boolField = &Config::texturePack });
 
     // Audio
     v.push_back({ .key = "remote_speaker", .page = A, .kind = T, .label = "Wii Remote speaker sounds",

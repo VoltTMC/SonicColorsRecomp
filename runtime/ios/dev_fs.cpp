@@ -3,12 +3,15 @@
 #include "ios.h"
 #include "fs_atomic.h"
 #include "nand_autosave.h"
+#include "nand_backup.h"
 #include "../kernel/memory.h"
 #include "../gx/flush_track.h"
 #include "../log.h"
 #include "../region.h"
 
+#include <algorithm>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <vector>
 
@@ -226,26 +229,20 @@ public:
             // tree, and deleting a file before the rename left neither name when
             // the rename failed.
             if (fs::is_directory(b, ec)) return { FS_EEXIST };
-            fs::path hold = b;
-            hold += ".hold";
-            // A crash between the two renames leaves the old file at ".hold".
-            if (fs::exists(hold, ec))
-            {
-                if (fs::exists(b, ec))
-                {
-                    fs::remove(hold, ec);
-                    if (ec) return { FS_EEXIST };
-                }
-                else
-                {
-                    fs::rename(hold, b, ec);
-                    if (ec) return { FS_EEXIST };
-                }
-            }
+            // The old file is kept at a ".hold" name until the new one is in place. A hold
+            // left by an earlier crash is not ours to delete: NAND_RecoverHolds puts it back
+            // at startup if its file is missing, and otherwise leaves it. Pick a free name.
             bool held = false;
+            fs::path hold;
             if (fs::exists(b, ec))
             {
-                if (fs::exists(hold, ec)) return { FS_EEXIST };
+                for (int n = 0; n < 100 && hold.empty(); n++)
+                {
+                    fs::path h = b;
+                    h += n ? std::format(".hold{}", n) : std::string(".hold");
+                    if (!fs::exists(h, ec)) hold = h;
+                }
+                if (hold.empty()) return { FS_EEXIST };
                 fs::rename(b, hold, ec);
                 if (ec) return { FS_EEXIST };
                 held = true;
@@ -417,9 +414,52 @@ std::vector<uint8_t> BuildSettingTxt()
     return out;
 }
 
+// A crash between Rename's two renames leaves the save only at "<file>.hold[N]". Put it
+// back before the game looks for the file; one whose file exists is left alone.
+static void NAND_RecoverHolds()
+{
+    const fs::path root(IOS_NandRoot());
+    std::error_code ec;
+    for (const auto& top : fs::directory_iterator(root, ec))
+    {
+        if (ec) break;
+        const fs::path name = top.path().filename();
+        std::error_code tec;
+        if (!top.is_directory(tec) || (!nand_backup::IsSaveFolder(name) && name != "tmp")) continue;
+        std::vector<fs::path> holds;
+        for (auto it = fs::recursive_directory_iterator(top.path(), ec); !ec && it != fs::recursive_directory_iterator();
+             it.increment(ec))
+        {
+            const std::string fn = it->path().filename().string();
+            const size_t at = fn.rfind(".hold");
+            if (at == std::string::npos || at == 0) continue;
+            const std::string tail = fn.substr(at + 5);
+            if (!std::all_of(tail.begin(), tail.end(), [](char c) { return c >= '0' && c <= '9'; })) continue;
+            holds.push_back(it->path());
+        }
+        ec.clear();
+        for (const fs::path& h : holds)
+        {
+            const std::string fn = h.filename().string();
+            const fs::path target = h.parent_path() / fn.substr(0, fn.rfind(".hold"));
+            std::error_code rec;
+            if (fs::exists(target, rec)) continue;
+            fs::rename(h, target, rec);
+            if (rec)
+                LOG_WARN("NAND: cannot restore {} from {}: {}", target.string(), h.string(), rec.message());
+            else
+                LOG_INFO("NAND: restored {} left by an interrupted rename", target.string());
+        }
+    }
+}
+
 void NAND_InitSystemFiles()
 {
     std::error_code ec;
+    // An interrupted save restore (settings menu) or rename is undone before anything
+    // below creates folders the game would then see as an empty save.
+    nand_backup::RecoverInterruptedRestore(fs::path(IOS_NandRoot()));
+    NAND_RecoverHolds();
     fs::create_directories(HostPath("/shared2/sys"), ec);
     fs::create_directories(HostPath(Region_TitleDataDir()), ec);
     fs::create_directories(HostPath("/title/00000001/00000002/data"), ec);

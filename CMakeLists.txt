@@ -1817,6 +1817,21 @@ if(LINUX)
                            -fno-strict-aliasing -Wno-unused-function -Wno-unused-variable)
     # the C++ runtime inside the exe: it runs on distributions with an older libstdc++
     target_link_options(SonicColorsRecomp PRIVATE -static-libstdc++ -static-libgcc)
+    # ThinLTO for the runtime's per-command and per-draw code: it is spread over many
+    # files of small functions, which the compiler cannot inline across files otherwise.
+    # The generated guest code stays out (it would dominate the link).
+    option(SCR_RUNTIME_LTO "ThinLTO for runtime/gx, render, hw and cpu (clang + lld)" ON)
+    find_program(SCR_LLD ld.lld)
+    if(SCR_RUNTIME_LTO AND SCR_LLD AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        set(SCR_LTO_SOURCES ${RUNTIME_SOURCES})
+        list(FILTER SCR_LTO_SOURCES INCLUDE REGEX "/runtime/(gx|render|hw|cpu)/")
+        # Only in the game: the tests compile some of the same files and link normally.
+        set_property(SOURCE ${SCR_LTO_SOURCES} APPEND PROPERTY COMPILE_OPTIONS
+            $<$<BOOL:$<TARGET_PROPERTY:SCR_USE_LTO>>:-flto=thin>)
+        set_target_properties(SonicColorsRecomp PROPERTIES SCR_USE_LTO ON)
+        target_link_options(SonicColorsRecomp PRIVATE -fuse-ld=lld -flto=thin
+            -Wl,--thinlto-cache-dir=${CMAKE_BINARY_DIR}/thinlto-cache)
+    endif()
     # finds libSDL3 and dxvk next to itself (out/ and the AppImage)
     set_target_properties(SonicColorsRecomp PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
     add_custom_command(TARGET SonicColorsRecomp POST_BUILD

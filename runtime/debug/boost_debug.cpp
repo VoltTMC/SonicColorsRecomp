@@ -46,8 +46,10 @@ PPC_OVERRIDE(BoostPluginSnBoost)
         st1c = Read32(self + 0x1C);
     }
 
+    // Only for the log: Gamepad_Poll is not a pure read (it consumes latched button edges,
+    // steps TAS playback, toggles the overlay), so normal play must not run it from here.
     GamepadState pad{};
-    Gamepad_Poll(0, pad);
+    if (s_boostDebug) Gamepad_Poll(0, pad);
     const bool bHeld = (pad.buttons & PAD_B) != 0;
 
     static bool lastB = false;
@@ -95,7 +97,7 @@ PPC_OVERRIDE(BoostPluginTick)
     }
 
     GamepadState pad{};
-    Gamepad_Poll(0, pad);
+    if (s_boostDebug) Gamepad_Poll(0, pad);   // log only (see BoostPluginSnBoost)
 
     static uint32_t lastSt = 0xFFFFFFFFu;
     static float lastF14 = 0.f, lastF18 = 0.f;

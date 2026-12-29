@@ -22,6 +22,7 @@
 #include <deque>
 #include <fstream>
 #include <ostream>
+#include <sstream>
 
 #include <imgui.h>
 
@@ -462,10 +463,11 @@ void InputTab(SettingsHost host)
         if (shown)
             Help("Shared keys fire every matching action together. Clear or rebind if that is not intended.");
     }
-    ImGui::TextDisabled("%s opens the settings, %s toggles fullscreen, %s saves a screenshot; the mouse also moves the Wii Remote pointer.",
+    ImGui::TextDisabled("%s opens the settings, %s toggles fullscreen, %s saves a screenshot, %s toggles HD textures; the mouse also moves the Wii Remote pointer.",
                         Config_HotkeyName(c.hotkeySettings, "F1").c_str(),
                         Config_HotkeyName(c.hotkeyFullscreen, "F11").c_str(),
-                        Config_HotkeyName(c.hotkeyScreenshot, "F12").c_str());
+                        Config_HotkeyName(c.hotkeyScreenshot, "F12").c_str(),
+                        Config_HotkeyName(c.hotkeyTextures, "F2").c_str());
 }
 
 void AudioTab(SettingsHost host)
@@ -525,6 +527,13 @@ void OnlineTab(SettingsHost host)
 {
     Config& c = g_config;
     const char* rs = RestartTag(host, true);
+    // Text fields, the port and the colour picker change on every keystroke or drag: save and
+    // mark a restart as needed then, and offer the restart only once the edit is finished
+    // (the "Restart needed" popup used to open after the first character typed in game).
+    auto edited = [&] { SettingsModel_Commit(host == SettingsHost::InGame, true); };
+    auto finished = [&] {
+        if (ImGui::IsItemDeactivatedAfterEdit()) Changed(host, true);
+    };
     ImGui::SeparatorText("Multiplayer");
     ImGui::TextDisabled("Play alongside friends in their own games: you see each other as Sonics in the same stage.");
 
@@ -542,18 +551,38 @@ void OnlineTab(SettingsHost host)
     }
     Help("Host: others join your PC. Join: connect to someone hosting. Off: single player.");
 
-    auto text = [&](const char* label, std::string& value, size_t maxLen, const char* help) {
+    auto text = [&](const char* label, std::string& value, size_t maxLen, const char* help,
+                    ImGuiInputTextFlags flags = 0) {
+        // At most maxLen characters: ImGui copies the whole string into a buffer of the size
+        // given below, so a longer value (hand-edited config.ini) would overflow it.
         char buf[128];
-        std::snprintf(buf, sizeof(buf), "%s", value.c_str());
+        std::snprintf(buf, std::min(sizeof(buf), maxLen + 1), "%s", value.c_str());
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
-        if (ImGui::InputText((std::string(label) + rs).c_str(), buf, std::min(sizeof(buf), maxLen + 1)))
+        if (ImGui::InputText((std::string(label) + rs).c_str(), buf, std::min(sizeof(buf), maxLen + 1), flags))
         {
             value = buf;
-            Changed(host, true);
+            edited();
         }
+        finished();
         Help(help);
     };
     text("Name", c.netName, 15, "Shown above your Sonic in other players' games (up to 15 characters).");
+    if (mode != 0)
+    {
+        text("Password", c.netPassword, 63,
+             "Optional. Only players with the same password can join; leave empty for an open session. "
+             "Keeps strangers out, but is not encryption.",
+             ImGuiInputTextFlags_Password);
+        if (!c.netPassword.empty())
+        {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Clear##netpw"))
+            {
+                c.netPassword.clear();
+                Changed(host, true);
+            }
+        }
+    }
     if (mode == 2)
         text("Host address", c.netAddress, 120,
              "The host's IP address or host name. Add :port to use a port other than the one below.");
@@ -561,8 +590,9 @@ void OnlineTab(SettingsHost host)
     if (ImGui::InputInt((std::string("UDP port") + rs).c_str(), &c.netPort, 1, 100))
     {
         c.netPort = std::clamp(c.netPort, 1, 65535);
-        Changed(host, true);
+        edited();
     }
+    finished();
     Help(mode == 1 ? "Players join on this UDP port. Over the internet it must be forwarded on your router."
                    : "The UDP port the host uses (27020 unless they changed it).");
 
@@ -647,8 +677,9 @@ void OnlineTab(SettingsHost host)
         {
             auto ch = [](float f) { return (int)std::lround(std::clamp(f, 0.0f, 1.0f) * 255.0f); };
             c.netColor = ch(rgb[0]) << 16 | ch(rgb[1]) << 8 | ch(rgb[2]);
-            Changed(host, true);
+            edited();
         }
+        finished();
         Help("Any colour. Very dark or grey colours make the fur dark or grey.");
     }
     if (host == SettingsHost::InGame)
@@ -703,18 +734,21 @@ void SystemTab(SettingsHost host)
         pick("Open settings", c.hotkeySettings, "Toggle the settings overlay (View / Back still works). Escape closes it.");
         pick("Screenshot", c.hotkeyScreenshot, "Save a full-resolution PNG under screenshots/.");
         pick("Fullscreen", c.hotkeyFullscreen, "Toggle fullscreen. Alt+Enter also works.");
+        pick("HD textures on/off", c.hotkeyTextures, "Switch between the HD texture pack and the original textures while playing.");
         if (ImGui::Button("Restore default hotkeys"))
         {
             Config defaults;
             c.hotkeySettings = defaults.hotkeySettings;
             c.hotkeyScreenshot = defaults.hotkeyScreenshot;
             c.hotkeyFullscreen = defaults.hotkeyFullscreen;
+            c.hotkeyTextures = defaults.hotkeyTextures;
             Changed(host, false);
         }
         const int a = Config_HotkeyVk(c.hotkeySettings, 0x70);
         const int b = Config_HotkeyVk(c.hotkeyScreenshot, 0x7B);
         const int d = Config_HotkeyVk(c.hotkeyFullscreen, 0x7A);
-        if (a == b || a == d || b == d)
+        const int t = Config_HotkeyVk(c.hotkeyTextures, 0x71);
+        if (a == b || a == d || b == d || t == a || t == b || t == d)
             ImGui::TextColored(ImVec4(1.f, 0.75f, 0.35f, 1.f),
                                "Two host hotkeys share the same key — pick distinct F-keys.");
     }
@@ -1183,7 +1217,17 @@ std::string SettingsUI_WriteDiagnosticReport(std::string& error)
             out << "update_package: " << UpdateCheck_DownloadPath() << "\n";
     }
     out << "\n--- config.ini ---\n";
-    out << Config_Text(g_config);
+    {
+        // reports get posted publicly: leave out the netplay password and the host address
+        std::istringstream cfg(Config_Text(g_config));
+        std::string line, section;
+        while (std::getline(cfg, line))
+        {
+            if (!line.empty() && line[0] == '[') section = line;
+            const bool secret = section == "[Netplay]" && (line.starts_with("password =") || line.starts_with("address ="));
+            out << (secret ? line.substr(0, line.find('=') + 1) + " (removed)" : line) << "\n";
+        }
+    }
     out << "\n--- log (last 200 lines) ---\n";
     if (!Log_Path().empty())
         AppendLogTail(out, Log_Path(), 200);

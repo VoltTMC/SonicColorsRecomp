@@ -14,3 +14,5 @@
 bool ModsUI_Draw(SettingsHost host, const char*& help);
 void ModsUI_SetRelease(const std::string& gameId, const std::string& dataDir);
 std::vector<std::string> ModsUI_ActiveMods();
+// A GameBanana download or install is running (it moves files in the mods folder).
+bool ModsUI_Busy();

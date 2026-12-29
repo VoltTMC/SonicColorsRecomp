@@ -17,10 +17,11 @@ next time the game starts.
 | Mode | **Host a session** (others join you), **Join a session**, or **Off** |
 | Name | Shown above your Sonic in other players' games (up to 15 characters) |
 | Host address | Joiners only: the host's address, optionally `address:port` |
+| Password | Optional. Only players with the same password can join. Leave it empty for an open session. |
 | UDP port | 27020 unless you change it. Host and joiners must use the same one. |
 | Your colour | Your marker and your Sonic's fur colour, on every screen including yours. Unticked, a random colour is picked each session and your own Sonic stays blue. |
 
-One player hosts, everyone else joins. Only the host needs any network setup.
+One player hosts, everyone else joins. Only the host needs any network setup. A session holds the host plus up to 8 players.
 
 ## Playing on the same network
 
@@ -93,6 +94,7 @@ as Host address. No port forwarding or public IP is needed.
 - Make sure everyone has the **same build** of the recomp.
 - Check that the host's Mode is **Host a session** and everyone else's is **Join a session**.
 - Make sure the **port numbers match** everywhere.
+- If the host set a **password**, joiners need exactly the same one. The panel says so when it's wrong, or when the session is full.
 - Check that the **host address** is right: the local address on the same network, the public
   address over the internet.
 - Check the **host's firewall** (step 2).
@@ -110,3 +112,6 @@ Players connect directly to the host, so the host and the joiners see each other
 addresses. Only play with people you trust with that, or use a virtual LAN, where only the
 virtual address is shared. The game sends only your name, colour, stage, position and
 animation.
+
+Set a **password** when hosting over the internet, so only people who know it can join. It
+keeps strangers out, but the connection is not encrypted.

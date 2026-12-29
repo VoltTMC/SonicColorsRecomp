@@ -1,6 +1,7 @@
 // Launcher window, overlay input and installer dialogs on Windows (Win32, COM dialogs and
 // ImGui's Win32 backend).
 #include "../ui.h"
+#include "../window.h"
 #include "../../config.h"
 #include "../../env.h"
 #include "../../install/install.h"
@@ -67,11 +68,15 @@ bool Overlay_WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     m.wParam = wp;
     m.lParam = lp;
     s_msgs.push_back(m);
+    // System keys still reach DefWindowProc so Alt+F4 closes the game with the overlay open
+    // (WndProc does not latch them for the game while the overlay is open, see window.cpp).
+    if (msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP || msg == WM_SYSCHAR) return false;
     return msg != WM_SETFOCUS && msg != WM_KILLFOCUS;   // the game sees no keys or clicks while open
 }
 
 void UiBackend_ReplayInput()
 {
+    Window_ServicePersist();   // render thread, before the settings UI touches g_config
     std::vector<MSG> msgs;
     {
         std::lock_guard lk(s_msgMutex);

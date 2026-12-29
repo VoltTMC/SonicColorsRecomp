@@ -481,10 +481,14 @@ bool UpdateCheck_CanApplyAppImage()
     const std::string dl = UpdateCheck_DownloadPath();
     if (dl.empty() || !fs::is_regular_file(dl)) return false;
     if (!UpdateApply_LooksLikeAppImage(dl)) return false;
-    FILE* f = std::fopen(app.c_str(), "r+b");
-    if (!f) return false;
-    std::fclose(f);
-    return true;
+#ifndef _WIN32
+    // The update renames a new file over the AppImage, which needs a writable folder. The
+    // AppImage itself cannot be opened for writing while it runs (ETXTBSY).
+    const fs::path dir = fs::path(app).parent_path();
+    return ::access(dir.empty() ? "." : dir.c_str(), W_OK) == 0;
+#else
+    return false;
+#endif
 }
 
 bool UpdateCheck_ApplyAppImageAndRelaunch(std::string& err)
@@ -564,7 +568,7 @@ bool UpdateCheck_CanApplyWindowsZip()
     if (!UpdateApply_LooksLikeZip(dl)) return false;
     const fs::path exeDir = Platform_ExeDir();
     const fs::path probe = exeDir / ".scr_write_probe";
-    FILE* f = std::fopen(probe.string().c_str(), "wb");
+    FILE* f = _wfopen(probe.c_str(), L"wb");   // the wide path: a non-ASCII folder works too
     if (!f) return false;
     std::fclose(f);
     std::error_code ec;
@@ -605,7 +609,7 @@ bool UpdateCheck_ApplyWindowsZipAndRelaunch(std::string& err)
         UpdateApply_WindowsPs1(zip.string(), dest.string(), "SonicColorsRecomp.exe", pid, stage.string(), log.string());
     {
         // UTF-8 BOM so Windows PowerShell 5.1 accepts Unicode paths in the script.
-        FILE* f = std::fopen(script.string().c_str(), "wb");
+        FILE* f = _wfopen(script.c_str(), L"wb");
         if (!f)
         {
             err = "Could not write apply_update.ps1";

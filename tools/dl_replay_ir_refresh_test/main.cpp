@@ -98,7 +98,8 @@ void Render_DlCommit(void*, uint64_t) {}
 bool Render_DlDraw(void*, uint32_t, int, uint32_t) { return false; }
 
 // ---- option / stat stubs ---------------------------------------------------------
-bool GfxNative_ProfEnabled() { return false; }
+int g_gfxNativeProfFlag = 0;   // GfxNative_ProfEnabled() is inline and reads this
+bool GfxNative_ProfEnabledSlow() { return false; }
 bool GfxNative_BpIdentFastEnabled() { return true; }
 bool GfxNative_BpBurstApplyEnabled() { return true; }
 bool GfxNative_TevIdentSkipEnabled() { return true; }

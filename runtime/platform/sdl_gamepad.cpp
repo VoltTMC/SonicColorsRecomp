@@ -218,11 +218,15 @@ int SdlGamepad_Count()
 
 const char* SdlGamepad_Name(int index)
 {
+    // SDL's string belongs to the gamepad and is freed when another thread closes it on
+    // unplug, so hand out a copy taken under the lock (valid until this thread calls again).
+    thread_local std::string name;
     std::lock_guard lk(s_mu);
     SDL_Gamepad* p = index >= 0 && index < 4 ? s_pads[index] : nullptr;
     if (!p) return nullptr;
     const char* n = SDL_GetGamepadName(p);
-    return n && n[0] ? n : "Gamepad";
+    name = n && n[0] ? n : "Gamepad";
+    return name.c_str();
 }
 
 bool SdlGamepad_Read(int index, PadState& out)

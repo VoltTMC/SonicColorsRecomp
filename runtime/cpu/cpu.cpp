@@ -149,7 +149,8 @@ extern "C" void ppc_call_indirect(PPCContext& ctx, uint8_t* base, uint32_t addr)
 // ---------------------------------------------------------------- timebase
 // Wii timebase ticks at bus clock / 4 = 243 MHz / 4.
 static uint64_t s_qpcFreq, s_qpcStart;
-static uint64_t s_tbOffset = 0;
+// Read by the timer, audio and watchdog threads too; written only as one whole value.
+static std::atomic<uint64_t> s_tbOffset{ 0 };
 
 void Timebase_Init()
 {
@@ -157,12 +158,18 @@ void Timebase_Init()
     s_qpcStart = Platform_PerfCounter();
 }
 
-uint64_t Timebase_Now()
+// Host counter since start, in timebase ticks (no offset).
+static uint64_t RawTimebase()
 {
     uint64_t d = Platform_PerfCounter() - s_qpcStart;
     uint64_t hi = d / s_qpcFreq;
     uint64_t lo = d % s_qpcFreq;
-    return s_tbOffset + hi * TB_FREQ + lo * TB_FREQ / s_qpcFreq;
+    return hi * TB_FREQ + lo * TB_FREQ / s_qpcFreq;
+}
+
+uint64_t Timebase_Now()
+{
+    return s_tbOffset.load(std::memory_order_relaxed) + RawTimebase();
 }
 
 // Pause (window focus loss): the guest thread parks here; on resume the time base
@@ -183,8 +190,8 @@ void Cpu_PauseIfRequested()
 
 void Timebase_Set(uint64_t v)
 {
-    s_tbOffset = 0;
-    s_tbOffset = v - Timebase_Now();
+    // One store: zeroing it first let other threads see time jump by every past pause.
+    s_tbOffset.store(v - RawTimebase(), std::memory_order_relaxed);
 }
 
 extern "C" uint32_t ppc_mftb(PPCContext& ctx, uint32_t tbr)

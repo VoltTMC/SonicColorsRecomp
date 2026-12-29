@@ -52,6 +52,9 @@ uint64_t Perf_XfbFrameIndex();     // unique guest XFB copies
 uint64_t Perf_PresentFrameIndex(); // host Present() calls (includes re-presents)
 // First Present of each new XFB (excludes Renderer_RepeatLastXfb).
 uint64_t Perf_UniqueFramesPresentedIndex();
+// Since the last call: longest interval between unique presented frames, intervals over
+// twice the running average, and intervals over 25 ms.
+void Perf_TakeFrameSpikes(double& worstMs, uint64_t& longN, uint64_t& hitchN);
 // Uncapped only: cap re-present rate while sim stays at 60 Hz (0 = display refresh).
 void Perf_SetHostFpsCap(int cap);
 int Perf_HostFpsCap();

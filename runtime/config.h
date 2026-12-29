@@ -42,6 +42,7 @@ struct Config
     std::string hotkeySettings = "F1";
     std::string hotkeyScreenshot = "F12";
     std::string hotkeyFullscreen = "F11";
+    std::string hotkeyTextures = "F2";   // HD texture pack on/off
     int launcherTab = 0;                 // 0 Play, 1 Settings, 2 Mods, 3 Music
     int settingsTab = 0;                 // 0 Video, 1 Input, 2 Audio, 3 System, 4 Online
     int launcherWidth = 1060;            // last launcher window size (logical px)
@@ -92,6 +93,7 @@ struct Config
     std::string netAddress;        // join: host name or IP (optionally host:port)
     int netPort = 27020;           // UDP port to host on / join
     std::string netName;           // shown to other players (empty: "Player")
+    std::string netPassword;       // optional session password (host and joiners must match)
     int netColor = -1;             // 0xRRGGBB marker / fur colour others see; -1: automatic
 };
 
@@ -104,6 +106,12 @@ extern const char* const kKeyActions[21];   // config.ini names of Config::keys
 void Config_Load(const std::string& path);
 // Writes the current g_config back to config.ini (with comments).
 bool Config_Save();
+// Values set for this run only (command line, environment, Big Picture). They apply to
+// g_config now, but config.ini keeps the value it had until the player changes the setting.
+void Config_RunOnlyFullscreen(bool on);
+void Config_RunOnlyShowFps(bool on);
+void Config_RunOnlyShowHints(bool on);
+void Config_RunOnlyRenderer(const std::string& name);
 // Sets lastPlayedAt to the local clock and saves (Play / --skip-launcher).
 void Config_StampLastPlayed();
 // Copies the current config.ini into user_data/config_backups/ (before a settings reset).

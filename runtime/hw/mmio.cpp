@@ -224,7 +224,7 @@ extern "C" void mmio_write16(uint32_t ea, uint32_t v)
             NoteFifo(2, t0);
         }
         else
-            GPFifo_Write16((uint16_t)v);
+            GxWordPipe_Write16((uint16_t)v);
         return;
     }
     uint32_t off;
@@ -238,7 +238,7 @@ extern "C" void mmio_write16(uint32_t ea, uint32_t v)
             NoteFifo(2, t0);
         }
         else
-            GPFifo_Write16((uint16_t)v);
+            GxWordPipe_Write16((uint16_t)v);
         return;
     }
     if (Is16(b))
@@ -264,7 +264,7 @@ extern "C" void mmio_write8(uint32_t ea, uint32_t v)
             NoteFifo(1, t0);
         }
         else
-            GPFifo_Write8((uint8_t)v);
+            GxWordPipe_Write8((uint8_t)v);
         return;
     }
     uint32_t off;
@@ -278,7 +278,7 @@ extern "C" void mmio_write8(uint32_t ea, uint32_t v)
             NoteFifo(1, t0);
         }
         else
-            GPFifo_Write8((uint8_t)v);
+            GxWordPipe_Write8((uint8_t)v);
         return;
     }
     LOG_WARN("MMIO write8 {:08x} = {:02x}", ea, v);

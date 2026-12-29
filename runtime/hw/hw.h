@@ -1,6 +1,7 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 
 // PI interrupt causes
 enum : uint32_t
@@ -80,40 +81,43 @@ void GPFifo_Write8(uint8_t v);
 void GPFifo_Write16(uint16_t v);
 void GPFifo_Write32(uint32_t v);
 
-inline void GxWordPipe_Write(uint32_t v)
+// Any width: a GX command starts with a one-byte opcode, so the words after it are
+// rarely aligned in the ring. Host unaligned stores are fine; only the wrap is slow.
+template <typename T>
+inline bool GxWordPipe_TryPut(T beValue)
 {
     constexpr size_t RING = 32u << 20;
     GxWordPipe& p = g_wordPipe;
-    if (!p.live || !p.ring || p.recording || p.recDirty)
-    {
-        GPFifo_Write32(v);
-        return;
-    }
-    if (p.credit < 4)
+    if (!p.live || !p.ring || p.recording || p.recDirty) return false;
+    if (p.credit < sizeof(T))
     {
         // Acquire: the GX thread has finished reading the bytes before ringR (free on x86).
         const size_t used = p.localW - g_wordRingR.load(std::memory_order_acquire);
-        if (used > RING - 256)
-        {
-            GPFifo_Write32(v);
-            return;
-        }
+        if (used > RING - 256) return false;
         p.credit = RING - used - 128;
     }
     const size_t off = p.localW & (RING - 1);
-    if (p.credit < 4 || off > RING - 4 || (off & 3) != 0)
-    {
-        GPFifo_Write32(v);
-        return;
-    }
-    p.credit -= 4;
-    *reinterpret_cast<uint32_t*>(p.ring + off) = __builtin_bswap32(v);
-    p.localW += 4;
-    p.gather += 4;
+    if (off > RING - sizeof(T)) return false;
+    p.credit -= sizeof(T);
+    std::memcpy(p.ring + off, &beValue, sizeof(T));
+    p.localW += sizeof(T);
+    p.gather += sizeof(T);
     // The hardware gather pipe hands the FIFO to the GPU every 32 bytes. Holding
     // more than that stalls boot: the game waits on a command the GPU never sees.
-    if (p.gather >= 32)
-        GxWordPipe_Commit();
+    if (p.gather >= 32) GxWordPipe_Commit();
+    return true;
+}
+inline void GxWordPipe_Write(uint32_t v)
+{
+    if (!GxWordPipe_TryPut<uint32_t>(__builtin_bswap32(v))) GPFifo_Write32(v);
+}
+inline void GxWordPipe_Write16(uint16_t v)
+{
+    if (!GxWordPipe_TryPut<uint16_t>(__builtin_bswap16(v))) GPFifo_Write16(v);
+}
+inline void GxWordPipe_Write8(uint8_t v)
+{
+    if (!GxWordPipe_TryPut<uint8_t>(v)) GPFifo_Write8(v);
 }
 
 // EFB peek/poke (0xC8000000)

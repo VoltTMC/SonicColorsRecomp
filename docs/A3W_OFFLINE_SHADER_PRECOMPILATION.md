@@ -74,7 +74,7 @@ Current key field coverage (from `shadergen.h`):
 - **VS:** components, texgens, dual-tex, tex/post matrices, colour channels  
 - **PS:** TEV stages/orders/indirect, ksel, alpha test, z-texture, fog, pixel format, dst-alpha, per-pixel depth  
 
-If the generator gains new inputs, bump `kScrShaderGeneratorId` / schema and rebuild the cache.
+After any change to the generated source, bump `kScrShaderGeneratorId` and run `tools/build_shadercache.sh`.
 
 ---
 
@@ -90,10 +90,13 @@ If the generator gains new inputs, bump `kScrShaderGeneratorId` / schema and reb
    python3 tools/shader_collect_merge.py ~/.local/share/SonicColorsRecomp/shadercache
    # or the portable/user shadercache path in use
    ```
-3. Offline compile:
+3. Copy the merged `*_keys.bin` to `data/shadercache/`, then compile with Microsoft's compiler
+   (the Windows build under Wine). Do not ship blobs from the Linux build's `--precompile-shaders`:
+   those are vkd3d-shader output, which v0.5.7 shipped when Intel's HD 4600 driver crashed (issue 28).
    ```bash
-   ./out/SonicColorsRecomp --precompile-shaders /path/to/shadercache
+   tools/build_shadercache.sh
    ```
+   The packaging scripts run `--check-shader-cache` and refuse a stale or vkd3d-built cache.
 4. Report (does **not** claim complete coverage):
    ```bash
    ./out/SonicColorsRecomp --shader-cache-report /path/to/shadercache

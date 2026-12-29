@@ -2,6 +2,7 @@
 // full file check), settings, and Play. Its own small window and D3D11 device; both are
 // gone before the game creates its window.
 #include "settings_ui.h"
+#include "mods_ui.h"
 #include "music_ui.h"
 #include "ui_image.h"
 #include "ui_shot.h"
@@ -463,7 +464,9 @@ void DrawHome(State& st, bool& play, const std::string& isoPath, const fs::path&
     }
     ImGui::Spacing();
 
-    bool ready = st.status == DataStatus::Ok && st.releaseError.empty() && !st.verifying;
+    // not while a mod install moves files: the game would start with half of it
+    const bool modsBusy = ModsUI_Busy();
+    bool ready = st.status == DataStatus::Ok && st.releaseError.empty() && !st.verifying && !modsBusy;
     ImGui::BeginDisabled(!ready);
     if (ImGui::Button("  Play  ", ImVec2(ImGui::GetFontSize() * 10, ImGui::GetFontSize() * 2.4f)))
     {
@@ -475,6 +478,8 @@ void DrawHome(State& st, bool& play, const std::string& isoPath, const fs::path&
         ImGui::TextDisabled("Play is unavailable until game data is installed.");
     else if (!ready && !st.releaseError.empty())
         ImGui::TextDisabled("Play is unavailable: this build cannot use the installed release.");
+    else if (!ready && modsBusy)
+        ImGui::TextDisabled("Play is available once the mod install finishes (Mods tab).");
     if (ready && !ImGui::IsAnyItemActive() && ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere(-1);
 
     ImGui::Spacing();

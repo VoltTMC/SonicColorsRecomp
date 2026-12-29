@@ -1,4 +1,11 @@
-# A130 — XF shadow dirty-range patch (default ON)
+# A130 — XF shadow dirty-range patch (disabled 2026-12-22)
+
+> **Disabled by the 2026-12-22 audit.** A batch dropped after sealing but before its XF upload
+> (missing IR, shader compile failure, other early returns) lost its dirty range, so the patched
+> shadow no longer matched the GPU slot and dedup could reuse a slot with stale matrices. The
+> shadow is now always copied in full; `SCR_A130_XF_DIRTY_PATCH` is ignored. Cost: the second
+> full XF memcpy per upload is back (Vulkan only). Re-enabling it needs the shadow invalidated
+> whenever a dirty batch is dropped before upload. See docs/AUDIT_2026-12-22.md.
 
 ## Problem
 

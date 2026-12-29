@@ -4,7 +4,15 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
+
+// Callers pass UTF-8 paths. std::ifstream(std::string) would open with the ANSI code page
+// on Windows and fail for non-ASCII file names, so go through a UTF-8 filesystem path.
+static std::filesystem::path Utf8Path(const std::string& s)
+{
+    return std::filesystem::path(std::u8string((const char8_t*)s.data(), (const char8_t*)s.data() + s.size()));
+}
 
 static uint16_t RU16(const uint8_t* p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 static uint32_t RU32(const uint8_t* p) { return (uint32_t)(p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24)); }
@@ -77,7 +85,7 @@ static bool ParseWavHeader(const uint8_t* data, size_t size, uint16_t& audioForm
 bool Wav_Probe(const std::string& path, WavProbe& out)
 {
     out = {};
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(Utf8Path(path), std::ios::binary);
     if (!f)
     {
         out.error = "cannot open file";
@@ -103,6 +111,8 @@ bool Wav_Probe(const std::string& path, WavProbe& out)
         out.error = "unsupported WAV format tag";
         return false;
     }
+    // Probe reads only a prefix, so the data size is not clamped here; a size past the end
+    // of the file (truncated, or 0xFFFFFFFF from a pipe) only makes the duration estimate wrong.
     out.sampleRate = (int)sampleRate;
     out.channels = (int)channels;
     out.bitsPerSample = (int)bits;
@@ -116,7 +126,7 @@ bool Wav_Probe(const std::string& path, WavProbe& out)
 bool Wav_Load(const std::string& path, WavData& out)
 {
     out = {};
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(Utf8Path(path), std::ios::binary);
     if (!f)
     {
         out.error = "cannot open file";
@@ -150,8 +160,11 @@ bool Wav_Load(const std::string& path, WavData& out)
         return false;
     }
 
+    // The data chunk's size field is not checked against the file by the header parser
+    // (a truncated file, or 0xFFFFFFFF written to a pipe). Decode only the bytes present.
+    if (dataOff > data.size()) dataOff = (uint32_t)data.size();
+    dataSize = (uint32_t)std::min<size_t>(dataSize, data.size() - dataOff);
     const uint8_t* p = data.data() + dataOff;
-    const uint8_t* end = p + dataSize;
     const int bytesPerSamp = bits / 8;
     const int frameBytes = bytesPerSamp * channels;
     if (frameBytes <= 0 || dataSize < (uint32_t)frameBytes)
@@ -193,7 +206,6 @@ bool Wav_Load(const std::string& path, WavData& out)
         R = (channels == 2) ? readCh(1) : L;
         out.samples[fr * 2] = L;
         out.samples[fr * 2 + 1] = R;
-        (void)end;
     }
     return true;
 }

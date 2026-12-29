@@ -283,11 +283,18 @@ PPC_OVERRIDE(StateMachineChange)
 PPC_OVERRIDE(BigChaserUpdate)
 {
     const uint32_t self = ctx.r[3];
-    for (uint32_t off : { 0x1A8u, 0x1ACu })
+    const uint32_t col0 = Read32(self + 0x1A8), col1 = Read32(self + 0x1AC);
+    // Entries of an earlier chaser at this address (a restart) whose colliders were freed: never
+    // call fn_80115330 on them. Its own colliders keep their state.
+    for (auto it = s_arms.begin(); it != s_arms.end();)
     {
-        const uint32_t col = Read32(self + off);
-        if (IsGuestEa(col)) s_arms[col].self = self;
+        if (it->second.self == self && it->first != col0 && it->first != col1)
+            it = s_arms.erase(it);
+        else
+            ++it;
     }
+    for (uint32_t col : { col0, col1 })
+        if (IsGuestEa(col)) s_arms[col].self = self;
     if (Diag())
     {
         const bool fresh = s_chasers.find(self) == s_chasers.end();
@@ -486,6 +493,9 @@ PPC_OVERRIDE(BigChaserCatch)
     }
     PPC_ORIGINAL(BigChaserCatch);
     s_hist.erase(self);
+    // The chaser is gone: its arm colliders may be freed and their addresses reused.
+    std::erase_if(s_arms, [&](const auto& kv) { return kv.second.self == self; });
+    s_step.erase(self);
     if (Diag()) s_chasers.erase(self);
 }
 

@@ -10,7 +10,7 @@
  // (DXVK) are NOT claimed as a shippable universal cache.
 
 inline constexpr uint32_t kScrShaderCacheSchema = 1;
-inline constexpr const char* kScrShaderGeneratorId = "scr-shadergen-6";
+inline constexpr const char* kScrShaderGeneratorId = "scr-shadergen-7";
 inline constexpr const char* kScrShaderGameId = "SNCP8P";
 inline constexpr const char* kScrShaderGameRev = "00";
 
@@ -67,6 +67,9 @@ bool ShaderCache_ManifestCompatible(const ShaderCacheManifest& m, uint32_t vsKey
 // CLI: --shader-cache-report <dir>
 int ShaderCache_ReportDir(const std::string& dir);
 
+// "ps_5_0_<hash>_<len>" (the .cso name) of the shader last handed to the driver; false if none.
+bool ShaderCache_LastDriverShader(char* buf, size_t bufSize);
+
 // Called from renderer.cpp hot paths (keep cheap).
 namespace scr_shader_cache_detail
 {
@@ -83,4 +86,6 @@ void NoteManifest(bool ok, bool mismatch);
 void NoteBlend(bool hit);
 void NoteDepth(bool hit);
 void NoteRaster(bool hit);
+// The shader last handed to the driver, for crash reports (its compiler can fault).
+void NoteDriverShader(bool vs, uint64_t sourceHash, uint32_t sourceSize);
 }

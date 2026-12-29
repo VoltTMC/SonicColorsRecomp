@@ -20,10 +20,12 @@
 #include "../tas/tas.h"
 #include "../debug/a2g_natural_trace.h"
 #include "block_hash.h"
+#include "flush_track.h"
 #include <algorithm>
 #include <memory>
 #include <unordered_map>
 #include <type_traits>
+#include <string_view>
 #include <thread>
 #include <deque>
 #include <condition_variable>
@@ -111,9 +113,11 @@ static FILE* OpenCacheFile(const std::filesystem::path& path)
     return _wfopen((ShippedShaderCacheDir() / path.filename()).c_str(), L"rb");
 }
 
+static uint64_t ShaderSourceHash(const std::string& src) { return Hash64(src.data(), src.size(), 0x5ADE0001ull); }
+
 static std::filesystem::path ShaderCachePath(const std::string& src, const char* target)
 {
-    uint64_t h = Hash64(src.data(), src.size(), 0x5ADE0001ull);
+    uint64_t h = ShaderSourceHash(src);
     return ShaderCacheDir() / std::format("{}_{:016x}_{:x}.cso", target, h, src.size());
 }
 
@@ -311,6 +315,31 @@ static uint64_t s_midFlushNs = 0, s_midXfUploadNs = 0, s_midDrawDecodeNs = 0, s_
 static uint64_t s_midFlushCount = 0, s_midDrawCount = 0, s_midDrawIndexed = 0;
 // SCR_FRAME_PROFILE: texture data hashed by GetTexture (once per texture per frame).
 static uint64_t s_texHashBytes = 0, s_texHashN = 0, s_texHashNs = 0;
+
+// Texture and EFB-copy RAM hashes are skipped when FlushTrack shows no cache flush or
+// device write to the range since the last hash: the GPU only sees CPU writes after
+// DCFlushRange / DCStoreRange, so unflushed RAM cannot have changed what it samples.
+// SCR_TEX_HASH_SKIP=0 hashes every time; =2 hashes every time and logs any range whose
+// bytes changed although FlushTrack saw no flush (the check that this skip is safe).
+static int TexHashSkipMode()
+{
+    static const int mode = [] {
+        const char* e = std::getenv("SCR_TEX_HASH_SKIP");
+        const int m = (e && e[0] == '0') ? 0 : (e && e[0] == '2') ? 2 : 1;
+        if (m != 1) LOG_INFO("tex-hash-skip: mode {} (SCR_TEX_HASH_SKIP)", m);
+        return m;
+    }();
+    return mode;
+}
+static uint64_t s_texSkipN = 0, s_texSkipBytes = 0, s_texCheckN = 0, s_texCheckMiss = 0;
+static void TexHashCheckNote(bool changed, const char* what, uint32_t addr, uint32_t size)
+{
+    s_texCheckN++;
+    if (!changed) return;
+    s_texCheckMiss++;
+    if (s_texCheckMiss <= 32)
+        LOG_WARN("tex-hash-check: {} {:08x} size {} changed with no flush or device write", what, addr, size);
+}
 static uint64_t s_frameFlushNs = 0, s_frameXfUploadNs = 0, s_frameFlushPrepNs = 0, s_frameDecodeNs = 0;
 static uint64_t s_frameFlushCount = 0, s_frameDrawIndexed = 0;
 static int s_midProf = -1;
@@ -415,11 +444,17 @@ static void InvalidateHostBindCache()
 
 void Render_InvalidateHostBindCache() { InvalidateHostBindCache(); }
 
+// Bumped by BP 0x66. GetTexture trusts a hash taken earlier in the same GX frame only
+// while this is unchanged: the game invalidates after rewriting a texture in RAM, and
+// may draw it again before the next XFB copy.
+static uint32_t s_texInvalGen = 1;
+
 void Render_InvalidateTextureCache()
 {
     // BP 0x66 TX_INVALTAGS: drop sampler/fingerprint bind cache so the next draw
-    // re-resolves textures. Host RAM-keyed entries remain content-valid.
+    // re-resolves textures, and make GetTexture re-hash RAM before reusing an entry.
     s_texFpValid = false;
+    s_texInvalGen++;
     InvalidateHostBindCache();
 }
 
@@ -456,6 +491,14 @@ struct TexEntry
     uint32_t ramSize = 0;
     uint64_t dataHash = 0;        // CI textures: hash of the index data alone
     uint32_t dataHashFrame = ~0u;
+    // s_texInvalGen when hashedFrame / dataHashFrame were set. The same-frame reuse of
+    // a hash also needs no BP 0x66 (texture invalidate) since.
+    uint32_t hashedGen = 0;
+    uint32_t dataHashGen = 0;
+    // FlushTrack epoch taken just before `dataHash` (texture data) or `ramHash` (EFB copy
+    // destination) was computed; 0 = none. See TexHashSkipMode.
+    uint64_t dataEpoch = 0;
+    uint64_t ramEpoch = 0;
     bool hiresPending = false;    // drawing the original while its HD replacement loads
     // A2g: EFB-copy generation / cross-frame lifetime
     uint64_t efbGenId = 0;
@@ -493,6 +536,40 @@ static void ReleaseTex(TexEntry& e)
     e.rtv = nullptr;
     e.srv = nullptr;
     e.tex = nullptr;
+}
+
+// The HD texture pack switch (hotkey or settings), followed at frame boundaries. GX thread.
+static bool s_texturePackOn = false;
+
+static void SetTexturePack(bool on)
+{
+    static bool scanned = false;
+    s_texturePackOn = on;
+    if (on && !scanned)
+    {
+        scanned = true;
+        HiRes_Init(g_config.texturePackDir);
+    }
+    else
+        HiRes_SetActive(on);
+}
+
+static void ApplyTexturePackToggle()
+{
+    const bool on = g_config.texturePack;
+    if (on == s_texturePackOn) return;
+    SetTexturePack(on);
+    for (auto& kv : s_texCache)
+    {
+        TexEntry& e = kv.second;
+        // On: originals ask for their replacement at the next use. Off: replacements (a view
+        // without a texture of our own) are dropped, so the original is decoded again.
+        e.hiresPending = HiRes_Enabled() && e.tex;
+        if (!on && !e.tex) ReleaseTex(e);
+    }
+    InvalidateHostBindCache();   // it compares view pointers, which may be reused
+    LOG_INFO("texture pack: switched {}", on ? "on" : "off");
+    Overlay_Toast(!on ? "HD textures: off" : HiRes_Enabled() ? "HD textures: on" : "HD textures: on (no pack found)");
 }
 
 static void CreateTexture(TexEntry& e, uint32_t w, uint32_t h, uint32_t levels, const uint32_t* const* data, bool renderTarget)
@@ -780,7 +857,7 @@ void Renderer_Init()
         s_scaleLive.store(s_scale, std::memory_order_relaxed);
         // A6f: wire launcher settings — overlay, texture-pack scan (decode still D3D-only).
         Overlay_InitVulkan(Window_Handle());
-        if (g_config.texturePack) HiRes_Init(g_config.texturePackDir);
+        if (g_config.texturePack) SetTexturePack(true);
         g_asyncShaders = g_config.asyncShaders;
         s_ready = true;
         LOG_INFO("renderer=vulkan: GX path active on '{}' (D3D11 not initialised; overlay={})",
@@ -789,7 +866,7 @@ void Renderer_Init()
     }
     if (!Video_Init()) FATAL("renderer=d3d11: video init failed");
     if (!InitDevice()) FATAL("renderer=d3d11: device init failed");
-    if (g_config.texturePack) HiRes_Init(g_config.texturePackDir);
+    if (g_config.texturePack) SetTexturePack(true);
     g_asyncShaders = g_config.asyncShaders;
     StartShaderWorkers();
     PreloadShaders();
@@ -812,7 +889,9 @@ static void BuildVSKey(VSKey& k)
     }
     memset(&k, 0, sizeof(k));
     k.components = s_batchComponents;
-    k.numTexGens = BP(0x00) & 15;
+    // The field is 4 bits but hardware has 8 texgens; the shader indexes texMtxInfo[8]
+    // and TEXCOORD8 is clipPos, so an out-of-spec count must not reach the generator.
+    k.numTexGens = std::min<uint32_t>(BP(0x00) & 15, 8u);
     k.numColorChans = (BP(0x00) >> 4) & 7;
     k.dualTex = g_gx.xfregs[XF_DUALTEX] & 1;
     for (uint32_t i = 0; i < k.numTexGens && i < 8; i++)
@@ -844,9 +923,9 @@ static void BuildPSKey(PSKey& k)
     }
     memset(&k, 0, sizeof(k));
     uint32_t gen = BP(0x00);
-    k.numTexGens = gen & 15;
+    k.numTexGens = std::min<uint32_t>(gen & 15, 8u);   // 8 texgens on hardware
     k.numTevStages = ((gen >> 10) & 15) + 1;
-    k.numIndStages = (gen >> 16) & 7;
+    k.numIndStages = std::min<uint32_t>((gen >> 16) & 7, 4u);   // 4 indirect stages (IREF, indScale)
     for (uint32_t i = 0; i < k.numTevStages; i++)
     {
         k.colorComb[i] = BP(0xC0 + 2 * i) & 0xFFFFFF;
@@ -988,11 +1067,13 @@ static void RememberKey(const char* file, const K& k)
 }
 
 template <typename S>
-static S* CreateFromBlob(ID3DBlob* b)
+static S* CreateFromBlob(ID3DBlob* b, const std::string& src)
 {
     S* sh = nullptr;
     HRESULT hr;
     constexpr bool vs = std::is_same_v<S, ID3D11VertexShader>;
+    // Named in the crash report if the driver's shader compiler faults.
+    scr_shader_cache_detail::NoteDriverShader(vs, ShaderSourceHash(src), (uint32_t)src.size());
     if constexpr (vs) hr = g_device->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &sh);
     else hr = g_device->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &sh);
     if (FAILED(hr))
@@ -1008,8 +1089,35 @@ static S* CreateFromBlob(ID3DBlob* b)
     return sh;
 }
 
-struct CompileJob { bool vs; std::string src; std::vector<uint8_t> key; };
-struct CompileDone { bool vs; std::vector<uint8_t> key; ID3D11DeviceChild* shader; };
+// One host shader per distinct source. Many keys generate the same source (they differ in
+// register bits the generator ignores, mostly KSEL): the shipped list has 6793 pixel keys for
+// 395 shaders. Creating one per key gave the driver the same bytecode ~17 times over at startup.
+// Used only by the thread that owns s_vsCache / s_psCache.
+struct SourceId
+{
+    uint64_t hash;
+    uint64_t size;
+    bool operator==(const SourceId& o) const { return hash == o.hash && size == o.size; }
+};
+static SourceId SourceIdOf(const std::string& src) { return { ShaderSourceHash(src), src.size() }; }
+
+template <typename K, typename S>
+struct SharedShaders
+{
+    std::unordered_map<SourceId, S*, KeyHash<SourceId>> made;                   // nullptr: failed
+    std::unordered_map<SourceId, std::vector<K>, KeyHash<SourceId>> compiling;  // keys waiting for it
+};
+static SharedShaders<VSKey, ID3D11VertexShader> s_vsShared;
+static SharedShaders<PSKey, ID3D11PixelShader> s_psShared;
+template <typename K>
+static auto& Shared()
+{
+    if constexpr (std::is_same_v<K, VSKey>) return s_vsShared;
+    else return s_psShared;
+}
+
+struct CompileJob { bool vs; std::string src; SourceId id; };
+struct CompileDone { bool vs; SourceId id; ID3D11DeviceChild* shader; };
 static std::mutex s_compileMutex;
 static std::condition_variable s_compileCv;
 static std::deque<CompileJob> s_compileJobs;
@@ -1035,12 +1143,25 @@ static void CompileWorker()
         ID3D11DeviceChild* sh = nullptr;
         if (ID3DBlob* b = CompileHLSL(j.src, j.vs ? "vs_5_0" : "ps_5_0"))
         {
-            if (j.vs) sh = CreateFromBlob<ID3D11VertexShader>(b);
-            else sh = CreateFromBlob<ID3D11PixelShader>(b);
+            if (j.vs) sh = CreateFromBlob<ID3D11VertexShader>(b, j.src);
+            else sh = CreateFromBlob<ID3D11PixelShader>(b, j.src);
             b->Release();
         }
         std::lock_guard lk(s_compileMutex);
-        s_compileDone.push_back({ j.vs, std::move(j.key), sh });
+        s_compileDone.push_back({ j.vs, j.id, sh });
+    }
+}
+
+// Hands a compiled shader to every key that was waiting for its source.
+template <typename K, typename S>
+static void FinishCompile(std::unordered_map<K, S*, KeyHash<K>>& cache, const SourceId& id, S* sh)
+{
+    auto& shared = Shared<K>();
+    shared.made[id] = sh;
+    if (auto it = shared.compiling.find(id); it != shared.compiling.end())
+    {
+        for (const K& k : it->second) cache[k] = sh;
+        shared.compiling.erase(it);
     }
 }
 
@@ -1054,8 +1175,8 @@ static void CollectCompiledShaders()
     }
     for (auto& d : done)
     {
-        if (d.vs) { VSKey k; memcpy(&k, d.key.data(), sizeof(k)); s_vsCache[k] = (ID3D11VertexShader*)d.shader; }
-        else { PSKey k; memcpy(&k, d.key.data(), sizeof(k)); s_psCache[k] = (ID3D11PixelShader*)d.shader; }
+        if (d.vs) FinishCompile(s_vsCache, d.id, (ID3D11VertexShader*)d.shader);
+        else FinishCompile(s_psCache, d.id, (ID3D11PixelShader*)d.shader);
         s_compilePending--;
     }
 }
@@ -1066,10 +1187,15 @@ static void StartShaderWorkers()
     for (unsigned i = 0; i < n; i++) std::thread(CompileWorker).detach();
 }
 
+// Returns false if the source was already being compiled: the key just waits for it too.
 template <typename K>
-static void QueueCompile(bool vs, std::string src, const K& k)
+static bool QueueCompile(bool vs, std::string src, const K& k)
 {
-    CompileJob j{ vs, std::move(src), std::vector<uint8_t>((const uint8_t*)&k, (const uint8_t*)&k + sizeof(K)) };
+    const SourceId id = SourceIdOf(src);
+    std::vector<K>& waiting = Shared<K>().compiling[id];
+    waiting.push_back(k);
+    if (waiting.size() > 1) return false;
+    CompileJob j{ vs, std::move(src), id };
     s_compilePending++;
     scr_shader_cache_detail::NoteQueued(vs);
     {
@@ -1077,6 +1203,7 @@ static void QueueCompile(bool vs, std::string src, const K& k)
         s_compileJobs.push_back(std::move(j));
     }
     s_compileCv.notify_one();
+    return true;
 }
 
 static void WriteCacheManifest(uint32_t vsKeys, uint32_t psKeys)
@@ -1139,8 +1266,8 @@ static void CheckCacheManifestOnStartup()
                  usedDir, m.csoCount, m.generatorId);
 }
 
-// Creates every shader recorded in shadercache/*_keys.bin. Keys whose blob is missing
-// (the generator changed, or a fresh key list) are compiled in the background.
+// Creates every distinct shader recorded in shadercache/*_keys.bin and returns how many. Those
+// whose blob is missing (the generator changed, or a fresh key list) compile in the background.
 template <typename K, typename S>
 static int PreloadKind(const char* file, std::unordered_map<K, S*, KeyHash<K>>& cache, std::string (*gen)(const K&), const char* target)
 {
@@ -1159,28 +1286,32 @@ static int PreloadKind(const char* file, std::unordered_map<K, S*, KeyHash<K>>& 
     }
     if (!any) return 0;
     int n = 0, queued = 0;
+    auto& shared = Shared<K>();
     for (auto& key : keys)
     {
         std::string src = gen(key);
+        const SourceId id = SourceIdOf(src);
+        if (auto made = shared.made.find(id); made != shared.made.end()) { cache[key] = made->second; continue; }
+        if (auto w = shared.compiling.find(id); w != shared.compiling.end()) { w->second.push_back(key); continue; }
         ID3DBlob* b = LoadCachedBlob(src, target);
         if (!b)
         {
-            if (g_asyncShaders) { QueueCompile(std::is_same_v<S, ID3D11VertexShader>, std::move(src), key); queued++; }
+            if (g_asyncShaders) queued += QueueCompile(std::is_same_v<S, ID3D11VertexShader>, std::move(src), key);
             else cache.erase(key);   // compiled on first use
             continue;
         }
-        S* sh = CreateFromBlob<S>(b);
+        S* sh = CreateFromBlob<S>(b, src);
         b->Release();
         if (!sh)
         {
             // A cached blob the device rejected. Leave it out of the map and
             // compile from source, or GetShader would return null forever.
             RemoveCachedBlob(src, target);
-            if (g_asyncShaders) { QueueCompile(std::is_same_v<S, ID3D11VertexShader>, std::move(src), key); queued++; }
+            if (g_asyncShaders) queued += QueueCompile(std::is_same_v<S, ID3D11VertexShader>, std::move(src), key);
             else cache.erase(key);
             continue;
         }
-        cache[key] = sh;
+        cache[key] = shared.made[id] = sh;
         n++;
     }
     if (queued) LOG_INFO("shader cache: compiling {} {} shaders without a cached blob in the background", queued, target);
@@ -1216,9 +1347,9 @@ static void PreloadShaders()
     const double ms =
         (freq && t0) ? (double)(Platform_PerfCounter() - t0) * 1000.0 / (double)freq : 0.0;
     if (nv || np)
-        LOG_INFO("shader cache: preloaded {} vertex and {} pixel shaders in {:.1f} ms "
+        LOG_INFO("shader cache: preloaded {} vertex and {} pixel shaders for {} + {} keys in {:.1f} ms "
                  "(runtime fallback on for misses)",
-                 nv, np, ms);
+                 nv, np, s_vsCache.size(), s_psCache.size(), ms);
     else
         LOG_INFO("shader cache: no key lists / no DXBC blobs preloaded ({:.1f} ms); "
                  "runtime HLSL→DXBC fallback enabled",
@@ -1274,6 +1405,49 @@ static int PrecompileKind(const char* file, std::string (*gen)(const K&), const 
     return failed;
 }
 
+// --check-shader-cache <dir>: read-only packaging gate. Every key must have a blob for the source
+// this build generates, and blobs must come from Microsoft's compiler: v0.5.7 shipped vkd3d-shader
+// ones, and Intel's HD 4600 driver crashed in its shader compiler while they were preloaded.
+template <typename K>
+static int CheckKind(const char* file, std::string (*gen)(const K&), const char* target)
+{
+    FILE* f = _wfopen((ShaderCacheDir() / file).c_str(), L"rb");
+    if (!f) { LOG_ERROR("{}: missing", file); return 1; }
+    std::unordered_map<SourceId, int, KeyHash<SourceId>> seen;
+    int keys = 0, missing = 0, foreign = 0;
+    K k;
+    while (fread(&k, sizeof(K), 1, f) == 1)
+    {
+        keys++;
+        const std::string src = gen(k);
+        if (!seen.emplace(SourceIdOf(src), 0).second) continue;
+        ID3DBlob* b = LoadCachedBlob(src, target);
+        if (!b) { missing++; continue; }
+        const std::string_view code((const char*)b->GetBufferPointer(), b->GetBufferSize());
+        if (code.find("Microsoft (R) HLSL Shader Compiler") == code.npos) foreign++;
+        b->Release();
+    }
+    fclose(f);
+    LOG_INFO("{}: {} keys, {} shaders, {} missing, {} not from Microsoft's compiler", file, keys, seen.size(), missing, foreign);
+    return missing + foreign + (keys == 0);
+}
+
+int Renderer_CheckShaderCache(const std::string& dir)
+{
+    s_shaderCacheDir = dir;
+    int bad = CheckKind<VSKey>("vs_keys.bin", &GenerateVertexShader, "vs_5_0") +
+              CheckKind<PSKey>("ps_keys.bin", &GeneratePixelShader, "ps_5_0");
+    ShaderCacheManifest m{};
+    if (!ShaderCache_ReadManifest(dir, m) || !ShaderCache_ManifestCompatible(m, (uint32_t)sizeof(VSKey), (uint32_t)sizeof(PSKey)))
+    {
+        LOG_ERROR("manifest.json: missing or not for {}", kScrShaderGeneratorId);
+        bad++;
+    }
+    if (bad) LOG_ERROR("shader cache {} is stale or not shippable: rebuild it with tools/build_shadercache.sh", dir);
+    else LOG_INFO("shader cache {}: OK", dir);
+    return bad;
+}
+
 int Renderer_PrecompileShaders(const std::string& dir)
 {
     s_shaderCacheDir = dir;
@@ -1309,15 +1483,23 @@ static S* GetShader(const K& k, std::unordered_map<K, S*, KeyHash<K>>& cache, st
     else scr_shader_cache_detail::NotePsMem(false);
     std::string src = gen(k);
     RememberKey(keyFile, k);
+    auto& shared = Shared<K>();
+    const SourceId id = SourceIdOf(src);
+    if (auto made = shared.made.find(id); made != shared.made.end()) return cache[k] = made->second;
+    if (auto w = shared.compiling.find(id); w != shared.compiling.end())
+    {
+        w->second.push_back(k);
+        return cache[k] = nullptr;   // pending
+    }
     if (ID3DBlob* b = LoadCachedBlob(src, target))
     {
-        S* sh = CreateFromBlob<S>(b);
+        S* sh = CreateFromBlob<S>(b, src);
         b->Release();
         if (!sh)
             RemoveCachedBlob(src, target);
         else
         {
-            cache[k] = sh;
+            cache[k] = shared.made[id] = sh;
             return sh;
         }
     }
@@ -1326,10 +1508,10 @@ static S* GetShader(const K& k, std::unordered_map<K, S*, KeyHash<K>>& cache, st
         S* sh = nullptr;
         if (ID3DBlob* b = CompileHLSL(src, target))
         {
-            sh = CreateFromBlob<S>(b);
+            sh = CreateFromBlob<S>(b, src);
             b->Release();
         }
-        cache[k] = sh;
+        cache[k] = shared.made[id] = sh;
         return sh;
     }
     cache[k] = nullptr;   // pending
@@ -1679,8 +1861,26 @@ static ID3D11ShaderResourceView* GetTexture(int map, uint32_t* outW, uint32_t* o
         const uint32_t bloomAge = (e.createFrame == ~0u || s_frame < e.createFrame) ? 1000u : s_frame - e.createFrame;
         if (e.srv && !keep && BloomPyramidSize(e.w, e.h) && bloomAge <= 3)
             keep = true;
-        else if (e.srv && !keep && e.ramSize && PhysPtr(addr))
-            keep = HashBlock(PhysPtr(addr), e.ramSize) == e.ramHash;
+        else if (e.srv && !keep && e.ramSize && HostBytesMapped(PhysPtr(addr), e.ramSize))
+        {
+            const int skipMode = TexHashSkipMode();
+            const bool untouched = skipMode && e.ramEpoch &&
+                                   !FlushTrack_RangeTouchedSince(addr, e.ramSize, e.ramEpoch);
+            if (untouched && skipMode == 1)
+            {
+                keep = true;
+                s_texSkipN++;
+                s_texSkipBytes += e.ramSize;
+            }
+            else
+            {
+                const uint64_t ep = skipMode ? FlushTrack_Advance() : 0;
+                keep = HashBlock(PhysPtr(addr), e.ramSize) == e.ramHash;
+                if (untouched) TexHashCheckNote(!keep, "efb-copy", addr, e.ramSize);
+                // Still the same bytes: later checks only need flushes after this one.
+                if (keep) e.ramEpoch = ep;
+            }
+        }
         if (keep)
         {
             const bool crossFrame = (e.createFrame != ~0u && e.createFrame < s_frame);
@@ -1733,6 +1933,15 @@ static ID3D11ShaderResourceView* GetTexture(int map, uint32_t* outW, uint32_t* o
         }
     }
     const uint8_t* src = PhysPtr(addr);
+    // The image address is guest data; texels running into unmapped memory would
+    // fault the hash or decode. Draw with the dummy texture instead.
+    if (!HostBytesMapped(src, total))
+    {
+        static int warned = 0;
+        if (warned++ < 8)
+            LOG_WARN("GX: texture {:08x} ({} bytes) is outside guest RAM, not sampled", addr, total);
+        return nullptr;
+    }
     bool isCI = fmt == TF_C4 || fmt == TF_C8 || fmt == TF_C14X2;
     if (A2c_ClosureCaptureEnabled() && !s_replayIsolation && total > 0)
     {
@@ -1750,7 +1959,8 @@ static ID3D11ShaderResourceView* GetTexture(int map, uint32_t* outW, uint32_t* o
     if (!isCI && !Capturing())
     {
         auto fast = s_texCache.find(key0);
-        if (fast != s_texCache.end() && fast->second.srv && fast->second.hashedFrame == s_frame)
+        if (fast != s_texCache.end() && fast->second.srv && fast->second.hashedFrame == s_frame &&
+            fast->second.hashedGen == s_texInvalGen)
         {
             *hasMips = levels > 1;
             return fast->second.srv;
@@ -1763,12 +1973,26 @@ static ID3D11ShaderResourceView* GetTexture(int map, uint32_t* outW, uint32_t* o
     TexEntry& e = s_texCache[key0];
     // the index data is verified once per frame; the palette (small) on every use
     uint64_t dataHash;
-    if (isCI && e.dataHashFrame == s_frame && !Capturing())
+    const int skipMode = Capturing() ? 0 : TexHashSkipMode();
+    const bool untouched = skipMode && e.srv && e.dataEpoch &&
+                           !FlushTrack_RangeTouchedSince(addr, total, e.dataEpoch);
+    if (isCI && e.dataHashFrame == s_frame && e.dataHashGen == s_texInvalGen && !Capturing())
         dataHash = e.dataHash;
+    else if (untouched && skipMode == 1)
+    {
+        dataHash = e.dataHash;
+        s_texSkipN++;
+        s_texSkipBytes += total;
+    }
     else
     {
         const uint64_t tHash = FrameProfOn() ? Platform_PerfCounter() : 0;
+        // Advance before hashing: a flush during the hash counts for the next check.
+        const uint64_t ep = skipMode ? FlushTrack_Advance() : 0;
         dataHash = HashBlock(src, total);
+        if (untouched) TexHashCheckNote(dataHash != e.dataHash, "texture", addr, total);
+        e.dataEpoch = ep;
+        if (!isCI) e.dataHash = dataHash;
         if (tHash)
         {
             s_texHashBytes += total;
@@ -1780,6 +2004,7 @@ static ID3D11ShaderResourceView* GetTexture(int map, uint32_t* outW, uint32_t* o
         {
             e.dataHash = dataHash;
             e.dataHashFrame = s_frame;
+            e.dataHashGen = s_texInvalGen;
         }
     }
     uint64_t hash = dataHash;
@@ -1791,6 +2016,7 @@ static ID3D11ShaderResourceView* GetTexture(int map, uint32_t* outW, uint32_t* o
     {
         e.lastFrame = s_frame;
         e.hashedFrame = s_frame;
+        e.hashedGen = s_texInvalGen;
         if (e.hiresPending)
         {
             // the replacement was still loading: swap it in once ready
@@ -1821,6 +2047,7 @@ static ID3D11ShaderResourceView* GetTexture(int map, uint32_t* outW, uint32_t* o
             e.hash = hash;
             e.lastFrame = s_frame;
             e.hashedFrame = s_frame;
+            e.hashedGen = s_texInvalGen;
             return e.srv;
         }
         e.hiresPending = pending;
@@ -1873,6 +2100,7 @@ static ID3D11ShaderResourceView* GetTexture(int map, uint32_t* outW, uint32_t* o
     e.hash = hash;
     e.lastFrame = s_frame;
     e.hashedFrame = s_frame;
+    e.hashedGen = s_texInvalGen;
     return e.srv;
 }
 
@@ -3146,7 +3374,7 @@ static bool FlushVulkan()
                 look.gxFrame = s_frame;
                 if (metaFrame != s_frame)
                 {
-                    if (metaRamSize != 0)
+                    if (metaRamSize != 0 && HostBytesMapped(PhysPtr(addr), metaRamSize))
                     {
                         look.ramSize = metaRamSize;
                         look.ramHash = HashBlock(PhysPtr(addr), metaRamSize);
@@ -3182,10 +3410,12 @@ static bool FlushVulkan()
 
         uint32_t maxLod = ((mode1 >> 8) & 0xFF) >> 4;
         uint32_t levels = 1;
-        // GX TEX_MODE0 min_filter: 0 near, 1 lin, 2 near_mip_near, 3 lin_mip_near,
-        // 4 near_mip_lin, 5 lin_mip_lin.
+        // TEX_MODE0 bits 5-7 hold the hardware encoding (the SDK converts its GX_*
+        // enum): bits 5-6 mip mode (0 none, 1 point, 2 linear), bit 7 linear min.
+        // Same decode as the D3D11 GetSampler.
         uint32_t minF = (mode0 >> 5) & 7;
-        if (minF >= 2 && maxLod > 0)
+        const uint32_t mipMode = minF & 3;
+        if (mipMode != 0 && maxLod > 0)
         {
             uint32_t lw = w, lh = h;
             while (levels <= maxLod && (lw > 1 || lh > 1))
@@ -3218,6 +3448,8 @@ static bool FlushVulkan()
             }
         }
         const uint8_t* src = PhysPtr(addr);
+        // Guest image address: skip the map rather than fault on unmapped memory.
+        if (!HostBytesMapped(src, totalBytes)) continue;
         uint64_t contentHash = Hash64(src, totalBytes);
         if (isCI)
         {
@@ -3230,7 +3462,7 @@ static bool FlushVulkan()
         batch.tex[m].w = w;
         batch.tex[m].h = h;
         batch.tex[m].levels = levels;
-        batch.tex[m].mipFilter = (minF == 4 || minF == 5) ? 1 : 0;
+        batch.tex[m].mipFilter = mipMode == 2 ? 1 : 0;
         batch.tex[m].minLod = 0.0f;
         batch.tex[m].maxLod = levels > 1 ? (float)(levels - 1) : 0.0f;
         batch.tex[m].key = key;
@@ -3239,7 +3471,7 @@ static bool FlushVulkan()
         batch.tex[m].wrapU = (uint8_t)(mode0 & 3);
         batch.tex[m].wrapV = (uint8_t)((mode0 >> 2) & 3);
         batch.tex[m].magLinear = (uint8_t)((mode0 >> 4) & 1);
-        batch.tex[m].minLinear = (minF == 1 || minF == 3 || minF == 5) ? 1 : 0;
+        batch.tex[m].minLinear = (minF & 4) ? 1 : 0;
         texW[m] = w;
         texH[m] = h;
 
@@ -4770,7 +5002,7 @@ void Render_OnBP(uint32_t reg, uint32_t oldValue, uint32_t newValue)
         uint32_t ramAddr = (NativeBP::Reg(0x64) & 0xFFFFFF) << 5;
         uint32_t tmemAddr = (newValue & 0x3FF) << 9;
         uint32_t count = ((newValue >> 10) & 0x7FF) * 32;
-        if (tmemAddr + count <= sizeof(s_tmem))
+        if (tmemAddr + count <= sizeof(s_tmem) && HostBytesMapped(PhysPtr(ramAddr), count))
             memcpy(s_tmem + tmemAddr, PhysPtr(ramAddr), count);
         return;
     }
@@ -4918,7 +5150,11 @@ static ID3D11ShaderResourceView* s_xfbSRV = nullptr;
 
 void Renderer_RepeatLastXfb()
 {
-    if (!s_xfbSRV) return;
+    // Called on the guest thread (legacy uncapped pacing). The D3D11 immediate context
+    // belongs to the GX thread, so present only while it is idle. A busy GX thread is
+    // about to present a new frame anyway, so this repeat is skipped, not waited for.
+    auto gpuLock = GX_TryLockGPU();
+    if (!gpuLock.owns_lock() || !s_xfbSRV) return;
     Video_Present(s_xfbSRV, 0, 0, 1, 1);
     g_framesPresented++;
 }
@@ -5387,8 +5623,14 @@ static void DoEFBCopy()
                 const uint32_t tw = half ? (uint32_t)std::max(1, sw / 2) : (uint32_t)sw;
                 const uint32_t th = half ? (uint32_t)std::max(1, sh / 2) : (uint32_t)sh;
                 req.ramSize = std::max<uint32_t>(32u, tw * th * bppTable[fmt & 15u] / 8u);
-                req.ramHash = HashBlock(PhysPtr(destAddr), req.ramSize);
-                req.hasRamFingerprint = true;
+                // No fingerprint for a destination outside guest RAM (it would fault).
+                if (HostBytesMapped(PhysPtr(destAddr), req.ramSize))
+                {
+                    req.ramHash = HashBlock(PhysPtr(destAddr), req.ramSize);
+                    req.hasRamFingerprint = true;
+                }
+                else
+                    req.ramSize = 0;
             }
             std::string copyErr;
             if (!NativeRender_CopyEfb(req, copyErr))
@@ -5518,6 +5760,12 @@ static void DoEFBCopy()
         Tas_OnPresent([](const char* path) { SaveTextureBMP(s_xfbTex, path); });
         A2gNat_OnPresent();
         s_frame++;
+        if (Perf_GxTimingOn() && (s_frame % 1200) == 0)
+        {
+            LOG_INFO("tex-hash-skip: {} skips ({:.1f} MB) per 1200 frames; check {} / changed unflushed {}",
+                     s_texSkipN, s_texSkipBytes / 1048576.0, s_texCheckN, s_texCheckMiss);
+            s_texSkipN = s_texSkipBytes = s_texCheckN = 0;
+        }
         // Evict stale GPU textures so long sessions do not unbounded-grow VRAM: those not
         // used for 10 s of wall time (HD replacements 20 s). The age is in seconds, not
         // frames: 600 frames was 10 s at 60 FPS but 2.5 s at 240, and the textures of an
@@ -5570,6 +5818,7 @@ static void DoEFBCopy()
             evictCap(s_texCache, 4096);
             evictCap(s_efbCopiesLive, 256);
         }
+        ApplyTexturePackToggle();
         HiRes_SetFrame(s_frame);
         if ((g_framesPresented % 300) == 0)
             LOG_INFO("GX: {} frames, {} shaders (vs {} / ps {}), {} textures, {} efbCopies, {} hires",
@@ -5668,7 +5917,16 @@ static void DoEFBCopy()
         // remember the RAM content so later CPU-side uploads invalidate the copy
         static const uint32_t bppTable[16] = { 4, 8, 8, 16, 16, 16, 32, 8, 8, 8, 8, 16, 16, 16, 16, 16 };
         e.ramSize = std::max<uint32_t>(32, tw * th * bppTable[fmt & 15] / 8);
-        e.ramHash = HashBlock(PhysPtr(destAddr), e.ramSize);
+        // ramSize 0 (no RAM check, copy not kept past this frame) when the destination
+        // is outside guest RAM: hashing it would fault.
+        e.ramEpoch = 0;
+        if (HostBytesMapped(PhysPtr(destAddr), e.ramSize))
+        {
+            e.ramEpoch = TexHashSkipMode() ? FlushTrack_Advance() : 0;
+            e.ramHash = HashBlock(PhysPtr(destAddr), e.ramSize);
+        }
+        else
+            e.ramSize = 0;
         e.hashedFrame = s_frame;
         e.efbCopy = true;
         e.lastFrame = s_frame;

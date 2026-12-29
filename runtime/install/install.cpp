@@ -237,18 +237,14 @@ InstallResult Install_Run(const fs::path& image, const fs::path& dest, InstallPr
     progress.total = total;
     progress.done = 0;
 
-    // Fresh install needs ~payload free. Reinstall keeps the old tree until swap, so need
-    // another full copy worth of free space while dest.partial is written.
-    std::error_code existsEc;
-    const bool reinstall = fs::exists(dest, existsEc);
-    const uint64_t spaceNeed = reinstall ? total * 2 : total;
-    if (!EnoughFreeSpace(dest, spaceNeed, error))
-        return InstallResult::WriteFailed;
-
     fs::path tmp = dest;
     tmp += ".partial";
     std::error_code ec;
-    fs::remove_all(tmp, ec);   // only ever our own leftover from an interrupted install
+    fs::remove_all(tmp, ec);   // only ever our own leftover from an interrupted install (frees its space first)
+    // dest.partial needs the payload in free space. On a reinstall the old tree stays until
+    // the swap, but it already takes up its own space: free space does not count it.
+    if (!EnoughFreeSpace(dest, total, error))
+        return InstallResult::WriteFailed;
     // removes the partial output on failure or cancel (after the final rename it is gone)
     struct PartialGuard
     {

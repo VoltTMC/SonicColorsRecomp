@@ -18,6 +18,12 @@ namespace
 
 std::mutex s_mu;
 ShaderCacheStats s_st{};
+// Hits are counted on every draw (several per draw): relaxed atomics, not s_mu, which
+// cost the GX thread ~4 lock/unlock pairs a draw. Folded into s_st when read.
+std::atomic<uint64_t> s_vsHit{ 0 }, s_psHit{ 0 }, s_blendHit{ 0 }, s_depthHit{ 0 }, s_rasterHit{ 0 };
+inline void Bump(std::atomic<uint64_t>& a) { a.fetch_add(1, std::memory_order_relaxed); }
+std::atomic<uint64_t> s_driverHash{ 0 };
+std::atomic<uint32_t> s_driverSize{ 0 };   // bit 31: vertex shader
 std::atomic<int> s_collect{ -1 };
 std::string s_collectArea;
 
@@ -33,12 +39,28 @@ void ShaderCache_GetStats(ShaderCacheStats& out)
 {
     std::lock_guard lk(s_mu);
     out = s_st;
+    out.vsMemHit += s_vsHit.load(std::memory_order_relaxed);
+    out.psMemHit += s_psHit.load(std::memory_order_relaxed);
+    out.blendHit += s_blendHit.load(std::memory_order_relaxed);
+    out.depthHit += s_depthHit.load(std::memory_order_relaxed);
+    out.rasterHit += s_rasterHit.load(std::memory_order_relaxed);
+}
+
+bool ShaderCache_LastDriverShader(char* buf, size_t bufSize)
+{
+    const uint32_t size = s_driverSize.load(std::memory_order_relaxed);
+    if (!size) return false;
+    std::snprintf(buf, bufSize, "%s_%016llx_%x", (size >> 31) ? "vs_5_0" : "ps_5_0",
+                  (unsigned long long)s_driverHash.load(std::memory_order_relaxed), size & 0x7FFFFFFFu);
+    return true;
 }
 
 void ShaderCache_ResetStats()
 {
     std::lock_guard lk(s_mu);
     s_st = {};
+    for (auto* a : { &s_vsHit, &s_psHit, &s_blendHit, &s_depthHit, &s_rasterHit })
+        a->store(0, std::memory_order_relaxed);
 }
 
 void ShaderCache_OverlayLine(char* buf, size_t bufSize)
@@ -86,15 +108,15 @@ namespace scr_shader_cache_detail
 
 void NoteVsMem(bool hit)
 {
+    if (hit) { Bump(s_vsHit); return; }
     std::lock_guard lk(s_mu);
-    if (hit) s_st.vsMemHit++;
-    else s_st.vsMemMiss++;
+    s_st.vsMemMiss++;
 }
 void NotePsMem(bool hit)
 {
+    if (hit) { Bump(s_psHit); return; }
     std::lock_guard lk(s_mu);
-    if (hit) s_st.psMemHit++;
-    else s_st.psMemMiss++;
+    s_st.psMemMiss++;
 }
 void NoteBlobDisk(bool hit)
 {
@@ -153,23 +175,28 @@ void NoteManifest(bool ok, bool mismatch)
     s_st.manifestOk = ok ? 1 : 0;
     s_st.manifestMismatch = mismatch ? 1 : 0;
 }
+void NoteDriverShader(bool vs, uint64_t sourceHash, uint32_t sourceSize)
+{
+    s_driverHash.store(sourceHash, std::memory_order_relaxed);
+    s_driverSize.store(sourceSize | (vs ? 0x80000000u : 0u), std::memory_order_relaxed);
+}
 void NoteBlend(bool hit)
 {
+    if (hit) { Bump(s_blendHit); return; }
     std::lock_guard lk(s_mu);
-    if (hit) s_st.blendHit++;
-    else s_st.blendCreate++;
+    s_st.blendCreate++;
 }
 void NoteDepth(bool hit)
 {
+    if (hit) { Bump(s_depthHit); return; }
     std::lock_guard lk(s_mu);
-    if (hit) s_st.depthHit++;
-    else s_st.depthCreate++;
+    s_st.depthCreate++;
 }
 void NoteRaster(bool hit)
 {
+    if (hit) { Bump(s_rasterHit); return; }
     std::lock_guard lk(s_mu);
-    if (hit) s_st.rasterHit++;
-    else s_st.rasterCreate++;
+    s_st.rasterCreate++;
 }
 
 }  // namespace scr_shader_cache_detail

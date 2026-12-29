@@ -21,8 +21,20 @@
 
 Config g_config;
 static std::string s_path;
+// config.ini exists but could not be read: this run uses defaults and never saves over it.
+static bool s_unreadable = false;
 
 static std::string Trim(std::string s);
+// The first maxBytes bytes of s, not cutting a UTF-8 character: the Settings text fields hold
+// at most that many (a longer hand-edited value would not fit them).
+static std::string Utf8Prefix(std::string s, size_t maxBytes)
+{
+    if (s.size() <= maxBytes) return s;
+    size_t n = maxBytes;
+    while (n > 0 && ((unsigned char)s[n] & 0xC0) == 0x80) n--;
+    s.resize(n);
+    return s;
+}
 static std::string Lower(std::string s);
 static bool ParseBool(const std::string& v);
 static int ParseLanguage(const std::string& v);
@@ -99,6 +111,7 @@ std::string Config_Text(const Config& c)
     s += std::format("hotkey_settings = {}\n", c.hotkeySettings);
     s += std::format("hotkey_screenshot = {}\n", c.hotkeyScreenshot);
     s += std::format("hotkey_fullscreen = {}\n", c.hotkeyFullscreen);
+    s += std::format("hotkey_textures = {}\n", c.hotkeyTextures);
     s += "; last launcher tab: 0=Play 1=Settings 2=Mods 3=Music\n";
     s += std::format("launcher_tab = {}\n", std::clamp(c.launcherTab, 0, 3));
     s += "; last settings sub-tab: 0=Video 1=Input 2=Audio 3=System\n";
@@ -161,6 +174,8 @@ std::string Config_Text(const Config& c)
     s += "; online player-state sync (proof of concept). mode = off, host or join.\n";
     s += "; host: others join this PC on UDP <port>. join: address = host name or IP of the host.\n";
     s += std::format("mode = {}\naddress = {}\nport = {}\nname = {}\n", c.netMode, c.netAddress, c.netPort, c.netName);
+    s += "; optional: only players with the same password can join (not encryption).\n";
+    s += std::format("password = {}\n", c.netPassword);
     s += "; colour others see you in (markers, fur): RRGGBB hex, or auto.\n";
     s += std::format("color = {}\n", c.netColor < 0 ? std::string("auto") : std::format("{:06X}", c.netColor));
     return s;
@@ -284,6 +299,7 @@ std::string Config_InputProfileText(const Config& c)
     s += std::format("hotkey_settings = {}\n", c.hotkeySettings);
     s += std::format("hotkey_screenshot = {}\n", c.hotkeyScreenshot);
     s += std::format("hotkey_fullscreen = {}\n", c.hotkeyFullscreen);
+    s += std::format("hotkey_textures = {}\n", c.hotkeyTextures);
     for (int i = 0; i < 12; i++) s += std::format("{} = {}\n", kBindActions[i], c.bind[i]);
     s += "\n[Keyboard]\n";
     for (int i = 0; i < 21; i++) s += std::format("{} = {}\n", kKeyActions[i], c.keys[i]);
@@ -322,6 +338,7 @@ bool Config_ApplyInputProfileText(const std::string& text, Config& c)
             else if (key == "hotkey_settings") c.hotkeySettings = Config_HotkeyName(val, "F1");
             else if (key == "hotkey_screenshot") c.hotkeyScreenshot = Config_HotkeyName(val, "F12");
             else if (key == "hotkey_fullscreen") c.hotkeyFullscreen = Config_HotkeyName(val, "F11");
+            else if (key == "hotkey_textures") c.hotkeyTextures = Config_HotkeyName(val, "F2");
             for (int i = 0; i < 12; i++)
                 if (key == kBindActions[i]) c.bind[i] = val;
         }
@@ -576,15 +593,68 @@ bool Config_LoadVideoProfile(const std::string& name)
     return true;
 }
 
+namespace
+{
+// A run-only value and the one config.ini had before it was applied.
+template <typename T>
+struct RunOnly
+{
+    bool active = false;
+    T saved{};
+    T run{};
+};
+RunOnly<bool> s_runFullscreen, s_runShowFps, s_runShowHints;
+RunOnly<std::string> s_runRenderer;
+std::mutex s_runOnlyMu;
+
+template <typename T>
+void SetRunOnly(RunOnly<T>& o, T& field, const T& value)
+{
+    std::lock_guard lk(s_runOnlyMu);
+    if (!o.active)
+    {
+        o.saved = field;
+        o.active = true;
+    }
+    o.run = value;
+    field = value;
+}
+
+// While the field still holds the run-only value, save the old one. Once the player has
+// changed it, their value is the setting and is saved from then on.
+template <typename T>
+void RestoreRunOnly(RunOnly<T>& o, T& field)
+{
+    if (!o.active) return;
+    if (field == o.run)
+        field = o.saved;
+    else
+        o.active = false;
+}
+}   // namespace
+
+void Config_RunOnlyFullscreen(bool on) { SetRunOnly(s_runFullscreen, g_config.fullscreen, on); }
+void Config_RunOnlyShowFps(bool on) { SetRunOnly(s_runShowFps, g_config.showFpsOverlay, on); }
+void Config_RunOnlyShowHints(bool on) { SetRunOnly(s_runShowHints, g_config.showInputHints, on); }
+void Config_RunOnlyRenderer(const std::string& name) { SetRunOnly(s_runRenderer, g_config.renderer, name); }
+
 bool Config_Save()
 {
-    if (s_path.empty()) return false;
+    if (s_path.empty() || s_unreadable) return false;
     // Called from more than one thread (closing the window saves its size on the window
     // thread; the settings menu saves on the render thread). Both write the same .tmp file.
     static std::mutex s_saveMu;
     std::lock_guard lk(s_saveMu);
+    Config persisted = g_config;
+    {
+        std::lock_guard rk(s_runOnlyMu);
+        RestoreRunOnly(s_runFullscreen, persisted.fullscreen);
+        RestoreRunOnly(s_runShowFps, persisted.showFpsOverlay);
+        RestoreRunOnly(s_runShowHints, persisted.showInputHints);
+        RestoreRunOnly(s_runRenderer, persisted.renderer);
+    }
     // Checked, synced write then rename: a crash, full disk or power cut keeps the old file.
-    const std::string text = Config_Text(g_config);
+    const std::string text = Config_Text(persisted);
     const bool ok = Fs_WriteFileAtomic(std::filesystem::path(s_path), text.data(), text.size());
     if (!ok) LOG_WARN("config: cannot save {}", s_path);
     return ok;
@@ -642,7 +712,16 @@ void Config_Load(const std::string& path)
     std::ifstream f(path);
     if (!f)
     {
-        Config_Save();   // first run: write the defaults
+        // Only a missing file is a first run. A file that exists but cannot be read now
+        // (permissions, another program holding it) must not be replaced by the defaults.
+        std::error_code ec;
+        if (!std::filesystem::exists(path, ec) && !ec)
+            Config_Save();   // first run: write the defaults
+        else
+        {
+            s_unreadable = true;
+            LOG_ERROR("config: cannot read {}; using defaults for this run without saving", path);
+        }
         AudioOut_ApplyVolumes(g_config.masterVolume, g_config.speakerVolume);
         return;
     }
@@ -699,6 +778,7 @@ void Config_Load(const std::string& path)
             else if (key == "hotkey_settings") c.hotkeySettings = Config_HotkeyName(val, "F1");
             else if (key == "hotkey_screenshot") c.hotkeyScreenshot = Config_HotkeyName(val, "F12");
             else if (key == "hotkey_fullscreen") c.hotkeyFullscreen = Config_HotkeyName(val, "F11");
+            else if (key == "hotkey_textures") c.hotkeyTextures = Config_HotkeyName(val, "F2");
             else if (key == "launcher_tab") c.launcherTab = std::clamp(atoi(val.c_str()), 0, 3);
             else if (key == "settings_tab") c.settingsTab = std::clamp(atoi(val.c_str()), 0, 4);
             else if (key == "launcher_width") c.launcherWidth = std::clamp(atoi(val.c_str()), 800, 7680);
@@ -757,9 +837,10 @@ void Config_Load(const std::string& path)
         else if (section == "netplay")
         {
             if (key == "mode") c.netMode = val;
-            else if (key == "address") c.netAddress = val;
+            else if (key == "address") c.netAddress = Utf8Prefix(val, 120);
             else if (key == "port") c.netPort = std::clamp(atoi(val.c_str()), 1, 65535);
-            else if (key == "name") c.netName = val;
+            else if (key == "name") c.netName = Utf8Prefix(val, 15);
+            else if (key == "password") c.netPassword = Utf8Prefix(val, 63);
             else if (key == "color")
             {
                 char* end = nullptr;

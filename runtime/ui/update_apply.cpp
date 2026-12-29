@@ -15,10 +15,19 @@ namespace fs = std::filesystem;
 std::string UpdateApply_PsSingleQuote(const std::string& s)
 {
     std::string o = "'";
-    for (char c : s)
+    for (size_t i = 0; i < s.size(); i++)
     {
-        if (c == '\'') o += "''";
-        else o += c;
+        if (s[i] == '\'') o += "''";
+        // PowerShell also ends a quoted string at U+2018..U+201B (UTF-8 E2 80 98..9B), as in
+        // "O’Brien": double those too
+        else if (i + 2 < s.size() && (unsigned char)s[i] == 0xE2 && (unsigned char)s[i + 1] == 0x80 &&
+                 (unsigned char)s[i + 2] >= 0x98 && (unsigned char)s[i + 2] <= 0x9B)
+        {
+            o.append(s, i, 3);
+            o.append(s, i, 3);
+            i += 2;
+        }
+        else o += s[i];
     }
     o += '\'';
     return o;

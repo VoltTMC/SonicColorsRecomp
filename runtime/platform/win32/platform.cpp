@@ -210,6 +210,15 @@ bool Platform_IsPortable()
            || fs::exists(exe / "userdata", ec) || fs::exists(exe / "nand", ec);
 }
 
+// Path from an environment variable, read wide. The narrow getenv value is in the ANSI code
+// page, which turns user names outside it into '?' (an unusable path). Empty if unset.
+static fs::path EnvPath(const wchar_t* name)
+{
+    wchar_t buf[MAX_PATH * 2];
+    const DWORD n = GetEnvironmentVariableW(name, buf, (DWORD)std::size(buf));
+    return n > 0 && n < std::size(buf) ? fs::path(std::wstring(buf, n)) : fs::path();
+}
+
 fs::path Platform_UserDir()
 {
     if (const char* data = Platform_LauncherDataDir())
@@ -226,23 +235,21 @@ fs::path Platform_UserDir()
     if (s_portable) return Platform_ExeDir();
     if (const char* env = getenv("SCR_PORTABLE"))
         if (env[0] && env[0] != '0') return Platform_ExeDir();
-    if (const char* env = getenv("SCR_USER_DIR"))
-        if (env[0]) return fs::path(env);
+    if (fs::path env = EnvPath(L"SCR_USER_DIR"); !env.empty()) return env;
     const fs::path exe = Platform_ExeDir();
+    const fs::path appdata = EnvPath(L"APPDATA");
     std::error_code ec;
     // Installer layout: always use roaming AppData (install dir may be read-only later).
     if (fs::exists(exe / "installed.txt", ec))
     {
-        if (const char* appdata = getenv("APPDATA"))
-            return fs::path(appdata) / "SonicColorsRecomp";
+        if (!appdata.empty()) return appdata / "SonicColorsRecomp";
         return exe;
     }
     // Portable ZIP / legacy layout: keep data next to the exe when already present or marked.
     if (fs::exists(exe / "portable.txt", ec) || fs::exists(exe / "config.ini", ec)
         || fs::exists(exe / "userdata", ec) || fs::exists(exe / "nand", ec))
         return exe;
-    if (const char* appdata = getenv("APPDATA"))
-        return fs::path(appdata) / "SonicColorsRecomp";
+    if (!appdata.empty()) return appdata / "SonicColorsRecomp";
     return exe;
 }
 
@@ -256,8 +263,8 @@ fs::path Platform_MusicToolsBinDir()
 
 fs::path Platform_DolphinTextureDir()
 {
-    const char* up = getenv("USERPROFILE");
-    return up ? fs::path(up) / "Documents" / "Dolphin Emulator" / "Load" / "Textures" : fs::path();
+    const fs::path up = EnvPath(L"USERPROFILE");
+    return !up.empty() ? up / "Documents" / "Dolphin Emulator" / "Load" / "Textures" : fs::path();
 }
 
 bool Platform_PrimaryDisplaySize(int& width, int& height)

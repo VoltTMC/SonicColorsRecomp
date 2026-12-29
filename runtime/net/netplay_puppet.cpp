@@ -22,6 +22,7 @@
 // IOS's 0x93600000–0x93620000 range; IOS is emulated on the host). Three frames rotate, so
 // the GX thread can read one while the guest fills the next.
 #include "netplay_internal.h"
+#include "netplay_math.h"
 #include "../cpu/ppc_context.h"
 #include "../debug/pose_capture.h"
 #include "../game_addrs.h"
@@ -46,9 +47,16 @@ extern "C" void mmio_write8(uint32_t ea, uint32_t v);
 
 namespace {
 
-constexpr uint32_t kArena = 0x93F00000;      // 1 MiB: 3 frames × 320 KiB
-constexpr uint32_t kRegion = 0x50000;
-constexpr int kMaxPuppets = 4;
+// Per-frame scratch (palettes, replacement copies) for puppet draws, in high MEM2 above
+// the game arena (0x935E0000) and the IOS buffers (0x93600000–0x93620000), which nothing
+// else uses. 3 MiB = 3 frames × 1 MiB. A Sonic puppet takes about 45 KiB a frame, so this
+// covers kMaxPuppets with room to spare.
+constexpr uint32_t kArena = 0x93D00000;
+constexpr uint32_t kRegion = 0x100000;
+constexpr int kMaxPuppets = 8;
+// A move in one update this far (world units; two Sonics side by side are ~10 apart), and
+// 10× the player's average, is a respawn or teleport: the puppet snaps there.
+constexpr float kSnapMinDist = 600.0f;   // = the targets netplay.cpp passes (8)
 constexpr int kRing = 3;
 constexpr uint32_t kGhostId = 0xFFFFFFFFu;
 constexpr int64_t kGhostDelayMs = 1000;
@@ -191,6 +199,10 @@ const std::vector<uint32_t>& NodeAddrs(uint32_t resMdl)
 }
 
 constexpr uint32_t kNodeVisible = 0x100;   // nw4r ResNodeData flags (+0x14)
+// A node's id (ResNode +0xC): its byte in a replacement's vis array. Puppet copies of that
+// array are 256 bytes; ids past that are left alone (none in Sonic's models: 78 nodes).
+constexpr uint32_t kVisArrayBytes = 256;
+uint32_t NodeId(uint32_t node) { return Read32(node + 0xC); }
 
 // nw4r DrawResMdlReplacement (DrawResMdlDirectly r9): +4 u8* visArray, one byte per node
 // (indexed by node id, ResNode +0xC); when null, the ResNode flag 0x100 decides
@@ -215,7 +227,7 @@ void ReadVis(uint32_t resMdl, uint32_t repl, uint8_t* bits)
     for (size_t i = 0; i < nodes.size() && i < (size_t)kNetMaxBones; i++)
     {
         bool on = (Read32(nodes[i] + 0x14) & kNodeVisible) != 0;
-        if (on && vis) on = Read8(vis + (Read32(nodes[i] + 0xC) & 0xFFFF)) != 0;
+        if (on && vis && NodeId(nodes[i]) < kVisArrayBytes) on = Read8(vis + NodeId(nodes[i])) != 0;
         if (on) bits[i / 8] |= (uint8_t)(1u << (i % 8));
     }
 }
@@ -262,11 +274,10 @@ bool ReadName(uint32_t str, std::string& out)
     return true;
 }
 
-const std::string& ModelName(uint32_t resMdl)
+// Uncached: what the ResMdl at this address is called now ("" if unreadable).
+std::string ReadModelName(uint32_t resMdl)
 {
-    auto it = s_names.find(resMdl);
-    if (it != s_names.end()) return it->second;
-    std::string& name = s_names[resMdl];
+    std::string name;
     if (!GuestOk(resMdl + 0x60)) return name;
     // +0x48 first; then scan the header's other offsets, in case of another revision.
     for (uint32_t off : { 0x48u, 0x44u, 0x4Cu, 0x40u, 0x50u, 0x3Cu, 0x54u, 0x38u, 0x58u })
@@ -278,6 +289,13 @@ const std::string& ModelName(uint32_t resMdl)
         if (ReadName(resMdl + (uint32_t)rel, name)) break;
     }
     return name;
+}
+
+const std::string& ModelName(uint32_t resMdl)
+{
+    auto it = s_names.find(resMdl);
+    if (it != s_names.end()) return it->second;
+    return s_names[resMdl] = ReadModelName(resMdl);
 }
 
 uint32_t Fnv1a(const std::string& s)
@@ -297,6 +315,8 @@ struct Puppet
     NetBonePose prev, latest;   // the two newest bone updates
     int64_t arrivalMs = 0;      // when `latest` arrived
     float intervalMs = 33.3f;   // measured gap between updates
+    float lastTarget[3]{};      // the previous update's position, and the typical move per
+    float stepAvg = 0;          // update: a far bigger jump is a respawn or teleport
     bool fresh = true;
 };
 
@@ -317,13 +337,12 @@ void InterpolateBones(Puppet& p, const NetBonePose& in, int64_t now)
     if (a.count != in.count || a.modelKey != in.modelKey || !in.count) return;
     const float t = std::clamp((float)(now - p.arrivalMs) / std::max(p.intervalMs, 1.0f), 0.0f, 1.0f);
     if (t >= 1.0f) return;
-    for (int j = 0; j < in.count; j++)
-        for (int k = 0; k < 12; k++) p.bones.local[j][k] = a.local[j][k] + (in.local[j][k] - a.local[j][k]) * t;
+    // Rotation by slerp, scale and translation linearly: element-wise blending shrank bones
+    // that turn a lot between updates (the spinning ball).
+    for (int j = 0; j < in.count; j++) netmath::BlendM34(a.local[j], in.local[j], t, p.bones.local[j]);
     for (int i = 0; i < in.drawnCount && i < kNetMaxDrawn; i++)
         for (int d = 0; d < a.drawnCount && d < kNetMaxDrawn; d++)
-            if (a.drawnKeys[d] == in.drawnKeys[i])
-                for (int k = 0; k < 12; k++)
-                    p.bones.drawnRel[i][k] = a.drawnRel[d][k] + (in.drawnRel[i][k] - a.drawnRel[d][k]) * t;
+            if (a.drawnKeys[d] == in.drawnKeys[i]) netmath::BlendM34(a.drawnRel[d], in.drawnRel[i], t, p.bones.drawnRel[i]);
 }
 
 std::map<uint32_t, Puppet> s_puppets;
@@ -440,6 +459,15 @@ float MaxDiff(const M34& a, const M34& b)
     float d = 0;
     for (int i = 0; i < 12; i++) d = std::max(d, std::fabs(a.m[i] - b.m[i]) / (i % 4 == 3 ? 100.0f : 1.0f));
     return d;
+}
+
+bool PoseFinite(const NetPose& p)
+{
+    for (float v : p.pos)
+        if (!std::isfinite(v)) return false;
+    for (float v : p.rot)
+        if (!std::isfinite(v)) return false;
+    return true;
 }
 
 void ReadBodyPose(uint32_t body, NetPose& p)
@@ -588,12 +616,13 @@ uint32_t PuppetRepl(uint32_t key, uint32_t liveRepl, const uint8_t* vis, const s
     const uint32_t visArr = Read32(copy + 4);
     if (vis && GuestOk(visArr))
     {
-        const uint32_t arr = Alloc(256);
+        const uint32_t arr = Alloc(kVisArrayBytes);
         if (arr)
         {
-            std::memcpy(g_base + arr, g_base + visArr, 256);
+            std::memcpy(g_base + arr, g_base + visArr, kVisArrayBytes);
             for (size_t j = 0; j < nodes.size() && j < (size_t)kNetMaxBones; j++)
-                g_base[arr + (Read32(nodes[j] + 0xC) & 0xFF)] = (vis[j / 8] >> (j % 8)) & 1;
+                if (const uint32_t id = NodeId(nodes[j]); id < kVisArrayBytes)
+                    g_base[arr + id] = (vis[j / 8] >> (j % 8)) & 1;
             Write32(copy + 4, arr);
         }
     }
@@ -619,6 +648,16 @@ uint32_t PuppetTint(uint32_t c)
 }
 
 // Calls the game's CalcView CPU fallback (fn_805AE000).
+// CalcView calls a per-matrix function from a table of types 1–6 (lbl_807476D0) by each
+// attribute word's low byte (0 = skip). Anything else would jump to a garbage address.
+bool AttribsOk(uint32_t attr, uint32_t n)
+{
+    if (!GuestOk(attr + n * 4u)) return false;
+    for (uint32_t i = 0; i < n; i++)
+        if ((Read32(attr + i * 4u) & 0xFF) > 6) return false;
+    return true;
+}
+
 void CalcView(PPCContext& ctx, uint8_t* base, uint32_t pos, uint32_t nrm, uint32_t world, uint32_t attr, uint32_t n,
               uint32_t viewMtx, uint32_t resWord, uint32_t env)
 {
@@ -672,6 +711,8 @@ struct VirtualMdl
     uint32_t opa = 0, xlu = 0;
 };
 std::map<uint32_t, VirtualMdl> s_virtual;   // by key
+constexpr size_t kMaxVirtual = 64;
+constexpr int kMaxVirtualScansPerFrame = 4;
 std::vector<uint32_t> s_resFiles;
 std::vector<uint32_t> s_resFileFrom;        // ResMdls already checked for their file
 std::atomic<uint32_t> s_virtualDraws{ 0 };
@@ -735,10 +776,31 @@ uint32_t ByteCode(uint32_t resMdl, const char* want)
 const VirtualMdl* ResolveVirtual(uint32_t key)
 {
     auto it = s_virtual.find(key);
-    if (it != s_virtual.end()) return it->second.resMdl ? &it->second : nullptr;
+    if (it != s_virtual.end())
+    {
+        if (!it->second.resMdl) return nullptr;
+        // Still the same model at that address? (Its name, read the way ModelName does.)
+        const std::string nm = ReadModelName(it->second.resMdl);
+        if (!nm.empty() && (Fnv1a(nm) & ~0xFu) == key) return &it->second;
+        s_virtual.erase(it);   // moved (file reloaded): look it up again below
+    }
+    if (key & 0xFu) return nullptr;   // a second instance of a name: needs a local one
+    // Keys come from the network. A peer sending made-up keys must not grow this cache or cost
+    // many dictionary scans: a few new lookups per frame, and a bounded cache (misses go first).
+    static uint32_t s_scanFrame = ~0u;
+    static int s_scans = 0;
+    if (s_scanFrame != s_frame)
+    {
+        s_scanFrame = s_frame;
+        s_scans = 0;
+    }
+    if (s_scans >= kMaxVirtualScansPerFrame) return nullptr;
+    s_scans++;
+    if (s_virtual.size() >= kMaxVirtual)
+        std::erase_if(s_virtual, [](const auto& kv) { return !kv.second.resMdl; });
+    if (s_virtual.size() >= kMaxVirtual) return nullptr;
     VirtualMdl& v = s_virtual[key];
     v.key = key;
-    if (key & 0xFu) return nullptr;   // a second instance of a name: needs a local one
     for (uint32_t file : s_resFiles)
     {
         const uint32_t root = file + Read16(file + 0xC);
@@ -765,11 +827,37 @@ const VirtualMdl* ResolveVirtual(uint32_t key)
             if (id < 1024) v.nWorld = std::max<uint16_t>(v.nWorld, (uint16_t)(id + 1));
         v.opa = ByteCode(v.resMdl, "DrawOpa");
         v.xlu = ByteCode(v.resMdl, "DrawXlu");
-        LOG_INFO("[NET] puppets: '{}' not drawn here yet: drawing it from its ResMdl {:08x} ({} matrices, {} nodes{}{})",
+        static int s_virtualLogs = 0;   // a model found again after a reload logs again: cap it
+        if (s_virtualLogs++ < 32)
+            LOG_INFO("[NET] puppets: '{}' not drawn here yet: drawing it from its ResMdl {:08x} ({} matrices, {} nodes{}{})",
                  hit, v.resMdl, v.n, NodeAddrs(v.resMdl).size(), v.opa ? ", opa" : "", v.xlu ? ", xlu" : "");
         return &v;
     }
     return nullptr;
+}
+
+// Everything keyed by a guest address (ResMdl, ScnMdl, bytecode, replacement): a respawn or
+// stage load frees those and reuses the memory, so a cached address can then point at
+// unrelated data. A crash came from that: a stale model's NodeMix wrote garbage matrix
+// attributes and CalcView jumped through them.
+void ResetModelCaches()
+{
+    s_boneIds.clear();
+    s_nodeAddrs.clear();
+    s_names.clear();
+    s_calls.clear();
+    s_mdlByKey.clear();
+    s_loggedMdls.clear();
+    s_companionKeys.clear();
+    s_companionShownPrev = false;
+    s_replSnaps.clear();
+    s_virtual.clear();
+    s_resFiles.clear();
+    s_resFileFrom.clear();
+    s_built.clear();
+    s_sceneSlots.clear();
+    s_calcedLast.clear();
+    s_playerMdls.clear();
 }
 
 // Cached-call entries for a virtual model (scn 0), one per pass it has, so anchors draw it.
@@ -883,6 +971,7 @@ const Built* Build(PPCContext& ctx, uint8_t* base, int k, const Puppet& p, const
             WriteM34(world + i * 0x30u, Mul(c, w));
         }
     }
+    if (!AttribsOk(attr, n)) { Fail("bad matrix attributes"); return nullptr; }
     CalcView(ctx, base, b.pos, b.nrm, world, attr, n, viewMtx, resWord, b.env);
     b.ok = true;
     return &b;
@@ -958,6 +1047,7 @@ const Built* BuildVirtual(PPCContext& ctx, uint8_t* base, int k, const Puppet& p
         if (ids[j] < nw && ReadM34(nodes[j] + 0x70, mj)) WriteM34(world + ids[j] * 0x30u, Mul(c, mj));
     }
     EnvelopeWorld(ctx, base, world, attr, resWord, 0);   // r6 0: looks NodeMix up itself
+    if (!AttribsOk(attr, n)) { Fail("virtual model: bad matrix attributes"); return nullptr; }
     CalcView(ctx, base, b.pos, b.nrm, world, attr, n, viewMtx, resWord, b.env);
     b.ok = true;
     return &b;
@@ -1000,6 +1090,11 @@ void PickPlayerModels(const NetPose& local)
                 if (d2 > lim2) continue;
                 if (std::any_of(s_playerMdls.begin(), s_playerMdls.end(), [&](const PlayerMdl& m) { return m.scn == c.scn; }))
                     continue;
+                // Near the player is not enough: rings, dash panels, benches and enemies pass the
+                // distance test. Sonic's own models are chr_* (body, eyelids, mouth, ball) and
+                // eff_sonic* (spin, boost).
+                const std::string name = ModelName(Read32(c.scn + 0xE8));
+                if (name.rfind("chr_", 0) != 0 && name.rfind("eff_sonic", 0) != 0) continue;
                 s_playerMdls.push_back(MakeMdl(c.scn, c.n));
                 if (s_playerMdls.size() >= 12) break;
             }
@@ -1091,6 +1186,11 @@ void ReadLocalBones(const NetPose& local)
 }
 
 } // namespace
+
+bool NetPuppet_IsCharacterModel(uint32_t scn)
+{
+    return GuestOk(scn + 0x100) && ModelName(Read32(scn + 0xE8)).rfind("chr_", 0) == 0;
+}
 
 void NetPuppet_OnCalcWorld(uint32_t scn)
 {
@@ -1201,6 +1301,16 @@ void NetPuppet_OnFrame(uint32_t sonicScn, uint32_t bodyEa, const NetPuppetTarget
 
     if (sonicScn && sonicScn != s_sonicScn)
         LOG_INFO("[NET] puppets: Sonic model {:08x} ({} matrices)", sonicScn, Read16(sonicScn + 0x102));
+    // A new body (respawn, stage load; the player is lost in between, body 0) or a new Sonic
+    // model: the old models may be freed.
+    if (bodyEa != s_bodyEa || (sonicScn && s_sonicScn && sonicScn != s_sonicScn))
+    {
+        LOG_INFO("[NET] puppets: player body {:08x} -> {:08x}, Sonic model {:08x} -> {:08x}: model caches cleared",
+                 s_bodyEa, bodyEa, s_sonicScn, sonicScn ? sonicScn : s_sonicScn);
+        ResetModelCaches();
+        // The old Sonic model may be freed too: wait for this frame's (or a later) pick.
+        if (bodyEa != s_bodyEa) s_sonicScn = 0;
+    }
     if (sonicScn) s_sonicScn = sonicScn;
     s_bodyEa = bodyEa;
     if (!bodyEa)
@@ -1256,15 +1366,33 @@ void NetPuppet_OnFrame(uint32_t sonicScn, uint32_t bodyEa, const NetPuppetTarget
         p.color = t->color;
         InterpolateBones(p, t->bones, now);
         if (p.bones.count) withBones++;
-        if (p.fresh)
+        // A respawn or teleport: a jump far beyond this player's usual move per update. Snap
+        // instead of gliding across the level.
+        // A pose that went non-finite never recovers by smoothing (NaN + anything = NaN): snap.
+        bool snap = p.fresh || !PoseFinite(p.pose) || !std::isfinite(p.stepAvg);
+        if (!std::isfinite(p.stepAvg)) p.stepAvg = 0;
+        float step2 = 0;
+        for (int i = 0; i < 3; i++) step2 += (t->pose.pos[i] - p.lastTarget[i]) * (t->pose.pos[i] - p.lastTarget[i]);
+        const float step = std::sqrt(step2);
+        if (!p.fresh && step > 0)
+        {
+            if (step > std::max(kSnapMinDist, p.stepAvg * 10.0f)) snap = true;
+            else p.stepAvg = p.stepAvg * 0.9f + step * 0.1f;
+        }
+        std::memcpy(p.lastTarget, t->pose.pos, sizeof(p.lastTarget));
+        if (snap)
         {
             p.pose = t->pose;
+            Orthonormalize(p.pose.rot);
             p.fresh = false;
             continue;
         }
         for (int i = 0; i < 3; i++) p.pose.pos[i] += (t->pose.pos[i] - p.pose.pos[i]) * a;
-        for (int i = 0; i < 9; i++) p.pose.rot[i] += (t->pose.rot[i] - p.pose.rot[i]) * a;
-        Orthonormalize(p.pose.rot);
+        // Shortest-arc turn: blending the elements collapsed the matrix on an instant 180°.
+        float target[9];
+        std::memcpy(target, t->pose.rot, sizeof(target));
+        Orthonormalize(target);
+        netmath::SlerpRot(p.pose.rot, target, a);
     }
     s_puppetCount.store((uint32_t)s_puppets.size(), std::memory_order_relaxed);
     s_remoteBones.store(withBones, std::memory_order_relaxed);
@@ -1390,16 +1518,14 @@ void DrawPuppets(PPCContext& ctx, uint8_t* base, uint8_t pass, uint32_t curKey, 
             }
             else if (vis && ReplVis(repl) && GuestOk(repl + kReplSize))
             {
-                const uint32_t copy = Alloc(kReplSize), arr = Alloc(256);
+                const uint32_t copy = Alloc(kReplSize), arr = Alloc(kVisArrayBytes);
                 if (copy && arr)
                 {
                     std::memcpy(g_base + copy, g_base + repl, kReplSize);
-                    std::memcpy(g_base + arr, g_base + ReplVis(repl), 256);
+                    std::memcpy(g_base + arr, g_base + ReplVis(repl), kVisArrayBytes);
                     for (size_t j = 0; j < nodes.size() && j < (size_t)kNetMaxBones; j++)
-                    {
-                        const uint32_t id = Read32(nodes[j] + 0xC) & 0xFF;
-                        g_base[arr + id] = (vis[j / 8] >> (j % 8)) & 1;
-                    }
+                        if (const uint32_t id = NodeId(nodes[j]); id < kVisArrayBytes)
+                            g_base[arr + id] = (vis[j / 8] >> (j % 8)) & 1;
                     Write32(copy + 4, arr);
                     repl = copy;
                 }

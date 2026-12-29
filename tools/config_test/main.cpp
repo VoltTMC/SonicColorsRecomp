@@ -148,6 +148,7 @@ int main()
     g_config.hotkeySettings = "F2";
     g_config.hotkeyScreenshot = "F8";
     g_config.hotkeyFullscreen = "F9";
+    g_config.hotkeyTextures = "F4";
     CHECK(Config_Save());
     g_config = Config{};
     Config_Load(tmp.string());
@@ -162,6 +163,7 @@ int main()
     CHECK(g_config.hotkeySettings == "F2");
     CHECK(g_config.hotkeyScreenshot == "F8");
     CHECK(g_config.hotkeyFullscreen == "F9");
+    CHECK(g_config.hotkeyTextures == "F4");
     CHECK(Config_HotkeyVk("F2", 0) == 0x71);
     CHECK(Config_Text(g_config).find("show_fps_overlay") != std::string::npos);
     CHECK(Config_Text(g_config).find("auto_backup_saves_on_launch") != std::string::npos);

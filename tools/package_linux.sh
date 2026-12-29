@@ -153,6 +153,11 @@ if [ -n "$src_cache" ]; then
         echo "error: shader cache copy produced no .cso files" >&2
         exit 1
     fi
+    # Refuse a cache this build would not use, or one not built by Microsoft's compiler (issue 28).
+    if ! "$bin/SonicColorsRecomp" --check-shader-cache "$bin/shadercache"; then
+        echo "error: shader cache check failed; run tools/build_shadercache.sh" >&2
+        exit 1
+    fi
 else
     echo "warning: no full shader cache (data/shadercache or out/shadercache); AppImage will runtime-compile" >&2
 fi

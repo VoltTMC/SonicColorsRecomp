@@ -313,8 +313,23 @@ void GfxNative_ApplyIndexedXfCmd(const GfxNativeIndexedXfCmd& cmd);
 // Profiling: SCR_A5A_PROF=1 (or SCR_A5A_DIRECT / SCR_A5C_DIRECT_BP / A5d) accumulates host counters.
 // SCR_A5B_PROF=1 enables fine-grained RunCommands category self-times.
 // SCR_A5C_BP_PROFILE=1 enables per-BP-register write/nop/special counters.
-bool GfxNative_ProfEnabled();
-bool GfxNative_DecodeProfEnabled();
+// Both are read on every gather write and GX command: inline flag reads once resolved
+// (-1 until the first call resolves the environment).
+extern int g_gfxNativeProfFlag, g_gfxNativeDecodeProfFlag;
+bool GfxNative_ProfEnabledSlow();
+bool GfxNative_DecodeProfEnabledSlow();
+inline bool GfxNative_ProfEnabled()
+{
+    const int v = __atomic_load_n(&g_gfxNativeProfFlag, __ATOMIC_RELAXED);
+    if (v >= 0) [[likely]] return v != 0;
+    return GfxNative_ProfEnabledSlow();
+}
+inline bool GfxNative_DecodeProfEnabled()
+{
+    const int v = __atomic_load_n(&g_gfxNativeDecodeProfFlag, __ATOMIC_RELAXED);
+    if (v >= 0) [[likely]] return v != 0;
+    return GfxNative_DecodeProfEnabledSlow();
+}
 
 enum class GfxDecodeCat : uint8_t
 {

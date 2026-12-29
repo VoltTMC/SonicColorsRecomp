@@ -134,6 +134,9 @@ bool GX_PeSuppressActive();
 void GX_ReplayCommands(const uint8_t* data, size_t n);
 // Blocks until GPU thread drains; returned lock keeps GPU idle for renderer work.
 std::unique_lock<std::mutex> GX_SyncGPU();
+// Lock that keeps the GX thread idle, without waiting for queued work; not owned
+// when the GX thread is busy. For callers that may skip their work instead of stalling.
+std::unique_lock<std::mutex> GX_TryLockGPU();
 // Nanoseconds the guest blocked inside GX_SyncGPU since the previous take.
 uint64_t GX_TakeSyncWaitNs();
 

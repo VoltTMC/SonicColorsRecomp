@@ -91,6 +91,16 @@ if [ -n "$src_cache" ]; then
         echo "error: shader cache copy produced no .cso files" >&2
         exit 1
     fi
+    # Refuse a cache this exe would not use, or one not built by Microsoft's compiler (issue 28).
+    if command -v wine >/dev/null; then
+        # A subshell's Wine output has CRLFs; only the exit code matters.
+        if ! (cd "$out" && DISPLAY= WAYLAND_DISPLAY= WINEDEBUG=-all wine SonicColorsRecomp.exe --check-shader-cache "Z:$stage/shadercache"); then
+            echo "error: shader cache check failed; run tools/build_shadercache.sh" >&2
+            exit 1
+        fi
+    else
+        echo "warning: wine not found; shader cache not checked against this build" >&2
+    fi
 else
     echo "warning: no full shader cache (data/shadercache or out/shadercache); first play may hitch" >&2
 fi

@@ -109,6 +109,27 @@ static bool LookupDeviceId(const std::string& friendlyName, std::wstring& outId)
     return found;
 }
 
+// Wii Remote speaker voices (one per remote), see AudioOut_PushSpeaker
+static IXAudio2SourceVoice* s_spkVoice[4];
+static std::vector<int16_t> s_spkStaging[4];
+static std::deque<std::vector<int16_t>> s_spkInFlight[4];
+
+// The speaker voices send to the mastering voice, and XAudio2 will not destroy a voice that
+// others still send to. Drop them before the master is replaced; PushSpeaker recreates them.
+static void DestroySpeakerVoicesLocked()
+{
+    for (int i = 0; i < 4; i++)
+    {
+        if (s_spkVoice[i])
+        {
+            s_spkVoice[i]->DestroyVoice();
+            s_spkVoice[i] = nullptr;
+        }
+        s_spkInFlight[i].clear();
+        s_spkStaging[i].clear();
+    }
+}
+
 static void RecycleInFlightLocked()
 {
     for (auto& b : s_inFlight)
@@ -245,6 +266,7 @@ static bool SetDeviceLocked(const std::string& name, bool force)
         RecycleInFlightLocked();
         s_staging.clear();
     }
+    DestroySpeakerVoicesLocked();
     if (!CreateMaster(id))
     {
         LOG_ERROR("XAudio2: CreateMasteringVoice failed for selected device");
@@ -474,9 +496,6 @@ void AudioOut_PushDSP(const uint8_t* data, uint32_t bytes, uint32_t sampleRate)
 // The SDK configures the speaker for 4-bit ADPCM at 12 MHz / 2000 = 6000 Hz.
 static constexpr uint32_t SPEAKER_RATE = 6000;
 float g_speakerVolume = 0.6f;   // the remote speaker is quieter than the TV
-static IXAudio2SourceVoice* s_spkVoice[4];
-static std::vector<int16_t> s_spkStaging[4];
-static std::deque<std::vector<int16_t>> s_spkInFlight[4];
 
 void AudioOut_PushSpeaker(int chan, const int16_t* pcm, uint32_t samples)
 {

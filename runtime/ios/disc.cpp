@@ -219,19 +219,31 @@ bool Disc_Open(const std::string& dataDir, const std::string& isoPath, const std
     FILE* iso = nullptr;
     if (!fopen_s(&iso, s_rawPath.c_str(), "rb") && iso)
     {
-        uint8_t pt[0x20];
-        _fseeki64(iso, 0x40000, SEEK_SET);
-        fread(pt, 1, sizeof(pt), iso);
-        uint32_t count = BE32(pt);
-        uint64_t tableOff = (uint64_t)BE32(pt + 4) << 2;
-        std::vector<uint8_t> tab(count * 8);
-        _fseeki64(iso, tableOff, SEEK_SET);
-        fread(tab.data(), 1, tab.size(), iso);
-        for (uint32_t i = 0; i < count; i++)
+        // The fallback can be a compressed image (RVZ/WBFS...) or a short file: its bytes
+        // here are not a partition table. A real disc lists only a few partitions.
+        constexpr uint32_t kMaxPartitions = 64;
+        uint8_t pt[0x20]{};
+        bool ok = _fseeki64(iso, 0x40000, SEEK_SET) == 0 && fread(pt, 1, sizeof(pt), iso) == sizeof(pt);
+        const uint32_t count = ok ? BE32(pt) : 0;
+        const uint64_t tableOff = (uint64_t)BE32(pt + 4) << 2;
+        if (ok && count && count <= kMaxPartitions)
         {
-            if (BE32(&tab[i * 8 + 4]) == 0)
-                s_partitionOffset = (uint64_t)BE32(&tab[i * 8]) << 2;
+            std::vector<uint8_t> tab((size_t)count * 8);
+            if (_fseeki64(iso, (int64_t)tableOff, SEEK_SET) == 0 && fread(tab.data(), 1, tab.size(), iso) == tab.size())
+            {
+                for (uint32_t i = 0; i < count; i++)
+                {
+                    if (BE32(&tab[(size_t)i * 8 + 4]) == 0)
+                        s_partitionOffset = (uint64_t)BE32(&tab[(size_t)i * 8]) << 2;
+                }
+            }
+            else
+                ok = false;
         }
+        else
+            ok = false;
+        if (!ok)
+            LOG_WARN("disc: {} has no readable partition table (not a plain ISO?)", s_rawPath);
         fclose(iso);
     }
     else

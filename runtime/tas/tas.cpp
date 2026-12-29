@@ -467,7 +467,11 @@ void Step(GamepadState* out)
             next();
             continue;
         case Op::Mash:
-            if (el < c.secs) { if (fmod(el, c.period) < c.period / 2) Merge(out[0], c.input); Merge(out[1], c.input2); return; }
+            if (el < c.secs)
+            {
+                if (fmod(el, c.period) < c.period / 2) { Merge(out[0], c.input); Merge(out[1], c.input2); }
+                return;
+            }
             next();
             continue;
         case Op::Set:
@@ -485,7 +489,7 @@ void Step(GamepadState* out)
                 LOG_WARN("TAS: FAIL line {}: condition not met within {:.0f} s", c.line, c.secs);
                 Quit(3);
             }
-            if (c.mash && fmod(el, c.period) < c.period / 2) Merge(out[0], c.input); Merge(out[1], c.input2);
+            if (c.mash && fmod(el, c.period) < c.period / 2) { Merge(out[0], c.input); Merge(out[1], c.input2); }
             return;
         }
         case Op::Check:

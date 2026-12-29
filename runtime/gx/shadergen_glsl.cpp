@@ -259,6 +259,9 @@ std::string NativeShader::GenerateVertexGlsl(const VertexProgram& k)
     W(s, "\tclip.xy += ubo.pixelOffset.xy * clip.w;\n");
     W(s, "\tclip.y = -clip.y;\n");
     W(s, "\tgl_Position = clip;\n");
+    // Vulkan leaves the point size undefined unless the VS writes it; GX point draws use
+    // POINT_LIST. 1.0 matches D3D11, which always draws 1-pixel points.
+    W(s, "\tgl_PointSize = 1.0;\n");
     W(s, "\toutClipFinal = clip;\n");
     W(s, "}\n");
     return s;

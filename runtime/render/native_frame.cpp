@@ -153,6 +153,7 @@ bool EndFrame(std::string* error)
     s_lastSealed.cmds.shrink_to_fit();
     s_stats.framesEnded++;
     s_current = {};
+    NativeLifetime::PruneGenerations(); // keep the generation registry bounded
     return true;
 }
 

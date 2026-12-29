@@ -125,9 +125,18 @@ std::string SafeName(const std::string& name)
     for (unsigned char c : name)
         s += c < 32 || c == 127 || strchr("<>:\"/\\|?*", c) ? '_' : (char)c;
     s = Trim(s);
-    while (!s.empty() && (s.back() == '.' || s.back() == ' ')) s.pop_back();
     if (s.empty() || s[0] == '.') s = "mod" + s;
-    s = s.substr(0, 100);
+    // at most 100 bytes, cut at a character start: half a UTF-8 character cannot become a
+    // Windows path (the conversion throws)
+    if (s.size() > 100)
+    {
+        size_t cut = 100;
+        while (cut > 0 && ((unsigned char)s[cut] & 0xC0) == 0x80) cut--;
+        s.resize(cut);
+    }
+    // after the cut: Windows drops trailing dots and spaces (Explorer cannot delete such folders)
+    while (!s.empty() && (s.back() == '.' || s.back() == ' ')) s.pop_back();
+    if (s.empty()) s = "mod";
     if (IsDeviceName(s)) s.insert(std::min(s.find('.'), s.size()), "_");
     return s;
 }
@@ -552,8 +561,8 @@ std::vector<std::string> ModInstall_DiscFiles(const fs::path& dataDir)
     return files;
 }
 
-InstallResult ModInstall_Archive(const fs::path& archive, const InstallSource& src, const InstallTargets& targets,
-                                 std::atomic<bool>* cancel)
+static InstallResult InstallArchive(const fs::path& archive, const InstallSource& src, const InstallTargets& targets,
+                                    std::atomic<bool>* cancel)
 {
     // archives nest deep folders: long paths throughout
     InstallTargets t = targets;
@@ -684,27 +693,33 @@ InstallResult ModInstall_Archive(const fs::path& archive, const InstallSource& s
             name = std::format("{} ({})", base, n);
         used.insert(Lower(name));
         fs::path to = t.modsDir / FromUtf8(name);
+        // build the new folder next to the staging one first, so a failed copy leaves an
+        // earlier install of this mod untouched; it replaces that install only when complete
+        fs::path fresh = staging;
+        fresh += std::format("_new{}", i);
+        fs::remove_all(fresh, ec);
+        auto fail = [&](std::string message) {
+            std::error_code e;
+            fs::remove_all(fresh, e);
+            res.message = std::move(message);
+            return res;
+        };
+        if (parts.empty())
+        {
+            // the archive itself is the mirror: move its top level (mod.ini included)
+            fs::create_directories(fresh, ec);
+            for (auto& e : fs::directory_iterator(staging, ec))
+                if (!MoveTree(e.path(), fresh / e.path().filename(), error)) return fail(error);
+        }
+        else if (!MoveTree(from, fresh, error))
+            return fail(error);
         if (fs::exists(to, ec))
         {
             LOG_INFO("mods: replacing {} ({})", Utf8(to), kReplacedNote);
-            if (!Recycle(to, t.modsDir, t.recycle))
-            {
-                res.message = std::format("{}: cannot replace {}", label, Utf8(to));
-                return res;
-            }
+            if (!Recycle(to, t.modsDir, t.recycle)) return fail(std::format("{}: cannot replace {}", label, Utf8(to)));
         }
-        if (from == staging)
-        {
-            // the archive itself is the mirror: move its top level (mod.ini included)
-            fs::create_directories(to, ec);
-            for (auto& e : fs::directory_iterator(staging, ec))
-                if (!MoveTree(e.path(), to / e.path().filename(), error)) { res.message = error; return res; }
-        }
-        else if (!MoveTree(from, to, error))
-        {
-            res.message = error;
-            return res;
-        }
+        fs::rename(fresh, to, ec);
+        if (ec) return fail(std::format("{}: cannot move the new files to {}: {}", label, Utf8(to), ec.message()));
         if (!fs::exists(to / "mod.ini", ec) && !fs::exists(to / "files" / "mod.ini", ec))
         {
             std::ofstream ini(to / "mod.ini", std::ios::binary);
@@ -732,12 +747,18 @@ InstallResult ModInstall_Archive(const fs::path& archive, const InstallSource& s
             texName = std::format("{} ({})", texBase, n);
         std::string rel = id + "/" + texName;
         fs::path to = t.texturesDir / FromUtf8(id) / FromUtf8(texName);
-        if (fs::exists(to, ec) && !Recycle(to, t.texturesDir, t.recycle))
-        {
-            res.message = std::format("{}: cannot replace {}", label, Utf8(to));
+        // build the pack outside textures/<game ID> first (not loaded from there), so a
+        // failed copy leaves an earlier install of it untouched
+        fs::path fresh = t.texturesDir / ".scr_staging" / std::format("{}_{}_{}", src.modId, ms, texName);
+        fs::remove_all(fresh, ec);
+        auto fail = [&](std::string message) {
+            std::error_code e;
+            fs::remove_all(fresh, e);
+            fs::remove(fresh.parent_path(), e);   // when empty
+            res.message = std::move(message);
             return res;
-        }
-        fs::create_directories(to, ec);
+        };
+        fs::create_directories(fresh, ec);
         size_t count = 0;
         for (auto& root : packRoots)
         {
@@ -746,13 +767,21 @@ InstallResult ModInstall_Archive(const fs::path& archive, const InstallSource& s
             {
                 std::string ext = Ext(rel2), name = Lower(FileName(rel2));
                 if ((ext != ".png" && ext != ".dds") || name.rfind("tex1_", 0) != 0) continue;
-                fs::path dst = to / FromUtf8(rel2);
+                fs::path dst = fresh / FromUtf8(rel2);
                 fs::create_directories(dst.parent_path(), ec);
+                ec.clear();
                 fs::rename(from / FromUtf8(rel2), dst, ec);
                 if (ec) { ec.clear(); fs::copy_file(from / FromUtf8(rel2), dst, fs::copy_options::overwrite_existing, ec); }
+                if (ec) return fail(std::format("{}: cannot copy {}: {}", label, rel2, ec.message()));
                 count++;
             }
         }
+        if (fs::exists(to, ec) && !Recycle(to, t.texturesDir, t.recycle))
+            return fail(std::format("{}: cannot replace {}", label, Utf8(to)));
+        fs::create_directories(to.parent_path(), ec);
+        fs::rename(fresh, to, ec);
+        if (ec) return fail(std::format("{}: cannot move the new textures to {}: {}", label, Utf8(to), ec.message()));
+        fs::remove(fresh.parent_path(), ec);   // when empty
         res.textureFolders.push_back(rel);
         LOG_INFO("mods: installed {} textures of {} to {}", count, label, Utf8(to));
     }
@@ -798,6 +827,24 @@ InstallResult ModInstall_Archive(const fs::path& archive, const InstallSource& s
     return res;
 }
 
+InstallResult ModInstall_Archive(const fs::path& archive, const InstallSource& src, const InstallTargets& targets,
+                                 std::atomic<bool>* cancel)
+{
+    // runs on a worker thread: a path that cannot be converted (Windows) or a filesystem
+    // error must fail the install, not end the program
+    try
+    {
+        return InstallArchive(archive, src, targets, cancel);
+    }
+    catch (const std::exception& e)
+    {
+        InstallResult res;
+        res.message = std::format("{}: cannot install: {}", src.name.empty() ? std::string("the mod") : src.name, e.what());
+        LOG_WARN("mods: install failed: {}", e.what());
+        return res;
+    }
+}
+
 bool ModInstall_Remove(const InstallTargets& t, uint64_t modId, std::string& message)
 {
     std::lock_guard lk(s_recordsMutex);
@@ -811,7 +858,17 @@ bool ModInstall_Remove(const InstallTargets& t, uint64_t modId, std::string& mes
         ok &= ValidRecordFolder(tx, 2) && Recycle(t.texturesDir / FromUtf8(tx), t.texturesDir, t.recycle);
     message = ok ? std::format("Removed {}{}.", it->name, kRemovedNote) : std::format("Could not remove all of {}.", it->name);
     LOG_INFO("mods: {}", message);
-    recs.erase(it);
+    if (ok)
+        recs.erase(it);
+    else
+    {
+        // keep what is still there on record: texture packs are only listed (and removable)
+        // through it
+        std::error_code ec;
+        std::erase_if(it->mods, [&](const std::string& m) { return !ValidRecordFolder(m, 1) || !fs::exists(t.modsDir / FromUtf8(m), ec); });
+        std::erase_if(it->textures, [&](const std::string& x) { return !ValidRecordFolder(x, 2) || !fs::exists(t.texturesDir / FromUtf8(x), ec); });
+        if (it->mods.empty() && it->textures.empty()) recs.erase(it);
+    }
     WriteRecords(t.modsDir, recs);
     return ok;
 }
@@ -828,6 +885,13 @@ bool ModInstall_RemoveFolder(const InstallTargets& t, const std::string& folder,
     for (auto& r : ModInstall_Records(t.modsDir))
         for (auto& m : r.mods)
             if (Lower(m) == Lower(folder) && r.mods.size() == 1) return ModInstall_Remove(t, r.modId, message);
+    std::error_code ec;
+    if (!fs::exists(t.modsDir / FromUtf8(folder), ec))
+    {
+        // Recycle counts a missing folder as removed: say so instead of "Removed"
+        message = std::format("{} is not in {}.", folder, Utf8(t.modsDir));
+        return false;
+    }
     bool ok = Recycle(t.modsDir / FromUtf8(folder), t.modsDir, t.recycle);
     message = ok ? std::format("Removed {}{}.", folder, kRemovedNote) : std::format("Could not remove {}.", folder);
     LOG_INFO("mods: {}", message);

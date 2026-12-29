@@ -49,6 +49,8 @@ void NetPuppet_OnFrame(uint32_t sonicScn, uint32_t bodyEa, const NetPuppetTarget
 // The local bones and drawn models from the frame NetPuppet_OnFrame just closed.
 bool NetPuppet_LocalBones(NetBonePose& out);
 std::string NetPuppet_DebugLine();
+// True for a ScnMdl whose model is a character model (chr_*: Sonic, his wisp forms).
+bool NetPuppet_IsCharacterModel(uint32_t scnMdlEa);
 uint32_t Netplay_LocalColor();   // this player's colour as others see it, ImGui ABGR
 uint32_t Netplay_LocalChosenColor();   // the same, only if chosen in settings; 0: automatic
 // Every ScnMdlSimple after CalcWorld (to find the models attached to the player).

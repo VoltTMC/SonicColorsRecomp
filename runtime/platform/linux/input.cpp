@@ -78,5 +78,8 @@ bool Key_Down(int vk)
     if (sc == SDL_SCANCODE_UNKNOWN) return false;
     int n = 0;
     const bool* keys = SDL_GetKeyboardState(&n);
-    return keys && sc < n && keys[sc];
+    if (!keys || sc >= n || !keys[sc]) return false;
+    // Enter held with Alt is the fullscreen toggle, not the game's Enter binding
+    if (vk == VK_RETURN && (keys[SDL_SCANCODE_LALT] || keys[SDL_SCANCODE_RALT])) return false;
+    return true;
 }

@@ -95,6 +95,7 @@ bool Overlay_HandleEvent(const SDL_Event& e)
 
 void UiBackend_ReplayInput()
 {
+    Window_ServicePersist();   // render thread, before the settings UI touches g_config
     std::vector<QueuedEvent> events;
     {
         std::lock_guard lk(s_eventMutex);

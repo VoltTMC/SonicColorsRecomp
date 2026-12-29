@@ -31,37 +31,40 @@ static int s_windowW = 1, s_windowH = 1;   // in window coordinates (mouse), mai
 static int s_lastWindowedW = 0, s_lastWindowedH = 0;
 static bool s_maximized = false;
 
-// Map SDL keycodes to the Windows VK codes used by Gamepad_ParseKeys / Key_Down.
-static int SdlKeyToVk(SDL_Keycode k)
+// Map SDL scancodes (physical keys) to the Windows VK codes used by Gamepad_ParseKeys /
+// Key_Down. Key_Down reads SDL_GetKeyboardState, which is indexed by scancode; latching
+// edges by layout keycode instead made one key press two bindings on AZERTY and similar.
+static int SdlKeyToVk(SDL_Scancode k)
 {
-    if (k >= SDLK_A && k <= SDLK_Z) return (int)('A' + (k - SDLK_A));
-    if (k >= SDLK_0 && k <= SDLK_9) return (int)('0' + (k - SDLK_0));
-    if (k >= SDLK_F1 && k <= SDLK_F12) return VK_F1 + (int)(k - SDLK_F1);
-    if (k >= SDLK_KP_1 && k <= SDLK_KP_9) return VK_NUMPAD1 + (int)(k - SDLK_KP_1);
+    if (k >= SDL_SCANCODE_A && k <= SDL_SCANCODE_Z) return (int)('A' + (k - SDL_SCANCODE_A));
+    if (k >= SDL_SCANCODE_1 && k <= SDL_SCANCODE_9) return (int)('1' + (k - SDL_SCANCODE_1));
+    if (k >= SDL_SCANCODE_F1 && k <= SDL_SCANCODE_F12) return VK_F1 + (int)(k - SDL_SCANCODE_F1);
+    if (k >= SDL_SCANCODE_KP_1 && k <= SDL_SCANCODE_KP_9) return VK_NUMPAD1 + (int)(k - SDL_SCANCODE_KP_1);
     switch (k)
     {
-    case SDLK_KP_0: return VK_NUMPAD0;
-    case SDLK_SPACE: return VK_SPACE;
-    case SDLK_RETURN: case SDLK_KP_ENTER: return VK_RETURN;
-    case SDLK_BACKSPACE: return VK_BACK;
-    case SDLK_TAB: return VK_TAB;
-    case SDLK_ESCAPE: return VK_ESCAPE;
-    case SDLK_LSHIFT: return VK_LSHIFT;
-    case SDLK_RSHIFT: return VK_RSHIFT;
-    case SDLK_LCTRL: return VK_LCONTROL;
-    case SDLK_RCTRL: return VK_RCONTROL;
-    case SDLK_LALT: return VK_LMENU;
-    case SDLK_RALT: return VK_RMENU;
-    case SDLK_UP: return VK_UP;
-    case SDLK_DOWN: return VK_DOWN;
-    case SDLK_LEFT: return VK_LEFT;
-    case SDLK_RIGHT: return VK_RIGHT;
-    case SDLK_INSERT: return VK_INSERT;
-    case SDLK_DELETE: return VK_DELETE;
-    case SDLK_HOME: return VK_HOME;
-    case SDLK_END: return VK_END;
-    case SDLK_PAGEUP: return VK_PRIOR;
-    case SDLK_PAGEDOWN: return VK_NEXT;
+    case SDL_SCANCODE_0: return '0';
+    case SDL_SCANCODE_KP_0: return VK_NUMPAD0;
+    case SDL_SCANCODE_SPACE: return VK_SPACE;
+    case SDL_SCANCODE_RETURN: return VK_RETURN;   // Key_Down has no keypad Enter either
+    case SDL_SCANCODE_BACKSPACE: return VK_BACK;
+    case SDL_SCANCODE_TAB: return VK_TAB;
+    case SDL_SCANCODE_ESCAPE: return VK_ESCAPE;
+    case SDL_SCANCODE_LSHIFT: return VK_LSHIFT;
+    case SDL_SCANCODE_RSHIFT: return VK_RSHIFT;
+    case SDL_SCANCODE_LCTRL: return VK_LCONTROL;
+    case SDL_SCANCODE_RCTRL: return VK_RCONTROL;
+    case SDL_SCANCODE_LALT: return VK_LMENU;
+    case SDL_SCANCODE_RALT: return VK_RMENU;
+    case SDL_SCANCODE_UP: return VK_UP;
+    case SDL_SCANCODE_DOWN: return VK_DOWN;
+    case SDL_SCANCODE_LEFT: return VK_LEFT;
+    case SDL_SCANCODE_RIGHT: return VK_RIGHT;
+    case SDL_SCANCODE_INSERT: return VK_INSERT;
+    case SDL_SCANCODE_DELETE: return VK_DELETE;
+    case SDL_SCANCODE_HOME: return VK_HOME;
+    case SDL_SCANCODE_END: return VK_END;
+    case SDL_SCANCODE_PAGEUP: return VK_PRIOR;
+    case SDL_SCANCODE_PAGEDOWN: return VK_NEXT;
     default: return 0;
     }
 }
@@ -282,25 +285,59 @@ void Window_SetSize(int w, int h)
     SDL_RunOnMainThread(SetSizeOnMain, nullptr, false);
 }
 
-void Window_PersistSize()
+// Window size saving. The main thread must not run Config_Save itself while the overlay
+// exists: the settings UI edits g_config (strings included) on the render thread, and
+// Config_Save copies all of it. The main thread snapshots the size and the render thread
+// writes it (Window_ServicePersist); the main thread waits, since it exits right after.
+struct PersistSnapshot { int w, h; bool maximized, fullscreen; };
+static PersistSnapshot s_persistSnap{};
+static std::atomic<int> s_persistState{ 0 };   // 0 idle, 1 requested, 2 saving, 3 done
+
+static void PersistSizeNow(const PersistSnapshot& snap)
 {
     bool dirty = false;
-    if (s_lastWindowedW >= 320 && s_lastWindowedH >= 240 &&
-        (g_config.windowWidth != s_lastWindowedW || g_config.windowHeight != s_lastWindowedH))
+    if (snap.w >= 320 && snap.h >= 240 && (g_config.windowWidth != snap.w || g_config.windowHeight != snap.h))
     {
-        g_config.windowWidth = s_lastWindowedW;
-        g_config.windowHeight = s_lastWindowedH;
+        g_config.windowWidth = snap.w;
+        g_config.windowHeight = snap.h;
         dirty = true;
     }
-    if (!s_window || !(SDL_GetWindowFlags(s_window) & SDL_WINDOW_FULLSCREEN))
+    if (!snap.fullscreen && g_config.windowMaximized != snap.maximized)
     {
-        if (g_config.windowMaximized != s_maximized)
-        {
-            g_config.windowMaximized = s_maximized;
-            dirty = true;
-        }
+        g_config.windowMaximized = snap.maximized;
+        dirty = true;
     }
     if (dirty) Config_Save();
+}
+
+void Window_PersistSize()
+{
+    const bool fullscreen = s_window && (SDL_GetWindowFlags(s_window) & SDL_WINDOW_FULLSCREEN);
+    s_persistSnap = { s_lastWindowedW, s_lastWindowedH, s_maximized, fullscreen };
+    if (!Overlay_Ready())
+    {
+        PersistSizeNow(s_persistSnap);   // no settings UI, nobody else edits g_config
+        return;
+    }
+    s_persistState = 1;
+    // Wait for the render thread; if it does not pick the request up (stalled, or waiting
+    // on this thread), give up rather than race the settings UI. Only the size is lost.
+    for (int i = 0; i < 50 && s_persistState.load() == 1; i++) Platform_SleepMs(10);
+    int expected = 1;
+    if (s_persistState.compare_exchange_strong(expected, 0))
+    {
+        LOG_WARN("window size not saved (render thread did not respond)");
+        return;
+    }
+    for (int i = 0; i < 300 && s_persistState.load() != 3; i++) Platform_SleepMs(10);
+}
+
+void Window_ServicePersist()
+{
+    int expected = 1;
+    if (!s_persistState.compare_exchange_strong(expected, 2)) return;
+    PersistSizeNow(s_persistSnap);
+    s_persistState = 3;
 }
 
 static void SetMaximizedOnMain(void* on)
@@ -383,18 +420,21 @@ static void HandleEvent(const SDL_Event& e)
         break;
     case SDL_EVENT_KEY_DOWN:
         if (e.key.repeat) break;
-        if (int vk = SdlKeyToVk(e.key.key))
+        if (int vk = SdlKeyToVk(e.key.scancode))
         {
             if (GfxDiag::OnKeyDown(vk)) break;   // SCR_GFX_DIAG_KEYS=1 only
-            InputEdges_KeyDown(vk);
+            // Alt+Enter toggles fullscreen; it must not also press the Enter binding (Start)
+            if (!(vk == VK_RETURN && (e.key.mod & SDL_KMOD_ALT))) InputEdges_KeyDown(vk);
         }
         {
             const int vkFs = Config_HotkeyVk(g_config.hotkeyFullscreen, 0x7A);   // VK_F11
             const int vkSet = Config_HotkeyVk(g_config.hotkeySettings, 0x70);    // VK_F1
             const int vkShot = Config_HotkeyVk(g_config.hotkeyScreenshot, 0x7B); // VK_F12
+            const int vkTex = Config_HotkeyVk(g_config.hotkeyTextures, 0x71);    // VK_F2
             const SDL_Keycode kFs = (SDL_Keycode)(SDLK_F1 + (vkFs - 0x70));
             const SDL_Keycode kSet = (SDL_Keycode)(SDLK_F1 + (vkSet - 0x70));
             const SDL_Keycode kShot = (SDL_Keycode)(SDLK_F1 + (vkShot - 0x70));
+            const SDL_Keycode kTex = (SDL_Keycode)(SDLK_F1 + (vkTex - 0x70));
             if (e.key.key == kFs || (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT)))
             {
                 bool on = !(SDL_GetWindowFlags(s_window) & SDL_WINDOW_FULLSCREEN);
@@ -409,10 +449,12 @@ static void HandleEvent(const SDL_Event& e)
                 extern void Renderer_RequestScreenshot();
                 Renderer_RequestScreenshot();
             }
+            else if (e.key.key == kTex)
+                g_config.texturePack = !g_config.texturePack;   // the renderer picks it up next frame
         }
         break;
     case SDL_EVENT_KEY_UP:
-        if (int vk = SdlKeyToVk(e.key.key)) InputEdges_KeyUp(vk);
+        if (int vk = SdlKeyToVk(e.key.scancode)) InputEdges_KeyUp(vk);
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
         if (e.button.button == SDL_BUTTON_LEFT) InputEdges_KeyDown(VK_LBUTTON);

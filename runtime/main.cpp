@@ -167,6 +167,7 @@ static void PrintUsage()
         "\n"
         "Shaders (A3w):\n"
         "  --precompile-shaders DIR  Offline HLSL→DXBC for keys in DIR (packaging / cache build)\n"
+        "  --check-shader-cache DIR  Check DIR matches this build and Microsoft's compiler (packaging)\n"
         "  --shader-cache-report DIR Report key/.cso/manifest coverage for DIR\n"
         "  --no-shader-preload       Skip startup DXBC preload (diagnostics; SCR_SHADER_PRELOAD=0)\n"
         "  SCR_SHADER_COLLECT=1      Append area-tagged keys under shadercache/collect/\n"
@@ -192,6 +193,12 @@ int main(int argc, char** argv)
     {
         extern int Renderer_PrecompileShaders(const std::string& dir);
         return Renderer_PrecompileShaders(argv[2]) ? 1 : 0;
+    }
+    // packaging: refuse a cache that does not match this build's shader generator
+    if (argc == 3 && std::string(argv[1]) == "--check-shader-cache")
+    {
+        extern int Renderer_CheckShaderCache(const std::string& dir);
+        return Renderer_CheckShaderCache(argv[2]) ? 1 : 0;
     }
     if (argc == 3 && std::string(argv[1]) == "--shader-cache-report")
     {
@@ -440,7 +447,7 @@ int main(int argc, char** argv)
         else if (a == "--renderer" && i + 1 < argc)
         {
             Gfx_SetBackend(Gfx_ParseBackend(argv[++i]));
-            g_config.renderer = Gfx_BackendName(Gfx_SelectedBackend());
+            Config_RunOnlyRenderer(Gfx_BackendName(Gfx_SelectedBackend()));
         }
         else if (a == "--music-force-stage" && i + 1 < argc) MusicMod_ForceStage(argv[++i]);
         else if (a == "--mute") { extern bool g_audioMute; g_audioMute = true; }
@@ -496,7 +503,7 @@ int main(int argc, char** argv)
     // Big Picture: prefer fullscreen unless the player already chose otherwise in config.
     if (const char* mode = std::getenv("RECOMPLAUNCHER_MODE");
         mode && !std::strcmp(mode, "bigpicture") && !g_config.fullscreen)
-        g_config.fullscreen = true;
+        Config_RunOnlyFullscreen(true);   // this session only: desktop launches keep their mode
 
     if (saveDiagnostics)
     {
@@ -549,13 +556,15 @@ int main(int argc, char** argv)
         Config_StampLastPlayed();   // RecompLauncher / --skip-launcher (Play button stamps itself)
 
     g_cfgFrameRate = fpsOverride >= 0 ? (uint32_t)fpsOverride : (fps60 ? 60u : (uint32_t)g_config.frameRate);
-    if (showFps) g_config.showFpsOverlay = true;   // this run only; not written until Settings save
-    if (showHints) g_config.showInputHints = true;
+    if (showFps) Config_RunOnlyShowFps(true);   // this run only; never written to config.ini
+    if (showHints) Config_RunOnlyShowHints(true);
     Perf_SetHostFpsCap(g_config.hostFpsCap);
     { extern bool g_gpuThread; g_gpuThread = g_config.gpuThread && !singleCore; }
     // A6e: CLI already applied via Gfx_SetBackend; else SCR_RENDERER then config.ini.
     Gfx_ApplyConfigAndEnv(g_config.renderer.c_str());
-    g_config.renderer = Gfx_BackendName(Gfx_SelectedBackend());
+    // SCR_RENDERER (or the CLI) may pick another API for this run; config.ini keeps its own.
+    if (g_config.renderer != Gfx_BackendName(Gfx_SelectedBackend()))
+        Config_RunOnlyRenderer(Gfx_BackendName(Gfx_SelectedBackend()));
     g_videoConfig.internalScale =
         scaleOverride ? scaleOverride : Config_ResolveInternalScale(g_config.internalScale);
     g_videoConfig.windowWidth = g_config.windowWidth;

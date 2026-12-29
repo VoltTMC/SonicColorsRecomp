@@ -74,7 +74,13 @@ void Input_EnsurePadsProbed()
     if (s_sdlReady) SdlGamepad_ProbeConnected(false);
 }
 
-bool Key_Down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
+bool Key_Down(int vk)
+{
+    if (!(GetAsyncKeyState(vk) & 0x8000)) return false;
+    // Enter held with Alt is the fullscreen toggle, not the game's Enter binding
+    if (vk == VK_RETURN && (GetAsyncKeyState(VK_MENU) & 0x8000)) return false;
+    return true;
+}
 
 void Ui_FeedGamepadFromPads()
 {

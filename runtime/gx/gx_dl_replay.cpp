@@ -76,18 +76,21 @@ struct Rec
     std::vector<uint32_t> bpWords;
 };
 
-struct Entry
+// Every hit reads the scalars and spanLo/spanHi; the arrays after them are only read when
+// a list is stamped again. Keep it in that order: with ~3,000 lists a frame this struct
+// was the largest source of cache misses on the GX thread.
+struct alignas(64) Entry
 {
     uint32_t addr = 0;
     uint32_t size = 0;
+    St state = St::Empty;
+    void* mesh = nullptr;
+    std::vector<Rec> ir;
     uint64_t hash = 0;
     // FlushTrack epoch taken just before `hash` was computed (flush_track.h); 0 = none.
     // While no line of the list is flushed or written at or after it, the bytes still
     // hash to `hash` and the hash can be skipped.
     uint64_t hashEpoch = 0;
-    // Stage profile only (StampDiag): the last few base stamps this list was stamped under.
-    uint64_t diagBase[4]{};
-    uint8_t diagBaseN = 0;
     uint64_t drawHash = 0; // vertex bytes the GPU mesh was built from; 0 = none
     uint64_t vertStamp = 0; // indexed attribute bytes the mesh was built from
     uint8_t haveVert = 0;
@@ -102,28 +105,21 @@ struct Entry
     uint32_t vcdHi = 0;
     uint64_t byteHash = 0;
     uint64_t baseStamp = 0;
+    // FlushTrack epoch taken before byteHash was computed (0 = none). Reusing byteHash
+    // while the bases stay put is only safe while none of the bytes it covers was
+    // flushed or written since: the game can rewrite an array in place.
+    uint64_t bytesEpoch = 0;
     uint16_t usedSlot = 0; // bit 15: mask known. bits 0-11: a saved run reads that array
     uint64_t vatRegs = 0;
     uint8_t noCp = 0;
-    uint64_t watchPages[16]{};
     uint8_t watchCount = 0;
     uint8_t watchOk = 0;
-    // Indexed runs from the last stamp. The index is into the array slot, so a
-    // new base (double buffer) reuses the run and reads the new bytes.
-    // Valid while the display-list hash still matches.
-    uint32_t spanIndex[kSpanCap]{};
-    uint32_t spanRun[kSpanCap]{};
-    uint16_t spanElem[kSpanCap]{};
-    uint8_t spanSlot[kSpanCap]{};
-    uint8_t spanPacked[kSpanCap]{};
-    uint8_t spanDrawCount[kSpanCap]{};
     uint8_t spanDraws = 0;
     uint8_t spanCount = 0;
     uint8_t spanOk = 0; // 1 = inline runs, 2 = tape
     std::vector<TapeSpan> tape;
     std::vector<uint16_t> tapeDraws;
     uint64_t lastUse = 0;
-    St state = St::Empty;
     uint8_t trust = 0;
     uint8_t noDraw = 0;
     uint8_t churn = 0; // consecutive structural mismatches; then give up
@@ -138,12 +134,29 @@ struct Entry
     // and FormatKey of those registers).
     uint32_t fmtDeps = 0;
     uint64_t fmtKey = 0;
-    void* mesh = nullptr;
-    std::vector<Rec> ir;
     // The IR of the same bytes under the other vertex format, for a list the game
     // draws under two formats of different sizes. Without it every switch recompiled
     // the list and dropped its mesh. Only used after StructureHolds checks it.
     std::vector<Rec> altIr;
+    // Guest address range [spanLo, spanHi) per array slot that the saved spans read,
+    // with the list's own CP writes applied. Unchanged while the list bytes and the
+    // bases match (the skipBytes condition). Checked against bytesEpoch.
+    uint64_t spanLo[12]{};
+    uint64_t spanHi[12]{};
+    // ---- cold from here ----
+    // Indexed runs from the last stamp. The index is into the array slot, so a
+    // new base (double buffer) reuses the run and reads the new bytes.
+    // Valid while the display-list hash still matches.
+    uint32_t spanIndex[kSpanCap]{};
+    uint32_t spanRun[kSpanCap]{};
+    uint16_t spanElem[kSpanCap]{};
+    uint8_t spanSlot[kSpanCap]{};
+    uint8_t spanPacked[kSpanCap]{};
+    uint8_t spanDrawCount[kSpanCap]{};
+    uint64_t watchPages[16]{};
+    // Stage profile only (StampDiag): the last few base stamps this list was stamped under.
+    uint64_t diagBase[4]{};
+    uint8_t diagBaseN = 0;
 };
 
 void* MeshOf(Entry* e, uint32_t addr, uint32_t size)
@@ -485,6 +498,13 @@ void SamplePos(uint64_t& h, const uint32_t* cp, const VertexLayout& l, const uin
 }
 
 Entry s_cache[kCacheSlots];
+// Address and size of each s_cache slot (size 0 = empty), so a lookup that probes several
+// slots stays in one or two cache lines instead of touching a separate Entry per probe.
+struct SlotKey
+{
+    uint32_t addr, size;
+};
+alignas(64) SlotKey s_cacheKeys[kCacheSlots];
 uint64_t s_useGen = 1;
 
 // Heap-backed and sized on first use: as fixed arrays at kTapeCap it would be about
@@ -501,6 +521,33 @@ struct TapeScratch
 thread_local TapeScratch t_tape;
 thread_local std::vector<TapeSpan> t_raw;
 thread_local std::vector<TapeSpan> t_kept;
+// Per-slot guest address range read by the last walk (absolute, see Entry::spanLo).
+thread_local uint64_t t_spanLo[12];
+thread_local uint64_t t_spanHi[12];
+
+void ResetSpanRanges()
+{
+    for (int i = 0; i < 12; i++)
+    {
+        t_spanLo[i] = ~0ull;
+        t_spanHi[i] = 0;
+    }
+}
+
+// Widen t_spanLo/Hi by the guest bytes one span reads (same extent HashSpans hashes).
+void NoteSpanRange(const uint32_t* cp, const TapeSpan& k)
+{
+    if (k.slot >= 12 || !k.run) return;
+    const uint64_t stride = cp[CP_ARRAY_STRIDE + k.slot];
+    const uint64_t lo = (uint64_t)cp[CP_ARRAY_BASE + k.slot] + (uint64_t)k.index * stride;
+    uint64_t len;
+    if (k.packed == 2) len = k.run;
+    else if (k.packed) len = (uint64_t)k.elem * k.run;
+    else len = (uint64_t)(k.run - 1) * stride + k.elem;
+    if (!len) return;
+    t_spanLo[k.slot] = std::min(t_spanLo[k.slot], lo);
+    t_spanHi[k.slot] = std::max(t_spanHi[k.slot], lo + len);
+}
 
 static void MixGuest(uint64_t& h, uint32_t ea, uint32_t n);
 
@@ -611,9 +658,26 @@ void DropSpans(Entry& e)
     e.spanCount = 0;
     e.spanDraws = 0;
     e.usedSlot = 0;
+    e.bytesEpoch = 0;
     if (e.tape.capacity()) std::vector<TapeSpan>().swap(e.tape);
     if (e.tapeDraws.capacity()) std::vector<uint16_t>().swap(e.tapeDraws);
 }
+// True when a byte the saved spans read may have changed since bytesEpoch (a flush,
+// a device write, or no epoch to compare against). Costs one page read per 4 KiB
+// of each slot's range, plus the lines of a page that was touched.
+bool SpanBytesTouched(const Entry& e)
+{
+    if (!e.bytesEpoch || !e.spanOk) return true;
+    for (int slot = 0; slot < 12; slot++)
+    {
+        if (e.spanHi[slot] <= e.spanLo[slot]) continue;
+        const uint64_t len = e.spanHi[slot] - e.spanLo[slot];
+        if (len > 0xFFFFFFFFull || e.spanLo[slot] > 0xFFFFFFFFull) return true;
+        if (FlushTrack_RangeTouchedSince((uint32_t)e.spanLo[slot], (uint32_t)len, e.bytesEpoch)) return true;
+    }
+    return false;
+}
+
 DlReplayStats s_stats;
 int s_enabled = -1;
 
@@ -757,6 +821,7 @@ StampResult IndexedSourceStamp(const uint8_t* dl, const std::vector<Rec>& ir, bo
         t_tape.overflow = false;
         t_raw.clear();
     }
+    ResetSpanRanges();
     for (const Rec& r : ir)
     {
         if (r.kind == Kind::Cp)
@@ -788,7 +853,10 @@ StampResult IndexedSourceStamp(const uint8_t* dl, const std::vector<Rec>& ir, bo
                 if (nspan > 0)
                 {
                     if (taped)
+                    {
                         HashSpans(out.bytes, cp, replayTape + begin, nspan);
+                        for (int i = 0; i < nspan; i++) NoteSpanRange(cp, replayTape[begin + i]);
+                    }
                     else if (nspan <= kSpanCap)
                     {
                         TapeSpan tmp[kSpanCap];
@@ -802,6 +870,7 @@ StampResult IndexedSourceStamp(const uint8_t* dl, const std::vector<Rec>& ir, bo
                             tmp[i].packed = replayPacked[s];
                         }
                         HashSpans(out.bytes, cp, tmp, nspan);
+                        for (int i = 0; i < nspan; i++) NoteSpanRange(cp, tmp[i]);
                     }
                     out.indexed = true;
                 }
@@ -909,6 +978,7 @@ StampResult IndexedSourceStamp(const uint8_t* dl, const std::vector<Rec>& ir, bo
         for (Run& rr : run) flush(rr);
         if (t_raw.size() > t_tape.seen) t_tape.seen = (uint32_t)t_raw.size();
         CompactDraw(t_raw, cp, t_kept);
+        for (const TapeSpan& k : t_kept) NoteSpanRange(cp, k);
         if (readMem && !t_kept.empty())
             HashSpans(out.bytes, cp, t_kept.data(), (int)t_kept.size());
         if (t_tape.overflow || t_tape.draws >= kTapeCap || t_tape.spans + (int)t_kept.size() > kTapeCap ||
@@ -974,11 +1044,17 @@ Entry* FindEntry(uint32_t addr, uint32_t size, bool forInsert)
     Entry* victim = nullptr;
     for (uint32_t i = 0; i < kProbe; i++)
     {
-        Entry& e = s_cache[(s0 + i) % kCacheSlots];
-        if (e.state != St::Empty && e.addr == addr && e.size == size) return &e;
+        const uint32_t slot = (s0 + i) % kCacheSlots;
+        const SlotKey k = s_cacheKeys[slot];
+        if (k.addr == addr && k.size == size) return &s_cache[slot];   // size is never 0 here
+        if (!k.size)
+        {
+            // Slots never become empty again, so nothing past the first empty one can match.
+            return forInsert ? &s_cache[slot] : nullptr;
+        }
         if (forInsert)
         {
-            if (e.state == St::Empty) return &e;
+            Entry& e = s_cache[slot];
             if (!victim || e.lastUse < victim->lastUse) victim = &e;
         }
     }
@@ -1601,15 +1677,16 @@ void Replay(uint32_t dlAddr, const uint8_t* base, const std::vector<Rec>& ir, bo
     GxStageRegion gxStage(kGxStageDlReplay);   // nested draws/BP/XF/Flush are excluded
     s_replayActiveAddr = dlAddr;
     uint32_t drawOrd = 0;
-    // A184: VAT layouts live in vatCache[] — stable addresses so Render_Draw A140 can
-    // pointer-match and skip VertexLayout memcmp; no per-draw layout value copy.
+    // Vertex layouts per VAT, keyed by the five CP words GX_ComputeLayout reads. Kept
+    // across calls: building (zeroing) eight of them per list was a third of Replay's
+    // own time at ~3,000 lists a frame, and a layout is only recomputed when its words change.
     struct Cached
     {
         uint32_t lo = 0, hi = 0, a = 0, b = 0, c = 0;
         bool valid = false;
         VertexLayout l{};
     };
-    Cached vatCache[8];
+    static thread_local Cached vatCache[8];
 
     for (const Rec& r : ir)
     {
@@ -1921,7 +1998,12 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
             // that writes array registers still stamps every slot, because the
             // read address is whatever that write selects.
             const uint64_t baseStamp = BaseStampOf(*e, bases, replaySpans);
-            const bool skipBytes = e->haveVert && e->baseStamp != 0 && e->baseStamp == baseStamp && replaySpans;
+            // Same bases is not enough: an array rewritten in place keeps its base.
+            // The flush epoch check covers that without re-hashing the bytes.
+            const bool skipBytes = e->haveVert && e->baseStamp != 0 && e->baseStamp == baseStamp && replaySpans &&
+                                   !SpanBytesTouched(*e);
+            // Taken before the bytes are hashed, so a flush during the hash counts as later.
+            const uint64_t stampEpoch = skipBytes ? 0 : FlushTrack_Advance();
             const uint64_t vatNow = VatRegsHash();
             const bool fast = skipBytes && e->noCp && e->vatRegs != 0 && e->vatRegs == vatNow;
             t_skipHash = skipBytes && !fast;
@@ -2033,6 +2115,10 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
             if (!fast && !skipBytes && st.any)
             {
                 e->byteHash = st.bytes;
+                // The ranges the stamp just read, at the bases it read them from.
+                e->bytesEpoch = stampEpoch;
+                std::memcpy(e->spanLo, t_spanLo, sizeof(e->spanLo));
+                std::memcpy(e->spanHi, t_spanHi, sizeof(e->spanHi));
                 e->baseStamp = BaseStampOf(*e, bases, e->spanOk != 0);
             }
             if (!fast && st.any) e->vatRegs = vatNow;
@@ -2290,6 +2376,7 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
     {
         slot->addr = addr;
         slot->size = size;
+        s_cacheKeys[slot - s_cache] = { addr, size };
         slot->hash = hash;
         slot->hashEpoch = hashEpoch;
         slot->lastUse = ++s_useGen;
@@ -2313,6 +2400,7 @@ bool GxDl_TryReplay(uint32_t addr, uint32_t size)
     }
     slot->addr = addr;
     slot->size = size;
+    s_cacheKeys[slot - s_cache] = { addr, size };
     slot->hash = hash;
     slot->hashEpoch = hashEpoch;
     slot->lastUse = ++s_useGen;

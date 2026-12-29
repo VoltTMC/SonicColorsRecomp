@@ -541,6 +541,8 @@ std::atomic<int> s_flagsReady{ 0 };
                                                                                                       : 0;
         s_decodeProf = (e2 && e2[0] == '1') || s_prof ? 1 : 0;
     }
+    __atomic_store_n(&g_gfxNativeProfFlag, s_prof > 0 ? 1 : 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_gfxNativeDecodeProfFlag, s_decodeProf > 0 ? 1 : 0, __ATOMIC_RELAXED);
     s_flagsReady.store(1, std::memory_order_release);
 }
 
@@ -1177,13 +1179,15 @@ bool GfxNative_VkTextureOptEnabled()
     return s_vkTexOpt != 0;
 }
 
-bool GfxNative_ProfEnabled()
+int g_gfxNativeProfFlag = -1, g_gfxNativeDecodeProfFlag = -1;
+
+bool GfxNative_ProfEnabledSlow()
 {
     EnsureFlags();
     return s_prof != 0;
 }
 
-bool GfxNative_DecodeProfEnabled()
+bool GfxNative_DecodeProfEnabledSlow()
 {
     EnsureFlags();
     return s_decodeProf != 0;
@@ -1559,7 +1563,7 @@ bool GfxNative_EnqueueXfImm(uint32_t addr, uint32_t count, const uint32_t* words
     if (!words || count == 0 || count > kXfWordsMax) return false;
     uint32_t host[kXfWordsMax];
     if (wordsAreBE)
-        for (uint32_t i = 0; i < count; i++) host[i] = words[i];
+        for (uint32_t i = 0; i < count; i++) host[i] = __builtin_bswap32(words[i]);
     else
         std::memcpy(host, words, count * sizeof(uint32_t));
     return EnqueueXf(addr, count, host);

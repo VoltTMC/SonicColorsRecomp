@@ -6,7 +6,7 @@ in the world. They appear only in a text panel at the top right.
 
 Code: [`runtime/net/netplay.cpp`](../runtime/net/netplay.cpp).
 
-## What is sent (30×/s, UDP, 104-byte state packet, protocol v6)
+## What is sent (30×/s, UDP, 108-byte state packet, protocol v7)
 
 | Field | Source |
 |-------|--------|
@@ -16,6 +16,7 @@ Code: [`runtime/net/netplay.cpp`](../runtime/net/netplay.cpp).
 | in-stage flag | a player hook (mainly `PlayerGetPosPtr` `fn_80033C08`) fired in the last 60 sim frames |
 | name, random session id, sequence, sim frame | — |
 | colour | `[Netplay] color`: 0xRRGGBB with bit 24 set; 0 = automatic (a hue from the session id) |
+| session key | FNV-1a of `[Netplay] password`, 0 = none |
 
 Topology: one game **hosts** (binds the UDP port, relays every client's packets to the
 other clients). The others **join** it. Players silent for 5 s are dropped. Only the
@@ -215,11 +216,75 @@ Code: [`runtime/net/netplay_puppet.cpp`](../runtime/net/netplay_puppet.cpp).
     A plain multiply made a blue Sonic under a yellow tint dark navy.
   - It is part of the constants, so batching and DL-replay matching keep tinted and untinted
     draws apart.
-- **Memory:** `0x93F00000`, 1 MiB = 3 frames × 320 KiB, bump-allocated per frame. This is high
+- **Memory:** `0x93D00000`, 3 MiB = 3 frames × 1 MiB (8 puppets at ~45 KiB each; it was 1 MiB at
+  `0x93F00000` for 4), bump-allocated per frame. This is high
   MEM2, above the game arena (`0x935E0000`) and the IOS range, which the runtime does not use
   (IOS is emulated on the host).
 - `SCR_NET_GHOST=1`: a puppet replaying your own position, bones and models from 1 s ago
   (one-copy test). `SCR_NET_PUPPETS=0` turns puppets off.
+
+### Crash: CalcView jumping through a garbage matrix attribute (fixed)
+
+`FATAL: indirect call to invalid address … (lr=805ae0fc)` in an online session, after a
+respawn. CalcView (`fn_805AE000`) calls a per-matrix function from `lbl_807476D0` by each
+attribute word's low byte. That table has types 1–6; entries 0 and 7 are null.
+
+Three faults together:
+- **Bad player models:** "player models" were picked by distance alone, so rings, dash
+  panels, benches, pots and an Egg Pawn near Sonic were counted and sent as drawn models.
+  Now only `chr_*` and `eff_sonic*` models count.
+- **Stale caches:** every address-keyed cache (ResMdl names, nodes, bone ids, cached calls,
+  virtual models, model files, …) outlived the respawn that freed those models, and a stale
+  virtual model's NodeMix wrote garbage attributes. Now `ResetModelCaches` runs whenever the
+  local body address or Sonic's model changes (the player is lost, body 0, during every reload,
+  so this also catches a reload with the same body address), and a cached virtual model's name is checked again before use.
+- **No guard:** now `AttribsOk` checks every attribute byte is ≤ 6 before CalcView, and a
+  failure skips that puppet model.
+- **Second report (old build, other player):** a SIGSEGV in the game's own ScnMdl update
+  (`fn_805B74A0` → `fn_805B6B40` → `fn_805B5F50`) after stage changes, with `stg120_sky`, pots
+  and MotSpots among his "player models". Most likely the same stale draws corrupting memory
+  (garbage display lists can trigger EFB copies to arbitrary addresses). Not proven.
+
+### Audit fixes (2026-12-21)
+
+- In-game Online tab: text fields, the port and the colour picker save on every change but
+  offer the restart only when the edit is finished (`IsItemDeactivatedAfterEdit`). The
+  "Restart needed" popup used to open after the first character.
+- Packets from another protocol version are still dropped, but now logged (once a minute per
+  version) and shown in the netplay panel for 10 s.
+- Join status reads "connecting to …" until a packet from the host arrives, then
+  "connected to …", or "lost the host …" after 5 s of silence. It used to say "joined" at once.
+- Up to 8 puppets (was 4), with the arena enlarged to 3 MiB.
+
+Follow-up fixes (protocol v7):
+- **Teleports snap:** a move in one update over `kSnapMinDist` (600 units) and over 10× the
+  player's average move snaps the puppet instead of gliding.
+- **Turning:** whole-puppet turns use quaternion slerp (`netmath::SlerpRot`). Bones and model
+  roots blend rotation by slerp and scale and translation linearly (`netmath::BlendM34`); a
+  zero, mirrored or sheared matrix falls back to element blending.
+  `runtime/net/netplay_math.h` was unit-tested: exact round trips, 180° halfway stays a
+  rotation, 90° halfway = 45°, scaled blends exact.
+- **Password:** an optional session password (`[Netplay] password`, `SCR_NET_PASSWORD`). The
+  state packet carries its FNV-1a hash (`key`; 0 = none). Not encryption.
+- **Admission:** the host admits a new address only with a state packet whose key matches,
+  while it has fewer than 8 clients, and with a player id not already in the session.
+  - It answers a refusal with a reject packet (type 4, 8 bytes; reason 1 wrong password,
+    2 full), at most once a second per address. The joiner's panel shows the reason.
+  - It processes and relays only admitted clients' packets, each locked to the id it joined with.
+  - Joiners accept packets only from the host's address.
+- **Sonic's body** (camera and bones) must be a `chr_` model; a skinned enemy at the
+  player's feet could qualify before.
+
+Second audit (2026-12-22):
+- **Stale Sonic after a respawn:** the puppet code got the last Sonic model the camera was
+  derived from, even on frames where it came from the draw hook instead, so right after a
+  respawn it re-adopted the old, freed body. Now only a model found that frame is passed, and
+  a new player body forgets the old one.
+- The password is trimmed the same way from `SCR_NET_PASSWORD` as from config.ini.
+- A refusal reason this build doesn't know shows as "refused", not "the session is full".
+- A not-yet-drawn model whose file moved is looked up again (it used to stay hidden until the
+  next respawn). Its name check uses the same reader as `ModelName`.
+- Node visibility uses one node-id rule everywhere: ids under 256 (the puppet's vis copy).
 
 ## Not done yet
 

@@ -161,8 +161,11 @@ bool CopyFileOverwrite(const fs::path& from, const fs::path& to)
 fs::path LocalAppData()
 {
 #ifdef _WIN32
-    if (const char* p = std::getenv("LOCALAPPDATA"))
-        if (p[0]) return fs::path(p);
+    // Wide read: the narrow value is in the ANSI code page and turns user names outside it
+    // into '?' (an unusable path).
+    wchar_t buf[MAX_PATH * 2];
+    const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, (DWORD)std::size(buf));
+    if (n > 0 && n < std::size(buf)) return fs::path(std::wstring(buf, n));
 #endif
     return {};
 }
@@ -318,7 +321,8 @@ bool ExtractZip(const fs::path& zip, const fs::path& dest, std::string& error, s
         std::string rel = pathname;
         for (char& c : rel)
             if (c == '\\') c = '/';
-        if (rel.find("..") != std::string::npos || (rel.size() >= 2 && rel[1] == ':'))
+        // A rooted entry (leading slash or backslash, already turned into /) would replace dest in dest / rel.
+        if (rel.find("..") != std::string::npos || (rel.size() >= 2 && rel[1] == ':') || (!rel.empty() && rel[0] == '/'))
         {
             error = "archive path traversal rejected";
             archive_read_free(a);

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <unordered_set>
 #include <utility>
@@ -41,6 +42,17 @@ struct FileCloser
     void operator()(FILE* f) const { if (f) fclose(f); }
 };
 using File = std::unique_ptr<FILE, FileCloser>;
+
+// path is UTF-8; Windows' narrow fopen would read it in the ANSI code page
+FILE* OpenRead(const std::string& path)
+{
+#ifdef _WIN32
+    const std::filesystem::path p(std::u8string(path.begin(), path.end()));
+    return _wfopen(p.c_str(), L"rb");
+#else
+    return fopen(path.c_str(), "rb");
+#endif
+}
 
 bool ReadAt(FILE* f, uint64_t off, size_t n, std::vector<uint8_t>& out)
 {
@@ -186,7 +198,7 @@ bool GameUiCpk::Open(const std::string& hostPath, std::string* error)
 {
     m_path = hostPath;
     m_entries.clear();
-    File f(fopen(hostPath.c_str(), "rb"));
+    File f(OpenRead(hostPath));
     if (!f) return SetError(error, "cannot open " + hostPath), false;
     UtfTable hdr, toc;
     if (!ReadUtfChunk(f.get(), 0, "CPK ", hdr) || hdr.rows.empty())
@@ -233,7 +245,7 @@ bool GameUiCpk::Read(std::string_view path, std::vector<uint8_t>& out, std::stri
 {
     const Entry* e = Find(path);
     if (!e) return SetError(error, std::string(path) + " is not in the CPK"), false;
-    File f(fopen(m_path.c_str(), "rb"));
+    File f(OpenRead(m_path));
     std::vector<uint8_t> raw;
     if (!f || !ReadAt(f.get(), e->offset, e->size, raw))
         return SetError(error, "cannot read " + std::string(path) + " from " + m_path), false;

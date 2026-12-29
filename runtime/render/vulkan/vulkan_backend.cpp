@@ -32,6 +32,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -308,6 +309,11 @@ int s_frameIdx = 0;
 bool s_frameFenceSubmitted[kFrames]{};
 bool s_xfUploaded = false;
 bool s_deviceLost = false;
+// Slot of the newest draw-CB submit. Its fence covers every earlier submit on the queue.
+int s_lastSubmittedSlot = -1;
+// Set by VkGx_ResetSamplers (settings UI, which runs inside PresentXfb with s_mu held).
+// PresentXfb destroys the cached samplers once no draw CB can still use them.
+std::atomic<bool> s_samplerResetPending{ false };
 // A147: last raster targets, dumped once on the first device-loss.
 struct A147CopyRec
 {
@@ -1018,14 +1024,10 @@ static bool EarlyDrawSubmitEnabled()
 
 static bool XfDirtyPatchEnabled()
 {
-    if (s_xfDirtyPatchOpt < 0)
-    {
-        const char* e = std::getenv("SCR_A130_XF_DIRTY_PATCH");
-        s_xfDirtyPatchOpt = (e && e[0] == '0') ? 0 : 1;
-        if (s_xfDirtyPatchOpt)
-            LOG_INFO("A130: XF_DIRTY_PATCH=1 (default) — shadow lastCpu dirty-range patch on upload");
-    }
-    return s_xfDirtyPatchOpt != 0;
+    // A130 shadow patch removed: it could desync the dedup shadow from the GPU slot when a
+    // batch was dropped before upload. Always reports off; SCR_A130_XF_DIRTY_PATCH is ignored.
+    s_xfDirtyPatchOpt = 0;
+    return false;
 }
 
 static bool XfRingOptEnabled()
@@ -1438,8 +1440,37 @@ static void MarkFrameSubmitted(const FrameSlot& fr)
         if (&s_frames[i] == &fr)
         {
             s_frameFenceSubmitted[i] = true;
+            s_lastSubmittedSlot = i;
             return;
         }
+}
+
+// Wait for the newest draw submit. The current slot's own fence is not enough: after an
+// A136 early-submit rotate the current slot is idle (old, signaled fence) while the slot
+// just submitted may still be running. Same-queue order makes the newest fence cover all
+// earlier draw submits. A slot that is recording again already waited its last submit.
+static VkResult WaitLastDrawSubmit(uint64_t timeoutNs)
+{
+    const int i = s_lastSubmittedSlot;
+    if (i < 0 || i >= kFrames || !s_frameFenceSubmitted[i] || s_frames[i].recording || !s_frames[i].fence)
+        return VK_SUCCESS;
+    if (pfn_vkGetFenceStatus && pfn_vkGetFenceStatus(Vk_GetDevice(), s_frames[i].fence) == VK_SUCCESS)
+    {
+        s_stats.presentFenceReady++;
+        return VK_SUCCESS;
+    }
+    return pfn_vkWaitForFences(Vk_GetDevice(), 1, &s_frames[i].fence, VK_TRUE, timeoutNs);
+}
+
+// Destroy cached samplers after a settings change. Caller made sure no draw CB is in
+// flight or recording; sticky state and cached descriptor sets still hold the old handles.
+static void DestroyCachedSamplersLocked()
+{
+    for (auto& kv : s_samplerCache)
+        if (kv.second) pfn_vkDestroySampler(Vk_GetDevice(), kv.second, nullptr);
+    s_samplerCache.clear();
+    s_descCache.clear();
+    InvalidateStickyDesc();
 }
 
 static void EndEfbPass(FrameSlot& fr); // A136 EarlySubmitRotate
@@ -1897,8 +1928,6 @@ static bool EnsureFrameRecording(FrameSlot& fr, std::string& error)
         s_stats.earlyDrawRotateWaitNs += MonoNs() - tw0;
     else
         (void)tw0;
-    pfn_vkResetFences(Vk_GetDevice(), 1, &fr.fence);
-    s_frameFenceSubmitted[s_frameIdx] = false;
     pfn_vkResetCommandBuffer(fr.cmd, 0);
     fr.vbPos = 0;
     fr.ibPos = 0;
@@ -1910,6 +1939,10 @@ static bool EnsureFrameRecording(FrameSlot& fr, std::string& error)
         error = "pfn_vkBeginCommandBuffer failed";
         return false;
     }
+    // Reset the fence only once Begin succeeded: a reset fence that is never submitted
+    // would make the next wait on this slot block forever.
+    pfn_vkResetFences(Vk_GetDevice(), 1, &fr.fence);
+    s_frameFenceSubmitted[s_frameIdx] = false;
     fr.recording = true;
     OpenCbTimestamp(fr.cmd);
     fr.inEfbPass = false;
@@ -2140,8 +2173,6 @@ static bool SoftSubmitContinue(FrameSlot& fr, std::string& error, bool accountEf
     RetireEfbCopyEntries(); // also clears s_descCache
     ResetInlineCopyBudget();
     // Re-open the same slot; keep vb/ib/xf/dynUbo positions (GPU retired prior ranges).
-    pfn_vkResetFences(Vk_GetDevice(), 1, &fr.fence);
-    s_frameFenceSubmitted[s_frameIdx] = false;
     pfn_vkResetCommandBuffer(fr.cmd, 0);
     VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -2150,6 +2181,9 @@ static bool SoftSubmitContinue(FrameSlot& fr, std::string& error, bool accountEf
         error = "soft BeginCommandBuffer failed";
         return false;
     }
+    // Reset after Begin succeeded so a failure leaves the fence signaled, not unsubmitted.
+    pfn_vkResetFences(Vk_GetDevice(), 1, &fr.fence);
+    s_frameFenceSubmitted[s_frameIdx] = false;
     fr.recording = true;
     OpenCbTimestamp(fr.cmd);
     fr.inEfbPass = false;
@@ -3057,10 +3091,10 @@ static bool EnsureEfbCopyDest(EfbCopyCacheEntry& e, uint32_t rw, uint32_t rh, ui
 
 void VkGx_ResetSamplers()
 {
-    std::lock_guard lk(s_mu);
-    for (auto& kv : s_samplerCache)
-        if (kv.second) pfn_vkDestroySampler(Vk_GetDevice(), kv.second, nullptr);
-    s_samplerCache.clear();
+    // Only flag it. The settings UI calls this from inside VkGx_PresentXfb, which already
+    // holds s_mu (locking again deadlocked), and in-flight or recording CBs may still use
+    // the cached samplers. PresentXfb destroys them after its fence waits.
+    s_samplerResetPending.store(true);
 }
 
 bool VkGx_Init(const VkGxInitOptions& opt, std::string& error)
@@ -3856,6 +3890,8 @@ void VkGx_Shutdown()
     s_descCache.clear();
     s_frameDescSets.clear();
     s_descCursor = 0;
+    s_lastSubmittedSlot = -1;          // fences are gone; nothing left to wait on
+    s_samplerResetPending.store(false); // sampler cache was destroyed above
     s_dynUboPos = 0;
     s_xfRingPos = 0;
     s_xfBindOffset = 0;
@@ -4381,27 +4417,17 @@ bool VkGx_DrawPacket(const NativeDrawPacket& packet, std::string& error)
             memcpy(dst, b.xfmem, n);
             s_stats.xfHostCopyBytes += n;
             const bool rangeOk = b.xfDirtyEnd > b.xfDirtyBegin && b.xfDirtyEnd <= floatN;
-            const bool shadowPatch = XfDirtyPatchEnabled() && a5n && rangeOk && s_xfUploaded &&
-                                     n == s_xfLastBytes && n > 0;
-            if (shadowPatch)
-            {
-                const size_t offB = (size_t)b.xfDirtyBegin * sizeof(float);
-                const size_t nb = (size_t)(b.xfDirtyEnd - b.xfDirtyBegin) * sizeof(float);
-                memcpy(s_xfLastCpu + offB, (const uint8_t*)b.xfmem + offB, nb);
-                s_stats.xfHostCopyBytes += nb;
-                s_stats.xfShadowPatchUploads++;
-                s_stats.xfShadowPatchBytes += nb;
-                s_stats.xfDirtyPatches++;
-            }
-            else
-            {
-                memcpy(s_xfLastCpu, b.xfmem, n);
-                s_stats.xfHostCopyBytes += n;
-                s_stats.xfShadowFullCopies++;
-                if (n < kXfSlotBytes)
-                    memset(s_xfLastCpu + n, 0, (size_t)(kXfSlotBytes - n));
-                if (rangeOk) s_stats.xfDirtyPatches++;
-            }
+            // Always refresh the whole shadow (the A130 dirty-range patch is gone). A dirty
+            // range only covers changes since the previous batch. When a batch is dropped
+            // before its upload (missing IR, compile failure, seal failure), its range is
+            // lost, a range-only patch leaves the shadow different from the GPU slot, and the
+            // dedup compares above would then reuse a slot holding the wrong matrices.
+            memcpy(s_xfLastCpu, b.xfmem, n);
+            s_stats.xfHostCopyBytes += n;
+            s_stats.xfShadowFullCopies++;
+            if (n < kXfSlotBytes)
+                memset(s_xfLastCpu + n, 0, (size_t)(kXfSlotBytes - n));
+            if (rangeOk) s_stats.xfDirtyPatches++;
             if (n < kXfSlotBytes)
                 memset(dst + n, 0, (size_t)(kXfSlotBytes - n));
             s_stats.xfBytesUploaded += n;
@@ -5768,6 +5794,24 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
         VkGx_LogA163Stats("present");
         VkGx_LogA164Stats("present");
     }
+    // A5q: destroy retired tex/EFB images only after every frame-slot fence that may
+    // still sample them has signaled. Retiring after WaitLastSubmit alone (present
+    // fence) raced in-flight draw CBs → flicker / missing textured geometry.
+    // Wait the newest draw submit, not just fr.fence: after an early-submit rotate fr can
+    // be an idle slot while the real last submit still reads the shared arenas below.
+    // The wait must come before the arena/descriptor-pool resets.
+    if (!fr.recording)
+    {
+        const VkResult wr = WaitLastDrawSubmit(5ull * 1000ull * 1000ull * 1000ull);
+        if (wr == VK_TIMEOUT)
+        {
+            LOG_ERROR("A4m: draw fence wait TIMEOUT after present (chain={} pendingSem={})",
+                      s_presentChain ? 1 : 0, s_efbReadySemPending ? 1 : 0);
+            error = "present draw-fence timeout";
+            s_deviceLost = true;
+            return false;
+        }
+    }
     ResetFrameDescriptors();
     s_dynUboPos = 0;
     s_xfRingPos = 0;
@@ -5779,33 +5823,13 @@ bool VkGx_PresentXfb(int sx, int sy, int sw, int sh, std::string& error)
     s_xfPrevBindOff = ~0ull;
     s_stagingPos = 0;
     ResetInlineCopyBudget();
-    // A5q: destroy retired tex/EFB images only after every frame-slot fence that may
-    // still sample them has signaled. Retiring after WaitLastSubmit alone (present
-    // fence) raced in-flight draw CBs → flicker / missing textured geometry.
-    if (!fr.recording)
-    {
-        VkResult wr = VK_SUCCESS;
-        if (pfn_vkGetFenceStatus &&
-            pfn_vkGetFenceStatus(Vk_GetDevice(), fr.fence) == VK_SUCCESS)
-        {
-            s_stats.presentFenceReady++;
-        }
-        else
-        {
-            wr = pfn_vkWaitForFences(Vk_GetDevice(), 1, &fr.fence, VK_TRUE,
-                                    5ull * 1000ull * 1000ull * 1000ull);
-        }
-        if (wr == VK_TIMEOUT)
-        {
-            LOG_ERROR("A4m: draw fence wait TIMEOUT after present (chain={} pendingSem={})",
-                      s_presentChain ? 1 : 0, s_efbReadySemPending ? 1 : 0);
-            error = "present draw-fence timeout";
-            s_deviceLost = true;
-            return false;
-        }
-    }
-    if (!s_texRetire.empty() || !s_efbCopyRetire.empty())
+    // A sampler reset asked for by the settings UI during this present: all draw CBs are
+    // done after this wait, so the old samplers can go. Descriptor sets were reset above.
+    const bool samplerReset = !fr.recording && s_samplerResetPending.exchange(false);
+    if (samplerReset || !s_texRetire.empty() || !s_efbCopyRetire.empty())
         WaitAllFrameFences();
+    if (samplerReset)
+        DestroyCachedSamplersLocked();
     RetireEfbCopyEntries();
     s_frameIdx = (s_frameIdx + 1) % kFrames;
     return true;
@@ -6431,7 +6455,7 @@ void VkGx_InvalidateEfbCopy(uint32_t destAddr)
         DrainFrameSlot(fr, err);
     }
     else
-        pfn_vkWaitForFences(Vk_GetDevice(), 1, &fr.fence, VK_TRUE, UINT64_MAX);
+        WaitLastDrawSubmit(UINT64_MAX); // fr may be idle after an early-submit rotate
     DestroyEfbCopyEntry(it->second);
     s_efbCopyCache.erase(it);
 }

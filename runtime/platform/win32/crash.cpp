@@ -1,5 +1,6 @@
 // Crash reports and sampling profilers on Windows: vectored exception handler, dbghelp
 // symbols and RtlVirtualUnwind stack walks.
+#include "../../gx/shader_cache.h"
 #include "../../kernel/crash.h"
 #include "../../kernel/threads.h"
 #include "../../kernel/memory.h"
@@ -47,6 +48,20 @@ void Crash_SetWatch(uint32_t addr)
     LOG_INFO("watching writes to guest page of {:08x}", addr);
 }
 
+// The game executable's image (recompiled guest code and the runtime).
+static bool InExeImage(uintptr_t pc)
+{
+    static const auto range = [] {
+        const uintptr_t base = (uintptr_t)GetModuleHandleW(nullptr);
+        const auto* dos = (const IMAGE_DOS_HEADER*)base;
+        const auto* nt = (const IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
+        return std::pair<uintptr_t, uintptr_t>{ base, base + nt->OptionalHeader.SizeOfImage };
+    }();
+    return pc >= range.first && pc < range.second;
+}
+
+static LONG ReportAndTerminate(EXCEPTION_POINTERS* ep);
+
 static LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* ep)
 {
     DWORD c = ep->ExceptionRecord->ExceptionCode;
@@ -78,6 +93,24 @@ static LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* ep)
     if (c != EXCEPTION_ACCESS_VIOLATION && c != EXCEPTION_ILLEGAL_INSTRUCTION && c != EXCEPTION_INT_DIVIDE_BY_ZERO &&
         c != EXCEPTION_STACK_OVERFLOW && c != EXCEPTION_PRIV_INSTRUCTION)
         return EXCEPTION_CONTINUE_SEARCH;
+    // This handler runs before any __try/__except. A fault in another module (driver, overlay
+    // hook, Wine) may be one that module handles itself, so leave it to the normal search;
+    // if nothing handles it, CrashFilter reports it.
+    if (!InExeImage((uintptr_t)ep->ContextRecord->Rip)) return EXCEPTION_CONTINUE_SEARCH;
+    return ReportAndTerminate(ep);
+}
+
+static LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep)
+{
+    const DWORD c = ep->ExceptionRecord->ExceptionCode;
+    if (c != EXCEPTION_ACCESS_VIOLATION && c != EXCEPTION_ILLEGAL_INSTRUCTION && c != EXCEPTION_INT_DIVIDE_BY_ZERO &&
+        c != EXCEPTION_STACK_OVERFLOW && c != EXCEPTION_PRIV_INSTRUCTION)
+        return EXCEPTION_CONTINUE_SEARCH;
+    return ReportAndTerminate(ep);
+}
+
+static LONG ReportAndTerminate(EXCEPTION_POINTERS* ep)
+{
     // Capture the faulting stack here (cheap), report from a fresh thread (safe even on stack overflow)
     s_job.ep = ep;
     s_job.n = RtlCaptureStackBackTrace(0, 62, s_job.frames, nullptr);
@@ -113,6 +146,8 @@ static LONG CrashReport(EXCEPTION_POINTERS* ep)
     }
     uint32_t gf = Crash_GuestFunctionForHost(rip);
     LOG_ERROR("  in guest function ~fn_{:08X} (host offset +{:x})", gf, gf ? rip - (uintptr_t)Crash_FirstHostFunction() : 0);
+    if (char shader[64]; ShaderCache_LastDriverShader(shader, sizeof(shader)))
+        LOG_ERROR("  last shader given to the graphics driver: {}", shader);
     // Walk the host stack for more guest frames
     void** frames = s_job.frames;
     USHORT n = s_job.n;
@@ -152,6 +187,7 @@ void Crash_Init()
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     Crash_BuildMap();
     AddVectoredExceptionHandler(1, CrashHandler);
+    SetUnhandledExceptionFilter(CrashFilter);   // faults outside the exe that nothing handled
 }
 
 // ---------------------------------------------------------------- guest thread sampling

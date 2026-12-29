@@ -2,6 +2,7 @@
 // and the watchdog's guest thread sampling (a signal that reads the interrupted pc).
 // The Windows-only debugging aids (--watch, --profile, BKR_SLOW_SAMPLE, BKR_IRQ_STALLS)
 // are not available here.
+#include "../../gx/shader_cache.h"
 #include "../../kernel/crash.h"
 #include "../../kernel/memory.h"
 #include "../../kernel/threads.h"
@@ -58,6 +59,8 @@ static void CrashHandler(int sig, siginfo_t* si, void* uc)
         LOG_ERROR("  guest address {:08x}", (uint32_t)(addr - (uintptr_t)g_base));
     uint32_t gf = Crash_GuestFunctionForHost(rip);
     LOG_ERROR("  in guest function ~fn_{:08X} (host offset +{:x})", gf, gf ? rip - Crash_FirstHostFunction() : 0);
+    if (char shader[64]; ShaderCache_LastDriverShader(shader, sizeof(shader)))
+        LOG_ERROR("  last shader given to the graphics driver: {}", shader);
     void* frames[62];
     int n = backtrace(frames, 62);
     for (int i = 0; i < n; i++)

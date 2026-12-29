@@ -883,6 +883,31 @@ void Perf_NotePresentSplit(uint64_t prepNs, uint64_t presentCallNs)
     s_presentCallNs.fetch_add(presentCallNs, std::memory_order_relaxed);
 }
 
+// Frame-time spikes between unique presented frames, for the status line: the longest
+// interval, intervals over twice the running average (a visible stutter at any rate)
+// and over 25 ms (a hitch at 60+). Written by the presenting thread only.
+static std::atomic<uint64_t> s_spikeWorstNs{ 0 }, s_spikeLongN{ 0 }, s_spikeHitchN{ 0 };
+static uint64_t s_spikeLastNs = 0, s_spikeAvgNs = 0;
+static void NoteUniqueFrameInterval(uint64_t now)
+{
+    const uint64_t last = s_spikeLastNs;
+    s_spikeLastNs = now;
+    if (!last) return;
+    const uint64_t dt = now - last;
+    if (dt > 2'000'000'000ull) { s_spikeAvgNs = 0; return; }   // a pause, a load screen, a breakpoint
+    if (dt > s_spikeWorstNs.load(std::memory_order_relaxed)) s_spikeWorstNs.store(dt, std::memory_order_relaxed);
+    if (s_spikeAvgNs && dt > 2 * s_spikeAvgNs && dt > 4'000'000ull) s_spikeLongN.fetch_add(1, std::memory_order_relaxed);
+    if (dt > 25'000'000ull) s_spikeHitchN.fetch_add(1, std::memory_order_relaxed);
+    s_spikeAvgNs = s_spikeAvgNs ? (s_spikeAvgNs * 31 + dt) / 32 : dt;
+}
+
+void Perf_TakeFrameSpikes(double& worstMs, uint64_t& longN, uint64_t& hitchN)
+{
+    worstMs = s_spikeWorstNs.exchange(0, std::memory_order_relaxed) / 1e6;
+    longN = s_spikeLongN.exchange(0, std::memory_order_relaxed);
+    hitchN = s_spikeHitchN.exchange(0, std::memory_order_relaxed);
+}
+
 void Perf_OnPresentBegin()
 {
     // Always sample Present duration for the FPS overlay (cheap wall clock).
@@ -911,6 +936,7 @@ void Perf_OnPresentEnd()
             if (s_lastUniquePresentedXfb.compare_exchange_weak(prev, xfb, std::memory_order_acq_rel))
             {
                 const uint64_t n = xfb - prev;
+                NoteUniqueFrameInterval(s_lastRepeatPresent);
                 s_uniquePresentedTotal.fetch_add(n, std::memory_order_relaxed);
                 if (s_on)
                     s_uniquePresentedN.fetch_add(n, std::memory_order_relaxed);

@@ -13,6 +13,13 @@ namespace fs = std::filesystem;
 
 namespace
 {
+// Wav_Load / Wav_Probe take UTF-8; path::string() is the ANSI code page on Windows.
+std::string Utf8(const fs::path& p)
+{
+    const std::u8string u = p.u8string();
+    return std::string(u.begin(), u.end());
+}
+
 std::string Trim(std::string s)
 {
     while (!s.empty() && std::isspace((unsigned char)s.front())) s.erase(s.begin());
@@ -259,7 +266,7 @@ MusicTrackStatus MusicManifest_Status(const fs::path& musicDir, const MusicTrack
         return st;
     }
     WavProbe probe;
-    if (!Wav_Probe(p.string(), probe))
+    if (!Wav_Probe(Utf8(p), probe))
     {
         st.kind = MusicTrackStatus::Kind::Invalid;
         st.detail = probe.error.empty() ? "Invalid WAV" : probe.error;
@@ -289,7 +296,7 @@ std::string MusicManifest_ImportWav(const fs::path& musicDir, const std::string&
 {
     error.clear();
     WavData w;
-    if (!Wav_Load(src.string(), w))
+    if (!Wav_Load(Utf8(src), w))
     {
         error = w.error.empty() ? "invalid WAV" : w.error;
         return {};
@@ -593,7 +600,7 @@ MusicTrackStatus MusicManifest_AssetStatus(const fs::path& musicDir, const Music
     }
     // Header-only — never decode PCM for list/status (Wav_Load was a per-frame UI killer).
     WavProbe probe;
-    if (!Wav_Probe(p.string(), probe))
+    if (!Wav_Probe(Utf8(p), probe))
     {
         st.kind = MusicTrackStatus::Kind::Invalid;
         st.detail = probe.error.empty() ? "Invalid WAV" : probe.error;

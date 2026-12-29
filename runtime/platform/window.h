@@ -18,7 +18,13 @@ bool Window_TakeResized();
 void Window_SetFullscreen(bool on);
 void Window_SetSize(int width, int height);
 // Writes the last windowed client size + maximized flag into config.ini (no-op while fullscreen).
+// Called on the window thread when the window closes. While the overlay exists the save is
+// handed to the render thread (Window_ServicePersist), which owns the settings UI and so
+// cannot be editing g_config at the same time.
 void Window_PersistSize();
+// Render thread, once per overlay frame before the UI is built: performs a pending
+// Window_PersistSize request.
+void Window_ServicePersist();
 // Maximize / restore the windowed game window (ignored while fullscreen).
 void Window_SetMaximized(bool on);
 // The window has the keyboard focus (keyboard/mouse input and rumble are only used then).

@@ -228,7 +228,7 @@ static uint32_t XfKeepWord(uint32_t addr)
 
 static void SanitizeXfWords(uint32_t addr, uint32_t count, uint32_t* words)
 {
-    for (uint32_t i = 0; i < count && i < 16; i++)
+    for (uint32_t i = 0; i < count; i++)
     {
         if (!XfWordBad(addr + i, words[i])) continue;
         const uint32_t bad = words[i];
@@ -294,16 +294,18 @@ static bool XfImmPayloadIdentical(uint32_t addr, uint32_t count, const uint32_t*
 
 void GX_ApplyXfImmHost(uint32_t addr, uint32_t count, const uint32_t* hostWords, bool fromTyped)
 {
-    if (!hostWords || count == 0) return;
-    uint32_t sanitized[16];
+    // Typed XF loads carry up to 64 words (gfx_direct kXfWordsMax). The sanitized copy
+    // must hold all of them: every later step reads `count` words from it.
+    constexpr uint32_t kMaxWords = 64;
+    if (!hostWords || count == 0 || count > kMaxWords) return;
+    uint32_t sanitized[kMaxWords];
     bool anyBad = false;
-    const uint32_t n = count > 16 ? 16 : count;
-    for (uint32_t i = 0; i < n; i++)
+    for (uint32_t i = 0; i < count; i++)
         if (XfWordBad(addr + i, hostWords[i])) anyBad = true;
     if (anyBad)
     {
-        std::memcpy(sanitized, hostWords, n * sizeof(uint32_t));
-        SanitizeXfWords(addr, n, sanitized);
+        std::memcpy(sanitized, hostWords, count * sizeof(uint32_t));
+        SanitizeXfWords(addr, count, sanitized);
         hostWords = sanitized;
     }
 
@@ -495,6 +497,15 @@ void GX_ExecuteIndexedXfResolved(const GfxNativeIndexedXfCmd& cmd)
     const uint32_t addr = cmd.xfAddr & 0xFFF;
     const uint32_t guestEa = cmd.guestEa;
     const uint8_t* src = PhysPtr(guestEa);
+    // Base, index and stride are guest data. A row that runs into the unmapped hole
+    // between MEM1 and MEM2 (or past MEM2) would fault; load zeros instead.
+    if (!HostBytesMapped(src, size * 4u))
+    {
+        static int warned = 0;
+        if (warned++ < 8)
+            LOG_WARN("GX: indexed XF row {:08x} ({} words) is outside guest RAM, loading zeros", guestEa, size);
+        src = nullptr;
+    }
     const bool prof = GfxNative_ProfEnabled();
     const bool applyOpt = GfxNative_IndexedXfApplyOptEnabled();
     const bool a179Ident = GfxNative_IdxXfIdentFlushSkipEnabled();
@@ -579,7 +590,7 @@ void GX_ExecuteIndexedXfResolved(const GfxNativeIndexedXfCmd& cmd)
             hostWords[i] = c.u;
         }
         for (uint32_t i = 12; i < size; i++)
-            hostWords[i] = BE32(src + 4 * i);
+            hostWords[i] = src ? BE32(src + 4 * i) : 0u;
         SanitizeXfWords(addr, size, hostWords);
         payloadChanged = NativeTransform::WriteWords(addr, size, hostWords);
         A3u_NotePlayerXfRow(addr, size);
@@ -830,7 +841,7 @@ static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList, uint64
             }
             if (dispatchOpt)
             {
-                const uint64_t noteT0 = Platform_PerfCounter();
+                const uint64_t noteT0 = freq ? Platform_PerfCounter() : 0;   // nsSince(0) is 0
                 GfxNative_NoteIndexedXfFifoBatch(b20, b28, b30, b38, inDisplayList, run / 5);
                 const uint64_t noteNs = nsSince(noteT0);
                 // Exclusive dispatch ≈ case wall − Apply − Flush − batch notes.
@@ -1345,6 +1356,11 @@ std::unique_lock<std::mutex> GX_SyncGPU()
     if (freq)
         s_syncWaitNs.fetch_add((Platform_PerfCounter() - tSync) * 1000000000ull / freq, std::memory_order_relaxed);
     return std::unique_lock<std::mutex>(s_gpuLock);
+}
+
+std::unique_lock<std::mutex> GX_TryLockGPU()
+{
+    return std::unique_lock<std::mutex>(s_gpuLock, std::try_to_lock);
 }
 
 uint64_t GX_TakeSyncWaitNs()

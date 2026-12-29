@@ -2,6 +2,7 @@
 
 #include "gx/native_render.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <unordered_map>
@@ -214,6 +215,30 @@ uint64_t NextGeneration(Kind kind, uint64_t id)
 void Invalidate(Kind kind, uint64_t id)
 {
     NextGeneration(kind, id);
+}
+
+void PruneGenerations()
+{
+    // TexImage/TexSampler/FrameOp/DrawCommand ids mix in content hashes or pointers, so a
+    // new entry is added for nearly every new texture or copy and the map grew without
+    // bound over a long session. Entries still at 1 carry no history: dropping one and
+    // registering it again gives the same generation. Bumped entries (>1) are kept so
+    // stale-handle detection still works.
+    constexpr size_t kPruneAbove = 1u << 16;
+    static size_t s_pruneAt = kPruneAbove;
+    if (s_gens.size() <= s_pruneAt) return;
+    for (auto it = s_gens.begin(); it != s_gens.end();)
+    {
+        const Kind k = it->first.kind;
+        const bool contentKind = k == Kind::TexImage || k == Kind::TexSampler || k == Kind::FrameOp ||
+                                 k == Kind::DrawCommand;
+        if (contentKind && it->second == 1)
+            it = s_gens.erase(it);
+        else
+            ++it;
+    }
+    // If most entries had to stay, wait for real growth before scanning again.
+    s_pruneAt = std::max(kPruneAbove, s_gens.size() * 2);
 }
 
 bool IsLive(const Handle& h)

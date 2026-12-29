@@ -94,7 +94,29 @@ bool ChangedSinceStart()
 
 void Hover(const std::string& text)
 {
-    if (ImGui::IsItemHovered() || ImGui::IsItemFocused()) s_help = text;
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) || ImGui::IsItemFocused()) s_help = text;
+}
+
+// In game, the running game reads the files of the mods it started with (and of texture
+// packs) when it needs them: replacing or removing them now would feed it missing or
+// mismatched data. Those changes wait for the launcher.
+constexpr const char* kInUseHelp = "The running game uses these files. Quit the game and change it from the launcher.";
+
+bool InUseByGame(SettingsHost host, const std::string& folder)
+{
+    if (host != SettingsHost::InGame) return false;
+    for (auto& m : Mods_Loaded())
+        if (m.enabled && m.forRelease && Lower(m.folder) == Lower(folder)) return true;
+    return false;
+}
+
+bool RecordInUse(SettingsHost host, const InstalledMod* rec)
+{
+    if (!rec || host != SettingsHost::InGame) return false;
+    if (!rec->textures.empty()) return true;
+    for (auto& m : rec->mods)
+        if (InUseByGame(host, m)) return true;
+    return false;
 }
 
 std::string Date(int64_t t)
@@ -443,10 +465,12 @@ bool InstalledTab(SettingsHost host)
             {
                 const GbFile* f = LatestFile(*gb);
                 std::string up = "Update" + (f->version.empty() ? std::string() : " to " + f->version);
-                ImGui::BeginDisabled(s_job != nullptr);
+                const bool inUse = RecordInUse(host, rec);
+                ImGui::BeginDisabled(s_job != nullptr || inUse);
                 if (ImGui::Button(up.c_str())) StartInstall(*gb, *f);
                 ImGui::EndDisabled();
-                Hover(std::format("{} has a new file on GameBanana ({}, {}). " BKR_TRASH("The old files go to the Recycle Bin.", "The old files are deleted."),
+                if (inUse) Hover(kInUseHelp);
+                else Hover(std::format("{} has a new file on GameBanana ({}, {}). " BKR_TRASH("The old files go to the Recycle Bin.", "The old files are deleted."),
                                   gb->name, f->name, Date(f->added)));
             }
             else
@@ -465,10 +489,12 @@ bool InstalledTab(SettingsHost host)
             ImGui::EndDisabled();
             Hover("Move down: load later.");
             ImGui::SameLine();
-            ImGui::BeginDisabled(s_job != nullptr);
+            const bool inUse = InUseByGame(host, m.folder) || RecordInUse(host, rec);
+            ImGui::BeginDisabled(s_job != nullptr || inUse);
             if (ImGui::Button("Remove")) AskRemove(m.folder, 0, m.title);
             ImGui::EndDisabled();
-            Hover(BKR_TRASH("Remove this mod (its folder goes to the Recycle Bin).", "Remove this mod (deletes its folder)."));
+            if (inUse) Hover(kInUseHelp);
+            else Hover(BKR_TRASH("Remove this mod (its folder goes to the Recycle Bin).", "Remove this mod (deletes its folder)."));
             ImGui::PopID();
         }
         ImGui::EndTable();
@@ -491,10 +517,12 @@ bool InstalledTab(SettingsHost host)
         ImGui::SameLine();
         ImGui::TextDisabled("(textures/%s)", r.textures[0].c_str());
         ImGui::SameLine();
-        ImGui::BeginDisabled(s_job != nullptr);
+        const bool inUse = RecordInUse(host, &r);
+        ImGui::BeginDisabled(s_job != nullptr || inUse);
         if (ImGui::Button("Remove")) AskRemove("", r.modId, r.name);
         ImGui::EndDisabled();
-        Hover(BKR_TRASH("Remove this texture pack (to the Recycle Bin).", "Remove this texture pack (deletes it)."));
+        if (inUse) Hover(kInUseHelp);
+        else Hover(BKR_TRASH("Remove this texture pack (to the Recycle Bin).", "Remove this texture pack (deletes it)."));
         ImGui::PopID();
     }
     if (changed) g_config.mods = Mods_Settings(s_mods);
@@ -625,23 +653,27 @@ void DrawDetails(Catalog& c, SettingsHost host)
                 ImGui::SetKeyboardFocusHere();
                 s_focusActions = false;
             }
-            ImGui::BeginDisabled(s_job != nullptr);
+            const bool inUse = RecordInUse(host, rec);
+            ImGui::BeginDisabled(s_job != nullptr || inUse);
             if (ImGui::Button(std::format("{} ({})", label, Size(f.size)).c_str()))
             {
                 if (!f.clean) s_openFlagged = true;
                 else StartInstall(*m, f);
             }
             ImGui::EndDisabled();
-            Hover(host == SettingsHost::InGame ? "Download and install it; the game then needs a restart."
-                                               : "Download and install it into the mods folder.");
+            if (inUse) Hover(kInUseHelp);
+            else Hover(host == SettingsHost::InGame ? "Download and install it; the game then needs a restart."
+                                                    : "Download and install it into the mods folder.");
             if (rec)
             {
                 ImGui::SameLine();
-                ImGui::BeginDisabled(s_job != nullptr);
+                ImGui::BeginDisabled(s_job != nullptr || inUse);
                 if (ImGui::Button("Remove")) AskRemove("", rec->modId, m->name);
-                Hover(BKR_TRASH("Remove everything this mod installed (to the Recycle Bin).", "Remove everything this mod installed (deletes it)."));
+                if (inUse) Hover(kInUseHelp);
+                else Hover(BKR_TRASH("Remove everything this mod installed (to the Recycle Bin).", "Remove everything this mod installed (deletes it)."));
                 ImGui::EndDisabled();
             }
+            if (inUse) ImGui::TextDisabled("In use by the running game: quit and change it from the launcher.");
             if (!f.clean) ImGui::TextColored(ImVec4(0.9f, 0.6f, 0.3f, 1), "GameBanana's file check flagged this file.");
             if (s_openFlagged)
             {
@@ -841,8 +873,13 @@ bool ModsUI_Draw(SettingsHost host, const char*& help)
         if (ImGui::Button("Remove"))
         {
             std::string msg;
-            s_lastOk = s_removeModId ? ModInstall_Remove(Targets(), s_removeModId, msg)
-                                     : ModInstall_RemoveFolder(Targets(), s_removeFolder, msg);
+            InstallTargets t = Targets();
+            // a mod in another mods root (game/mods, ...) is removed there, not in the main one
+            if (!s_removeModId)
+                for (auto& m : s_mods)
+                    if (m.folder == s_removeFolder && !m.dir.empty()) t.modsDir = m.dir.parent_path();
+            s_lastOk = s_removeModId ? ModInstall_Remove(t, s_removeModId, msg)
+                                     : ModInstall_RemoveFolder(t, s_removeFolder, msg);
             s_lastMessage = msg;
             Scan();
             g_config.mods = Mods_Settings(s_mods);
@@ -862,6 +899,15 @@ void ModsUI_SetRelease(const std::string& gameId, const std::string& dataDir)
     s_release = gameId;
     s_dataDir = dataDir;
     Scan();
+}
+
+bool ModsUI_Busy()
+{
+    // a finished job waits for the Mods tab to pick up its result: not busy any more
+    std::shared_ptr<Job> job = s_job;
+    if (!job) return false;
+    std::lock_guard lk(job->mutex);
+    return job->running;
 }
 
 std::vector<std::string> ModsUI_ActiveMods()

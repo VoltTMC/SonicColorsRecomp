@@ -97,6 +97,9 @@ uint64_t NextGeneration(Kind kind, uint64_t id);
 uint64_t CurrentGeneration(Kind kind, uint64_t id);
 void Invalidate(Kind kind, uint64_t id); // bump generation; old handles become stale
 bool IsLive(const Handle& h);
+// Drop never-invalidated (generation 1) entries for content-hashed ids once the registry
+// gets large. Re-registering such an id yields 1 again, so held handles stay valid.
+void PruneGenerations();
 
 // ---------------------------------------------------------------------------
 // Fence-aware retirement model (A5q rules; used by unit tests / bookkeeping)

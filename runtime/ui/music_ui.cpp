@@ -120,6 +120,17 @@ std::mutex s_exportMu;
 std::string s_exportStatus;
 std::string s_lastExportPath;
 
+// Status from worker threads: s_statusMsg is the UI thread's alone, so workers leave their
+// message here and MusicUI_Draw moves it over.
+std::mutex s_workerStatusMu;
+std::string s_workerStatus;
+
+void PostStatus(std::string msg)
+{
+    std::lock_guard lk(s_workerStatusMu);
+    s_workerStatus = std::move(msg);
+}
+
 void Hover(const char* t)
 {
     if (ImGui::IsItemHovered() || ImGui::IsItemFocused()) s_help = t;
@@ -391,7 +402,9 @@ bool StartPreviewWav(const fs::path& path, PreviewKind kind, const std::string& 
 {
     StopPreview();
     WavData w;
-    if (!Wav_Load(path.string(), w))
+    // UTF-8 (Wav_Load opens UTF-8 paths; path.string() is the ANSI code page on Windows).
+    const auto u8 = path.u8string();
+    if (!Wav_Load(std::string(u8.begin(), u8.end()), w))
     {
         s_statusMsg = "Preview failed: " + w.error;
         return false;
@@ -671,7 +684,11 @@ void StartPrepareAsync()
         std::lock_guard lk(s_prepMu);
         s_prepLog.clear();
     }
-    std::thread([] {
+    // the mappings as they are now: the UI thread keeps changing s_assets while this runs
+    std::vector<MusicAssetMapping> clean;
+    for (auto& a : s_assets)
+        if (!a.path.empty() && !a.source.empty()) clean.push_back(a);
+    std::thread([clean = std::move(clean)] {
         const fs::path tool = FindMusicAssetTool();
         const fs::path musicDir = MusicDir();
         const fs::path manifest = MusicManifest_Path(musicDir);
@@ -689,9 +706,6 @@ void StartPrepareAsync()
         {
             // Persist in-memory mappings before prepare so Windows/Linux both see manifest.toml.
             std::string saveErr;
-            std::vector<MusicAssetMapping> clean;
-            for (auto& a : s_assets)
-                if (!a.path.empty() && !a.source.empty()) clean.push_back(a);
             if (clean.empty())
                 log = "No replacements assigned yet — use Assign Replacement before Prepare.";
             else if (!MusicManifest_SaveAssets(manifest, clean, saveErr))
@@ -729,7 +743,7 @@ void StartPrepareAsync()
         {
             std::lock_guard lk(s_prepMu);
             s_prepLog = std::move(log);
-            s_statusMsg = prepared ? "Prepare succeeded" : s_prepLog;
+            PostStatus(prepared ? "Prepare succeeded" : s_prepLog);
         }
         RefreshCacheSummary();
         s_prepRunning = false;
@@ -986,14 +1000,14 @@ void RequestExportOriginal(const MusicCatalogAsset& asset)
         {
             s_exportStatus = "Exported: " + dest.string();
             s_lastExportPath = dest.string();
-            s_statusMsg = s_exportStatus;
+            PostStatus(s_exportStatus);
         }
         else
         {
             std::ifstream er(outErr);
             std::string es((std::istreambuf_iterator<char>(er)), std::istreambuf_iterator<char>());
             s_exportStatus = "Export failed: " + (es.empty() ? js.substr(0, 200) : es.substr(0, 200));
-            s_statusMsg = s_exportStatus;
+            PostStatus(s_exportStatus);
         }
         s_exportRunning = false;
     }).detach();
@@ -1138,6 +1152,11 @@ void MusicUI_Draw(SettingsHost host, const char*& help)
 {
     if (!s_loaded) Reload();
     s_help.clear();
+    {
+        std::lock_guard lk(s_workerStatusMu);
+        if (!s_workerStatus.empty()) s_statusMsg = std::move(s_workerStatus);
+        s_workerStatus.clear();
+    }
 #ifndef _WIN32
     PumpPreview();
 #endif

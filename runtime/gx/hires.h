@@ -9,7 +9,10 @@ struct ID3D11ShaderResourceView;
 // anywhere under <pack dir>/<game ID> (the layout of Dolphin's Load/Textures), e.g. SNCP8P or SNC;
 // packs in another release's folder (SNCE8P, SNCJ8P) load too, after the installed release's.
 void HiRes_Init(const std::string& configuredDir);
-bool HiRes_Enabled();
+bool HiRes_Enabled();   // a pack was found and replacements are switched on
+// Switches replacements on or off while the game runs. Render thread. Loaded ones are kept
+// (and age out as usual), so switching back soon is immediate. HiRes_Init switches them on.
+void HiRes_SetActive(bool on);
 size_t HiRes_LoadedCount();
 // Drop HD replacements unused for a long time / over a hard cap (VRAM bound on long sessions).
 // The renderer's frame number, stamped on each replacement texture as it is used.

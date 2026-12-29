@@ -35,6 +35,7 @@ struct LoadedTex
 };
 static std::unordered_map<std::string, LoadedTex> s_loaded;
 static uint32_t s_hiresFrame = 1;
+static bool s_active = false;   // render thread
 
 namespace
 {
@@ -354,6 +355,7 @@ void HiRes_EvictBefore(uint32_t cutoff)
 
 void HiRes_Init(const std::string& configuredDir)
 {
+    s_active = true;
     std::vector<fs::path> roots;
     if (!configuredDir.empty())
         roots.push_back(configuredDir);
@@ -384,7 +386,8 @@ void HiRes_Init(const std::string& configuredDir)
     LOG_INFO("texture pack: {} replacement textures", s_files.size());
 }
 
-bool HiRes_Enabled() { return !s_files.empty(); }
+bool HiRes_Enabled() { return s_active && !s_files.empty(); }
+void HiRes_SetActive(bool on) { s_active = on; }
 
 // Dolphin's texture names for this texture: [0] exact, [1] palette wildcard (CI only).
 static void MakeNames(const uint8_t* data, uint32_t dataSize, const uint8_t* tlut, uint32_t tlutSize, uint32_t fmt, uint32_t w, uint32_t h,

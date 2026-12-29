@@ -49,6 +49,7 @@ static void CloseSock(SockT s) { close(s); }
 #include "../log.h"
 #include "../perf.h"
 
+#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -69,10 +70,14 @@ namespace {
 
 static_assert(std::endian::native == std::endian::little, "packet layout assumes little-endian hosts");
 
-constexpr uint16_t kProtoVersion = 6;   // 6: player colour in the state packet   // 2: bone pose packets; 3: drawn-model packets; 4: split bones
+constexpr uint16_t kProtoVersion = 7;   // 7: session key + reject packet   // 6: player colour in the state packet   // 2: bone pose packets; 3: drawn-model packets; 4: split bones
 constexpr uint8_t kPktState = 1;
 constexpr uint8_t kPktPose = 2;
 constexpr uint8_t kPktModels = 3;
+constexpr uint8_t kPktReject = 4;   // host → refused player: why (kReject*)
+constexpr uint8_t kRejectPassword = 1;
+constexpr uint8_t kRejectFull = 2;
+constexpr size_t kMaxClients = 8;   // players besides the host (= puppets drawn, 8)
 constexpr uint8_t kFlagPlayerValid = 1;
 constexpr int kSendHz = 30;
 constexpr int64_t kTimeoutMs = 5000;
@@ -93,9 +98,18 @@ struct StatePkt
     float pos[3];
     float rot[9];         // rows of the body world matrix (orientation only)
     uint32_t color;       // chosen colour 0xRRGGBB | kColorSet; 0: automatic (from the id)
+    uint32_t key;         // session password hash (FNV-1a), 0 = no password
+};
+struct RejectPkt
+{
+    char magic[4];
+    uint16_t version;
+    uint8_t type;         // kPktReject
+    uint8_t reason;
 };
 #pragma pack(pop)
-static_assert(sizeof(StatePkt) == 104);
+static_assert(sizeof(StatePkt) == 108);
+static_assert(sizeof(RejectPkt) == 8);
 constexpr uint32_t kColorSet = 0x01000000u;
 
 // Bone pose (see netplay_internal.h NetBonePose), split so each packet fits one MTU:
@@ -188,9 +202,10 @@ struct Remote
     uint32_t lost = 0;    // seq gaps
 };
 
-struct Client   // host side: where to relay to
+struct Client   // host side: an admitted player (where to relay to)
 {
     sockaddr_in addr{};
+    uint32_t playerId = 0;   // the only id accepted from this address
     int64_t lastMs = 0;
 };
 
@@ -213,6 +228,7 @@ std::string s_hostName;
 int s_port = 27020;
 std::string s_name;
 uint32_t s_color = 0;   // chosen 0xRRGGBB | kColorSet, 0: automatic
+uint32_t s_key = 0;     // session password hash, 0: none
 bool s_markSelf = false;   // SCR_NET_MARK_SELF=1: also mark the local player (alignment test)
 
 void ResolveSettings()
@@ -235,6 +251,21 @@ void ResolveSettings()
             char* end = nullptr;
             const unsigned long v = std::strtoul(c.c_str(), &end, 16);
             if (!c.empty() && c != "auto" && end && !*end) s_color = 0x01000000u | (uint32_t)(v & 0xFFFFFF);
+        }
+        {
+            // Not encryption: keeps people who don't know the password out of the session.
+            // Trimmed like config.ini values, so the variable and the file agree.
+            std::string pw = EnvOr("SCR_NET_PASSWORD", g_config.netPassword);
+            const auto sp = [](char ch) { return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n'; };
+            while (!pw.empty() && sp(pw.back())) pw.pop_back();
+            pw.erase(0, std::find_if_not(pw.begin(), pw.end(), sp) - pw.begin());
+            s_key = 0;
+            if (!pw.empty())
+            {
+                uint32_t h = 2166136261u;
+                for (unsigned char ch : pw) h = (h ^ ch) * 16777619u;
+                s_key = h ? h : 1;
+            }
         }
         // "host:port" in the address wins over the port setting when joining.
         if (auto c = s_hostName.rfind(':'); c != std::string::npos)
@@ -273,7 +304,22 @@ ModelsPkt s_localModels{};
 bool s_haveLocalModels = false;
 std::map<uint32_t, Remote> s_remotes;
 std::string s_status = "starting";
+// Join: the host's address, and when a packet from it last arrived (0: never), so the panel
+// says "connecting" until the host really answers.
+std::string s_hostLabel;
+int64_t s_hostHeardMs = 0;
+// A packet from a different protocol version (another build): its version and when.
+uint16_t s_otherVersion = 0;
+int64_t s_otherVersionMs = 0;
+// Join: the host refused us (kReject*) and when; host: the last refusal it sent.
+uint8_t s_rejected = 0;
+int64_t s_rejectedMs = 0;
 uint32_t s_clientCount = 0; // host: connected clients
+
+const char* RejectText(uint8_t reason)
+{
+    return reason == kRejectPassword ? "wrong password" : reason == kRejectFull ? "the session is full" : "refused";
+}
 
 bool GuestPtrOk(uint32_t ea)
 {
@@ -358,6 +404,30 @@ std::string FixedStr(const char (&src)[16])
     return std::string(src, strnlen(src, sizeof(src)));
 }
 
+// Received pose checks: finite, a position inside any level, a rotation of unit-sized rows.
+bool PoseSane(const StatePkt& p)
+{
+    for (float v : p.pos)
+        if (!std::isfinite(v) || std::fabs(v) > 1e7f) return false;
+    for (float v : p.rot)
+        if (!std::isfinite(v) || std::fabs(v) > 2.0f) return false;
+    return true;
+}
+
+// Half floats with exponent 31 are inf / NaN (ToHalf clamps finite values below that).
+// (void*: the arrays are members of packed structs.)
+bool HalvesFinite(const void* halves, size_t n)
+{
+    const uint8_t* b = static_cast<const uint8_t*>(halves);
+    for (size_t i = 0; i < n; i++)
+    {
+        uint16_t h;
+        std::memcpy(&h, b + 2 * i, 2);
+        if ((h & 0x7C00u) == 0x7C00u) return false;
+    }
+    return true;
+}
+
 // --- network thread -----------------------------------------------------------
 std::atomic<bool> s_started{ false };
 
@@ -430,11 +500,16 @@ void NetThread()
         freeaddrinfo(res);
         char ip[INET_ADDRSTRLEN]{};
         inet_ntop(AF_INET, &hostAddr.sin_addr, ip, sizeof(ip));
-        SetStatus(std::format("joined {}:{}", ip, s_port));
+        {
+            std::lock_guard lk(s_mu);
+            s_hostLabel = std::format("{}:{}", ip, s_port);
+            s_status = "connecting to " + s_hostLabel;
+        }
         LOG_INFO("[NET] joining {}:{} as '{}' (id {:08x})", ip, s_port, s_name, s_playerId);
     }
 
     std::vector<Client> clients;
+    std::vector<Client> rejects;   // refused addresses (rate-limits the reject replies)
     uint32_t seq = 0;
     const int64_t sendEveryMs = 1000 / kSendHz;
     int64_t nextSend = NowMs();
@@ -467,10 +542,103 @@ void NetThread()
             if (n < 8 || std::memcmp(raw, "SCRN", 4) != 0) continue;
             uint16_t version;
             std::memcpy(&version, raw + 4, 2);
-            if (version != kProtoVersion) continue;
+            if (version != kProtoVersion)
+            {
+                // Another build: dropped, but say so (otherwise the player just never appears).
+                std::lock_guard lk(s_mu);
+                if (version != s_otherVersion || now - s_otherVersionMs > 60000)
+                {
+                    char ip[INET_ADDRSTRLEN]{};
+                    inet_ntop(AF_INET, &from.sin_addr, ip, sizeof(ip));
+                    LOG_WARN("[NET] {} uses a different version of the game (netplay protocol {}, this build {}); "
+                             "ignored. Everyone needs the same build.", ip, version, kProtoVersion);
+                }
+                s_otherVersion = version;
+                s_otherVersionMs = now;
+                continue;
+            }
             const uint8_t type = raw[6];
-            uint32_t senderId = 0;
-            std::string senderName;
+            uint32_t pktId = 0;   // every packet type but the 8-byte reject has the sender's id at +8
+            if (n >= 12) std::memcpy(&pktId, raw + 8, 4);
+            if (s_mode == Mode::Join)
+            {
+                // Everything comes through the host: drop packets from anyone else.
+                if (!SameAddr(from, hostAddr)) continue;
+                std::lock_guard lk(s_mu);
+                s_hostHeardMs = now;
+                if (type == kPktReject)
+                {
+                    if (n == (int)sizeof(RejectPkt))
+                    {
+                        if (s_rejected != raw[7])
+                            LOG_WARN("[NET] the host refused to let us join: {}", RejectText(raw[7]));
+                        s_rejected = raw[7];
+                        s_rejectedMs = now;
+                    }
+                    continue;
+                }
+                s_rejected = 0;
+            }
+            else
+            {
+                // Host: only admitted players are processed and relayed, each locked to the
+                // player id it joined with. A new address must join with a state packet
+                // carrying the session password.
+                Client* cl = nullptr;
+                for (auto& c : clients)
+                    if (SameAddr(c.addr, from)) cl = &c;
+                if (!cl)
+                {
+                    if (type != kPktState || n != (int)sizeof(StatePkt)) continue;
+                    StatePkt j{};
+                    std::memcpy(&j, raw, sizeof(j));
+                    const bool idTaken = j.playerId == s_playerId ||
+                                         std::any_of(clients.begin(), clients.end(),
+                                                     [&](const Client& c) { return c.playerId == j.playerId; });
+                    if (idTaken) continue;   // impersonating someone in the session
+                    const uint8_t reason = j.key != s_key ? kRejectPassword
+                                           : clients.size() >= kMaxClients ? kRejectFull : 0;
+                    if (reason)
+                    {
+                        char ip[INET_ADDRSTRLEN]{};
+                        inet_ntop(AF_INET, &from.sin_addr, ip, sizeof(ip));
+                        bool told = false;
+                        for (auto& rj : rejects)
+                            if (SameAddr(rj.addr, from))
+                            {
+                                told = now - rj.lastMs < 1000;   // at most once a second each
+                                if (!told) rj.lastMs = now;
+                            }
+                        if (!told)
+                        {
+                            if (std::none_of(rejects.begin(), rejects.end(),
+                                             [&](const Client& c) { return SameAddr(c.addr, from); }))
+                            {
+                                if (rejects.size() >= 64) rejects.erase(rejects.begin());
+                                rejects.push_back({ from, 0, now });
+                                LOG_INFO("[NET] refused {}:{} ('{}'): {}", ip, ntohs(from.sin_port), FixedStr(j.name),
+                                         RejectText(reason));
+                            }
+                            RejectPkt rp{};
+                            std::memcpy(rp.magic, "SCRN", 4);
+                            rp.version = kProtoVersion;
+                            rp.type = kPktReject;
+                            rp.reason = reason;
+                            sendto(sock, (const char*)&rp, (int)sizeof(rp), 0, (const sockaddr*)&from, sizeof(from));
+                        }
+                        continue;
+                    }
+                    clients.push_back({ from, j.playerId, now });
+                    std::erase_if(rejects, [&](const Client& c) { return SameAddr(c.addr, from); });
+                    char ip[INET_ADDRSTRLEN]{};
+                    inet_ntop(AF_INET, &from.sin_addr, ip, sizeof(ip));
+                    LOG_INFO("[NET] client {}:{} joined ('{}', id {:08x})", ip, ntohs(from.sin_port), FixedStr(j.name),
+                             j.playerId);
+                    cl = &clients.back();
+                }
+                if (pktId != cl->playerId) continue;
+                cl->lastMs = now;
+            }
             if (type == kPktState)
             {
                 StatePkt p{};
@@ -479,8 +647,9 @@ void NetThread()
                 if (p.playerId == s_playerId) continue;
                 p.name[15] = 0;
                 p.stage[15] = 0;
-                senderId = p.playerId;
-                senderName = FixedStr(p.name);
+                // Senders only mark finite poses valid; anything else is a hostile or broken
+                // peer, and one NaN would stick in the puppet's smoothing.
+                if ((p.flags & kFlagPlayerValid) && !PoseSane(p)) p.flags &= (uint8_t)~kFlagPlayerValid;
                 std::lock_guard lk(s_mu);
                 Remote& r = s_remotes[p.playerId];
                 if (r.received && p.seq > r.pkt.seq + 1) r.lost += p.seq - r.pkt.seq - 1;
@@ -495,9 +664,9 @@ void NetThread()
                 if (n < kPoseHeader) continue;
                 std::memcpy(&p, raw, std::min<size_t>((size_t)n, sizeof(p)));
                 if (p.count > kBonesPerPacket || n != kPoseHeader + p.count * 24 || p.playerId == s_playerId ||
-                    p.total > kNetMaxBones || p.first + p.count > p.total)
+                    p.total > kNetMaxBones || p.first + p.count > p.total ||
+                    !HalvesFinite(p.half, (size_t)p.count * 12))
                     continue;
-                senderId = p.playerId;
                 std::lock_guard lk(s_mu);
                 auto it = s_remotes.find(p.playerId);
                 if (it == s_remotes.end()) continue;   // state packet first
@@ -518,7 +687,9 @@ void NetThread()
                 if (n < kModelsHeader) continue;
                 std::memcpy(&p, raw, std::min<size_t>((size_t)n, sizeof(p)));
                 if (p.count > kNetMaxDrawn || n != kModelsHeader + p.count * kModelsEntry || p.playerId == s_playerId) continue;
-                senderId = p.playerId;
+                bool finite = true;
+                for (int i = 0; i < p.count; i++) finite &= HalvesFinite(p.e[i].rel, 12);
+                if (!finite) continue;
                 std::lock_guard lk(s_mu);
                 auto it = s_remotes.find(p.playerId);
                 if (it == s_remotes.end()) continue;
@@ -533,22 +704,10 @@ void NetThread()
             }
             else
                 continue;
-            if (s_mode == Mode::Host)
-            {
-                bool known = false;
+            if (s_mode == Mode::Host)   // relay an admitted player's packet to the others
                 for (auto& c : clients)
-                {
-                    if (SameAddr(c.addr, from)) { c.lastMs = now; known = true; }
-                    else sendto(sock, (const char*)raw, n, 0, (const sockaddr*)&c.addr, sizeof(c.addr));   // relay
-                }
-                if (!known && type == kPktState)
-                {
-                    clients.push_back({ from, now });
-                    char ip[INET_ADDRSTRLEN]{};
-                    inet_ntop(AF_INET, &from.sin_addr, ip, sizeof(ip));
-                    LOG_INFO("[NET] client {}:{} joined ('{}', id {:08x})", ip, ntohs(from.sin_port), senderName, senderId);
-                }
-            }
+                    if (!SameAddr(c.addr, from))
+                        sendto(sock, (const char*)raw, n, 0, (const sockaddr*)&c.addr, sizeof(c.addr));
         }
 
         // Expire silent players / clients.
@@ -564,6 +723,7 @@ void NetThread()
                 else ++it;
             }
             std::erase_if(clients, [&](const Client& c) { return now - c.lastMs > kTimeoutMs; });
+            std::erase_if(rejects, [&](const Client& c) { return now - c.lastMs > 60000; });
             s_clientCount = (uint32_t)clients.size();
         }
 
@@ -717,6 +877,7 @@ void Netplay_OnSimFrameEnd()
     p.type = kPktState;
     p.playerId = s_playerId;
     p.color = s_color;
+    p.key = s_key;
     p.simFrame = (uint32_t)frame;
     CopyStr(p.name, s_name);
     const char* stage = MusicMod_CurrentStage();
@@ -767,6 +928,7 @@ void Netplay_OnSimFrameEnd()
     PoseMtx3x4 view{};
     bool viewOk = false;
     uint16_t viewNodes = 0;
+    uint32_t sonicScn = 0;   // this frame's Sonic model (0: not found this frame)
     if (s_bestScn)
     {
         const uint32_t scn = s_bestScn;
@@ -779,6 +941,7 @@ void Netplay_OnSimFrameEnd()
         {
             viewOk = true;
             s_viewScn = scn;
+            sonicScn = scn;
         }
     }
     s_bestScn = 0;
@@ -845,7 +1008,9 @@ void Netplay_OnSimFrameEnd()
             t.bones = r.bones;
         }
     lk.unlock();
-    NetPuppet_OnFrame(viewOk ? s_viewScn : 0, valid ? body : 0, targets, nTargets);
+    // Only a model found this frame: s_viewScn can be an older one (the camera may come from
+    // the draw hook instead), freed by a respawn.
+    NetPuppet_OnFrame(sonicScn, valid ? body : 0, targets, nTargets);
 
     // Our bones and drawn models for the next send.
     static NetBonePose bones;
@@ -893,6 +1058,8 @@ void Netplay_OnCalcWorld(uint32_t scn)
     if ((scn & 3) || !GuestPtrOk(scn + 0x100)) return;
     const uint16_t n = Read16(scn + 0x102);
     if (n < 32 || n > 256) return;   // skinned, character-sized (Sonic: 193 in TR1)
+    // A skinned enemy (Egg Pawn) at the player's feet would otherwise qualify too.
+    if (!NetPuppet_IsCharacterModel(scn)) return;
     const uint32_t world = Read32(scn + 0xEC);
     if (!GuestPtrOk(world) || !GuestPtrOk(Read32(scn + 0xF4))) return;
     float d2 = 0;
@@ -987,9 +1154,24 @@ std::vector<std::string> Netplay_OverlayLines()
     if (!Netplay_Enabled()) return out;
     const int64_t now = NowMs();
     std::lock_guard lk(s_mu);
-    out.push_back(s_mode == Mode::Host
-                      ? std::format("Netplay: {} · {} client(s)", s_status, s_clientCount)
-                      : std::format("Netplay: {}", s_status));
+    if (s_mode == Mode::Host)
+        out.push_back(std::format("Netplay: {} · {} client(s)", s_status, s_clientCount));
+    else if (s_hostLabel.empty())
+        out.push_back(std::format("Netplay: {}", s_status));   // a setup error
+    else if (s_rejected && now - s_rejectedMs < kTimeoutMs)
+        out.push_back(std::format("Netplay: the host {} refused to let you join: {}{}", s_hostLabel,
+                                  RejectText(s_rejected), s_rejected == kRejectPassword ? " (Settings → Online)" : ""));
+    else if (!s_hostHeardMs)
+        out.push_back(std::format("Netplay: connecting to {} (no answer from the host yet)", s_hostLabel));
+    else if (now - s_hostHeardMs > kTimeoutMs)
+        out.push_back(std::format("Netplay: lost the host {} (no answer for {} s)", s_hostLabel,
+                                  (now - s_hostHeardMs) / 1000));
+    else
+        out.push_back(std::format("Netplay: connected to {}", s_hostLabel));
+    if (s_otherVersionMs && now - s_otherVersionMs < 10000)
+        out.push_back(std::format("A player with a different version of the game is trying to connect "
+                                  "(netplay {}, yours {}): everyone needs the same build.",
+                                  s_otherVersion, kProtoVersion));
 
     auto describe = [](const StatePkt& p) {
         const std::string stage = FixedStr(p.stage);

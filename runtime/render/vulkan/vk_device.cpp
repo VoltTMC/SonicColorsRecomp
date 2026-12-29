@@ -12,6 +12,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <filesystem>
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -1107,6 +1108,8 @@ void Vk_SetSwapchainRecreateHook(void (*fn)()) { s_swapchainRecreateHook = fn; }
 bool Vk_SamplerAnisotropyEnabled() { return s_samplerAnisotropy; }
 float Vk_MaxSamplerAnisotropy() { return s_maxSamplerAnisotropy; }
 
+static std::atomic<bool> s_vsyncRecreatePending{ false };
+
 bool Vk_SetPresentVsync(bool vsync, std::string& error)
 {
     if (!s_device)
@@ -1117,7 +1120,11 @@ bool Vk_SetPresentVsync(bool vsync, std::string& error)
     if (s_vsync == vsync) return true;
     s_vsync = vsync;
     s_allowTearing = !vsync;
-    return Vk_RecreateSwapchain(error);
+    // Defer the recreate to the next Vk_AcquireImage. The settings UI calls this from the
+    // overlay while VkGx_PresentXfb is between acquire and present; destroying the
+    // swapchain there would pull the acquired image out from under that present.
+    s_vsyncRecreatePending = true;
+    return true;
 }
 
 bool Vk_PresentClear(float r, float g, float b, float a, std::string& error)
@@ -1239,6 +1246,11 @@ bool Vk_AcquireImage(uint32_t& imageIndex, std::string& error)
         error = "Vulkan not ready";
         return false;
     }
+    // Apply a vsync change made since the last frame, now that no image is held.
+    if (s_vsyncRecreatePending.exchange(false))
+    {
+        if (!Vk_RecreateSwapchain(error)) return false;
+    }
     // A7w: D3D11 Video_Present polled Window_TakeResized every frame; Vulkan must too.
     // NVIDIA Wayland often returns SUCCESS (not OUT_OF_DATE) with a stale extent.
     if (!Vk_SyncSwapchainToWindow(error)) return false;
@@ -1273,7 +1285,8 @@ bool Vk_AcquireImage(uint32_t& imageIndex, std::string& error)
         error = "vkAcquireNextImageKHR failed (" + std::to_string((int)ar) + ") serial=" + std::to_string(s_presentSerial);
         return false;
     }
-    pfn_vkResetFences(s_device, 1, &s_inFlight[fi]);
+    // The in-flight fence is reset in Vk_SubmitPresent right before the submit: a caller
+    // that bails out between acquire and submit must not leave it unsignaled forever.
     return true;
 }
 
@@ -1314,9 +1327,20 @@ bool Vk_SubmitPresent(VkCommandBuffer cmd, uint32_t imageIndex, std::string& err
     si.signalSemaphoreCount = 1;
     si.pSignalSemaphores = &s_renderFinished[imageIndex];
     {
+        pfn_vkResetFences(s_device, 1, &s_inFlight[fi]);
         VkResult sr = pfn_vkQueueSubmit(s_queue, 1, &si, s_inFlight[fi]);
         if (sr != VK_SUCCESS)
         {
+            // A failed submit leaves the fence reset. Swap in a signaled one so the next
+            // acquire's wait on this slot does not hang.
+            VkFenceCreateInfo fci{ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+            fci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+            VkFence nf = VK_NULL_HANDLE;
+            if (pfn_vkCreateFence(s_device, &fci, nullptr, &nf) == VK_SUCCESS)
+            {
+                pfn_vkDestroyFence(s_device, s_inFlight[fi], nullptr);
+                s_inFlight[fi] = nf;
+            }
             if (Vk_NoteDeviceLost(sr, "Vk_SubmitPresent"))
                 LOG_ERROR("VK_ERROR_DEVICE_LOST first: Vk_SubmitPresent serial={} syncFrame={}",
                           s_presentSerial, fi);

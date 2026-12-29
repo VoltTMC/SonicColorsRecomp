@@ -99,6 +99,21 @@ static void SetFullscreen(HWND hwnd, bool on)
     }
 }
 
+// Key messages report Shift/Ctrl/Alt as VK_SHIFT/VK_CONTROL/VK_MENU, but the bindable keys
+// are the left/right codes (LSHIFT, RCTRL, ...). Translate so their edges latch too.
+static int SidedVk(WPARAM wp, LPARAM lp)
+{
+    const UINT scan = (UINT)((lp >> 16) & 0xFF);
+    const bool extended = (lp & (1 << 24)) != 0;
+    switch (wp)
+    {
+    case VK_SHIFT: return (int)MapVirtualKeyW(scan, MAPVK_VSC_TO_VK_EX);   // left/right by scan code
+    case VK_CONTROL: return extended ? VK_RCONTROL : VK_LCONTROL;
+    case VK_MENU: return extended ? VK_RMENU : VK_LMENU;
+    default: return (int)wp;
+    }
+}
+
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     if (Overlay_WndProc(hwnd, msg, wp, lp)) return 0;   // the settings overlay has the input
@@ -154,20 +169,34 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             SetWindowPos(hwnd, nullptr, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER);
         }
         return 0;
-    case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
+        // Alt+Enter toggles fullscreen. Handled here, without latching Enter, so it does not
+        // also press the game's Enter binding (Start).
+        if (wp == VK_RETURN)
+        {
+            if (!(lp & (1u << 30)))
+            {
+                SetFullscreen(hwnd, !s_fullscreen);
+                g_config.fullscreen = s_fullscreen;
+            }
+            return 0;
+        }
+        // with the overlay open these only pass through for Alt+F4 (platform/win32/ui.cpp)
+        if (!(lp & (1u << 30)) && !Overlay_IsOpen()) InputEdges_KeyDown(SidedVk(wp, lp));
+        break;
+    case WM_KEYDOWN:
         // Bit 30 set ⇒ was already down (auto-repeat). Only latch true edges.
         if (!(lp & (1u << 30)))
         {
-            if (msg == WM_KEYDOWN && GfxDiag::OnKeyDown((int)wp)) return 0;   // SCR_GFX_DIAG_KEYS=1 only
-            InputEdges_KeyDown((int)wp);
+            if (GfxDiag::OnKeyDown((int)wp)) return 0;   // SCR_GFX_DIAG_KEYS=1 only
+            InputEdges_KeyDown(SidedVk(wp, lp));
         }
-        if (msg == WM_KEYDOWN)
         {
             const int vkFs = Config_HotkeyVk(g_config.hotkeyFullscreen, VK_F11);
             const int vkSet = Config_HotkeyVk(g_config.hotkeySettings, VK_F1);
             const int vkShot = Config_HotkeyVk(g_config.hotkeyScreenshot, VK_F12);
-            if ((int)wp == vkFs || (wp == VK_RETURN && (GetKeyState(VK_MENU) & 0x8000)))
+            const int vkTex = Config_HotkeyVk(g_config.hotkeyTextures, VK_F2);
+            if ((int)wp == vkFs)
             {
                 SetFullscreen(hwnd, !s_fullscreen);
                 g_config.fullscreen = s_fullscreen;
@@ -179,16 +208,19 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 extern void Renderer_RequestScreenshot();
                 Renderer_RequestScreenshot();
             }
-        }
-        else if (wp == VK_RETURN)
-        {
-            SendMessageW(hwnd, WM_KEYDOWN, VK_RETURN, lp);
-            return 0;
+            else if ((int)wp == vkTex && !(lp & (1u << 30)))
+                g_config.texturePack = !g_config.texturePack;   // the renderer picks it up next frame
         }
         break;
     case WM_KEYUP:
     case WM_SYSKEYUP:
-        InputEdges_KeyUp((int)wp);
+        InputEdges_KeyUp(SidedVk(wp, lp));
+        break;
+    case WM_SYSCOMMAND:
+        // Releasing Alt or F10 alone enters the window-menu mode, which then eats keys
+        // (Space, Enter, arrows) the player has bound. Both are bindable, so ignore that
+        // keyboard menu activation; Alt+Space (lp = ' ') still opens the window menu.
+        if ((wp & 0xFFF0) == SC_KEYMENU && lp == 0) return 0;
         break;
     case WM_LBUTTONDOWN: InputEdges_KeyDown(VK_LBUTTON); break;
     case WM_LBUTTONUP:   InputEdges_KeyUp(VK_LBUTTON); break;
@@ -280,22 +312,58 @@ bool Window_TakeResized() { return s_resized.exchange(false); }
 void Window_SetFullscreen(bool on) { if (s_hwnd) PostMessageW(s_hwnd, WM_APP_FULLSCREEN, on ? 1 : 0, 0); }
 void Window_SetSize(int w, int h) { if (s_hwnd) PostMessageW(s_hwnd, WM_APP_WINDOWSIZE, (WPARAM)w, (LPARAM)h); }
 
-void Window_PersistSize()
+// Window size saving. The window thread must not run Config_Save itself while the overlay
+// exists: the settings UI edits g_config (strings included) on the render thread, and
+// Config_Save copies all of it. The window thread snapshots the size and the render thread
+// writes it (Window_ServicePersist); the window thread waits, since it exits right after.
+struct PersistSnapshot { int w, h; bool maximized, fullscreen; };
+static PersistSnapshot s_persistSnap{};
+static std::atomic<int> s_persistState{ 0 };   // 0 idle, 1 requested, 2 saving, 3 done
+
+static void PersistSizeNow(const PersistSnapshot& snap)
 {
     bool dirty = false;
-    if (s_lastWindowedW >= 320 && s_lastWindowedH >= 240 &&
-        (g_config.windowWidth != s_lastWindowedW || g_config.windowHeight != s_lastWindowedH))
+    if (snap.w >= 320 && snap.h >= 240 && (g_config.windowWidth != snap.w || g_config.windowHeight != snap.h))
     {
-        g_config.windowWidth = s_lastWindowedW;
-        g_config.windowHeight = s_lastWindowedH;
+        g_config.windowWidth = snap.w;
+        g_config.windowHeight = snap.h;
         dirty = true;
     }
-    if (!s_fullscreen && g_config.windowMaximized != s_maximized)
+    if (!snap.fullscreen && g_config.windowMaximized != snap.maximized)
     {
-        g_config.windowMaximized = s_maximized;
+        g_config.windowMaximized = snap.maximized;
         dirty = true;
     }
     if (dirty) Config_Save();
+}
+
+void Window_PersistSize()
+{
+    s_persistSnap = { s_lastWindowedW, s_lastWindowedH, s_maximized, s_fullscreen };
+    if (!Overlay_Ready())
+    {
+        PersistSizeNow(s_persistSnap);   // no settings UI, nobody else edits g_config
+        return;
+    }
+    s_persistState = 1;
+    // Wait for the render thread; if it does not pick the request up (stalled, or blocked
+    // on this thread), give up rather than race the settings UI. Only the size is lost.
+    for (int i = 0; i < 50 && s_persistState.load() == 1; i++) Sleep(10);
+    int expected = 1;
+    if (s_persistState.compare_exchange_strong(expected, 0))
+    {
+        LOG_WARN("window size not saved (render thread did not respond)");
+        return;
+    }
+    for (int i = 0; i < 300 && s_persistState.load() != 3; i++) Sleep(10);
+}
+
+void Window_ServicePersist()
+{
+    int expected = 1;
+    if (!s_persistState.compare_exchange_strong(expected, 2)) return;
+    PersistSizeNow(s_persistSnap);
+    s_persistState = 3;
 }
 
 void Window_SetMaximized(bool on)

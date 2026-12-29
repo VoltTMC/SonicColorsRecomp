@@ -84,6 +84,17 @@ void Crash_DumpContext(const PPCContext& c)
 }
 
 // ---------------------------------------------------------------- watchdog
+// The watchdog reads guest stacks and thread lists while the game runs, so the values it
+// follows can be stale or garbage. Only follow ones in MEM1/MEM2: a read in the unmapped
+// hole between them faults and the crash handler would end a game that was only stalled.
+static bool GuestWordOk(uint32_t a, uint32_t size = 4)
+{
+    if (a & 3) return false;
+    const bool mem1 = a >= 0x80000000u && a - 0x80000000u <= MEM1_SIZE - size;
+    const bool mem2 = a >= 0x90000000u && a - 0x90000000u <= MEM2_SIZE - size;
+    return mem1 || mem2;
+}
+
 extern uint32_t g_framesPresented;
 extern "C" uint32_t g_cfgFrameRate;
 
@@ -159,6 +170,9 @@ static void WatchdogThread()
             const double gapMs = simSteps > 0.0 ? ((double)gapNs / 1e6) / simSteps : 0.0;
             const double gapCpuMs = simSteps > 0.0 ? ((double)gapCpuNs / 1e6) / simSteps : 0.0;
             const double waitMs = simSteps > 0.0 ? ((double)waitNs / 1e6) / simSteps : 0.0;
+            double spikeWorstMs = 0.0;
+            uint64_t spikeLongN = 0, spikeHitchN = 0;
+            Perf_TakeFrameSpikes(spikeWorstMs, spikeLongN, spikeHitchN);
             uint32_t guestMode = samples[0];
             uintptr_t hostMode = hostPc[0];
             int guestModeN = 0;
@@ -179,7 +193,7 @@ static void WatchdogThread()
                      "unique_mid {:.1f} | mid_poseOk {:.1f} | mid_gx {:.1f} | mid_ms {:.2f} | "
                      "guest_vi_hz {:.2f} | display_refresh_hz {:.0f} | vsync {}{} | "
                      "present {:.2f} ms | GPU blit {:.2f} ms | gx {:.2f} ms | flush {} | "
-                     "gap {:.2f}/{:.2f} ms | wait {:.2f} ms | guest {:08X}x{} host {:x} | draws/xfb {} | RSS {} MiB | "
+                     "gap {:.2f}/{:.2f} ms | worst {:.1f} ms long {} hitch {} | wait {:.2f} ms | guest {:08X}x{} host {:x} | draws/xfb {} | RSS {} MiB | "
                      "audio peak {} underruns {} drops {} repeats {} rate {:.0f} Hz qmin {} ms",
                      tgt,
                      (sim - lastSim) / secs,
@@ -194,7 +208,7 @@ static void WatchdogThread()
                      dispHz,
                      g_videoConfig.vsync ? "on" : "off",
                      Video_AllowTearing() ? "+tear" : "",
-                     Perf_PresentMsSmooth(), Perf_GpuMsSmooth(), gxMs, flushStr, gapMs, gapCpuMs, waitMs,
+                     Perf_PresentMsSmooth(), Perf_GpuMsSmooth(), gxMs, flushStr, gapMs, gapCpuMs, spikeWorstMs, spikeLongN, spikeHitchN, waitMs,
                      guestMode, guestModeN, (unsigned long long)hostMode, Perf_LastXfbDraws(),
                      Platform_ProcessRssMb(),
                      g_audioPeak, g_audioUnderruns, g_audioDrops, g_audioRepeats,
@@ -246,7 +260,7 @@ static void WatchdogThread()
                 const PPCContext& c = g_curThread->ctx;
                 std::string bt;
                 uint32_t fp = c.r[1];
-                for (int i = 0; i < 12 && fp >= 0x80000000 && fp < 0x93600000; i++) { uint32_t nx = Read32(fp); if (nx < 0x80000000 || nx >= 0x93600000) break; bt += std::format("{:08x} ", Read32(nx + 4)); fp = nx; }
+                for (int i = 0; i < 12 && GuestWordOk(fp); i++) { uint32_t nx = Read32(fp); if (!GuestWordOk(nx, 8)) break; bt += std::format("{:08x} ", Read32(nx + 4)); fp = nx; }
                 LOG_INFO("  current fiber: lr={:08x} msr={:08x} r1={:08x} r3={:08x} chain: {}", c.lr, c.msr, c.r[1], c.r[3], bt);
             }
             extern void Crash_DumpThreads();
@@ -285,16 +299,17 @@ void Crash_DumpThreads()
     uint32_t t = Read32(0x800000DC);
     for (int n = 0; t && n < 32; n++)
     {
+        if (!GuestWordOk(t, 0x300)) break;   // last field read is at 0x2FC
         uint16_t state = Read16(t + 0x2C8);
         int32_t prio = (int32_t)Read32(t + 0x2D0);
         uint32_t queue = Read32(t + 0x2DC);
         uint32_t sp = Read32(t + 4);
         std::string bt;
         uint32_t fp = sp;
-        for (int i = 0; i < 10 && fp >= 0x80000000 && fp < 0x81800000; i++)
+        for (int i = 0; i < 10 && GuestWordOk(fp); i++)
         {
             uint32_t next = Read32(fp);
-            if (next < 0x80000000 || next >= 0x81800000) break;
+            if (!GuestWordOk(next, 8)) break;
             bt += std::format("{:08x} ", Read32(next + 4));
             fp = next;
         }
