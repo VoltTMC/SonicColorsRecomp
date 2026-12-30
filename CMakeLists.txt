@@ -1790,16 +1790,17 @@ if(MSVC_FRONTEND)
         target_compile_options(SonicColorsRecomp PRIVATE /wd4611)
     endif()
     # NOICF: identical COMDAT folding can merge recomp thunks and break originals/crash maps.
-    target_link_options(SonicColorsRecomp PRIVATE /STACK:268435456 /SUBSYSTEM:CONSOLE /OPT:NOICF)
+    target_link_options(SonicColorsRecomp PRIVATE /STACK:268435456 /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup /OPT:NOICF)
 endif()
 if(MINGW)
-    set_target_properties(SonicColorsRecomp PROPERTIES WIN32_EXECUTABLE FALSE)
+    set_target_properties(SonicColorsRecomp PROPERTIES WIN32_EXECUTABLE TRUE)
     target_compile_options(SonicColorsRecomp PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h
                            -fno-strict-aliasing -Wno-unused-function -Wno-unused-variable -Wa,-mbig-obj)
     # Large guest fiber stacks; static libgcc/libstdc++ so the zip needs no MinGW DLLs.
-    # -mconsole: force console subsystem (avoid WinMain).
+    # WIN32_EXECUTABLE (-mwindows): no console window next to the game; closing it killed the game.
+    # main() stays the entry point. Platform_Init attaches to a terminal for the printing options.
     # Static libgcc/libstdc++. winpthread may still be dynamic; package_windows_cross.sh ships it.
-    target_link_options(SonicColorsRecomp PRIVATE -mconsole -Wl,--stack,268435456
+    target_link_options(SonicColorsRecomp PRIVATE -Wl,--stack,268435456
                         -static-libgcc -static-libstdc++)
     # Prefer static winpthread when the archive is present (avoids shipping libwinpthread-1.dll).
     if(EXISTS /usr/x86_64-w64-mingw32/lib/libwinpthread.a)
@@ -1832,6 +1833,9 @@ if(LINUX)
     # The generated guest code stays out (it would dominate the link).
     option(SCR_RUNTIME_LTO "ThinLTO for runtime/gx, render, hw and cpu (clang + lld)" ON)
     find_program(SCR_LLD ld.lld)
+    if(SCR_RUNTIME_LTO AND NOT SCR_LLD)
+        message(WARNING "ld.lld not found: building without ThinLTO, slower than a normal build")
+    endif()
     if(SCR_RUNTIME_LTO AND SCR_LLD AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
         set(SCR_LTO_SOURCES ${RUNTIME_SOURCES})
         list(FILTER SCR_LTO_SOURCES INCLUDE REGEX "/runtime/(gx|render|hw|cpu)/")

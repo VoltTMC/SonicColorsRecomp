@@ -24,15 +24,22 @@ fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
-    build-essential clang cmake ninja-build python3 \
+    build-essential clang lld cmake ninja-build python3 \
     curl ca-certificates pkg-config xz-utils file binutils \
     autoconf automake libtool libjson-perl flex bison \
     libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxxf86vm-dev libxtst-dev \
-    libwayland-dev wayland-protocols libxkbcommon-dev libdecor-0-dev \
+    libwayland-dev libegl-dev wayland-protocols libxkbcommon-dev libdecor-0-dev \
     libpulse-dev libasound2-dev libdbus-1-dev libudev-dev libdrm-dev libgbm-dev libvulkan-dev
 
 online=OFF; [ "${SCR_ALLOW_ONLINE:-0}" = 1 ] && online=ON   # development packages only
-cmake --preset linux-v3 -DSCR_ONLINE=$online
+# --fresh: never reuse an answer an older container left in CMakeCache.txt
+cmake --fresh --preset linux-v3 -DSCR_ONLINE=$online
+# Both switch themselves off quietly when a package is missing: v0.5.8 shipped without them
+# although the development build has them.
+grep -q '^SCR_LLD:FILEPATH=/' build/linux-v3/CMakeCache.txt \
+    || { echo "error: ld.lld not found, ThinLTO would be off" >&2; exit 1; }
+grep -rqs --include=SDL_build_config.h '^#define SDL_VIDEO_DRIVER_WAYLAND 1' build/linux-v3/_deps/sdl3-build \
+    || { echo "error: SDL was configured without Wayland" >&2; exit 1; }
 cmake --build --preset linux-v3 --target SonicColorsRecomp music_asset
 
 exe=/src/out-deck/SonicColorsRecomp

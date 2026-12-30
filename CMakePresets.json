@@ -52,8 +52,8 @@
             "description": "AVX2 build for Steam Deck. Configure on glibc 2.39 (tools/build_linux_v3.sh). A CachyOS host still links its AVX-512 Scrt1.o.",
             "inherits": "linux-clang",
             "cacheVariables": {
-                "CMAKE_C_FLAGS": "-march=x86-64-v3",
-                "CMAKE_CXX_FLAGS": "-march=x86-64-v3",
+                "CMAKE_C_FLAGS": "-march=x86-64-v3 -ffp-contract=off",
+                "CMAKE_CXX_FLAGS": "-march=x86-64-v3 -ffp-contract=off",
                 "SCR_OUT_DIR": "${sourceDir}/out-deck",
                 "SCR_ONLINE": "OFF"
             }

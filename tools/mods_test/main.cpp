@@ -26,6 +26,8 @@
 
 #include <nlohmann/json.hpp>
 
+void Perf_NoteDiscRead(const char*, size_t) {}   // disc.cpp reports to runtime/perf.cpp, not linked here
+
 #include <archive.h>
 #include <archive_entry.h>
 

@@ -13,8 +13,29 @@ namespace fs = std::filesystem;
 void Gamepad_StopRumble();
 
 // ---------------------------------------------------------------- process
-void Platform_Init(int, char**)
+// The game is a window program without a console. The options that print something use the
+// terminal they were started from; a redirected or piped stdout already works. Playing never
+// attaches: closing that terminal would end the game.
+static void AttachTerminalForPrintingOptions(int argc, char** argv)
 {
+    static const char* kPrints[] = { "-h", "--help", "-V", "--version", "--check-updates", "--download-update",
+                                     "--list-audio-devices", "--list-gamepads", "--verify-data", "--verify-data-quick",
+                                     "--save-diagnostics", "--prepare", "--precompile-shaders", "--check-shader-cache" };
+    if (GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) != FILE_TYPE_UNKNOWN) return;
+    for (int i = 1; i < argc; i++)
+        for (const char* p : kPrints)
+            if (!std::strcmp(argv[i], p))
+            {
+                if (!AttachConsole(ATTACH_PARENT_PROCESS)) return;
+                (void)freopen("CONOUT$", "w", stdout);
+                (void)freopen("CONOUT$", "w", stderr);
+                return;
+            }
+}
+
+void Platform_Init(int argc, char** argv)
+{
+    AttachTerminalForPrintingOptions(argc, argv);
     // Per-monitor DPI so the window and ImGui framebuffer scale correctly on high-DPI displays.
 #ifndef DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
     using DPI_AWARENESS_CONTEXT = HANDLE;
