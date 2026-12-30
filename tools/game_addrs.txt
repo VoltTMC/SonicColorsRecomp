@@ -124,8 +124,7 @@ WPADGetInfoAsync             func 803A1770  # SEL
 WPADControlMotor             func 803A1990  # SEL
 WPADEnableMotor              func 803A1A60  # SEL
 WPADIsMotorEnabled           func 803A1AA0  # SEL
-# ControlDpd: (chan, cmd, cb); caller at 803A13CC passes cmd=0, cb=803A1300 (size 0x1E8)
-WPADControlDpd               func 803A1AE0
+# 803A1AE0 (chan, cmd, cb) is not ControlDpd: its only caller is WPADDisconnect (803A13CC), which is HLE.
 # Read: KPAD moves chan→r3, status*→r4 then bl; body memcpy's into status
 WPADRead                     func 803A1D80
 WPADIsSpeakerEnabled         func 803A21A0  # SEL
@@ -133,6 +132,11 @@ WPADControlSpeaker           func 803A21F0  # SEL
 WPADGetSpeakerVolume         func 803A37F0  # SEL
 WPADCanSendStreamData        func 803A39C0  # SEL
 WPADSendStreamData           func 803A3A50  # SEL
+# DPD (IR camera): KPAD's sampling callback calls both at 803B94A0 / 803B9534 (chan, mode 0/1/3, cb=803B8F30).
+# The mode is WPADCB+0x910, the enabled flag WPADCB+0x838. Un-hooked, ControlDpd writes through the
+# WPAD control block that the HLE WPADInit never sets up: the HOME Menu crashed there (issue 29).
+WPADIsDpdEnabled             func 803A3CA0
+WPADControlDpd               func 803A3D30
 # KPADReadCore: fn_803B7F70 — polls GetStatus/Probe; size 0x808
 KPADReadCore                 func 803B7F70
 

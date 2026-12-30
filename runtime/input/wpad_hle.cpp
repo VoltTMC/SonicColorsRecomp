@@ -285,8 +285,8 @@ PPC_OVERRIDE(WPADGetDataFormat)
 {
     ctx.r[3] = s_chan[ctx.r[3] & 3].dataFormat;
 }
-// BOOL WPADIsDpdEnabled(s32 chan) — address not yet proven for SNCP8P; HLE body kept for when mapped.
-PPC_OVERRIDE_TODO(WPADIsDpdEnabled)
+// BOOL WPADIsDpdEnabled(s32 chan)
+PPC_OVERRIDE(WPADIsDpdEnabled)
 {
     ctx.r[3] = s_chan[ctx.r[3] & 3].dpd ? 1 : 0;
 }

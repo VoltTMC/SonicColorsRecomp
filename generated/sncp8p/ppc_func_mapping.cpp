@@ -38585,13 +38585,14 @@ static const PPCFunc Originals[] = {
 	fn_803A1990_impl,   // WPADControlMotor
 	fn_803A1A60_impl,   // WPADEnableMotor
 	fn_803A1AA0_impl,   // WPADIsMotorEnabled
-	fn_803A1AE0_impl,   // WPADControlDpd
 	fn_803A1D80_impl,   // WPADRead
 	fn_803A21A0_impl,   // WPADIsSpeakerEnabled
 	fn_803A21F0_impl,   // WPADControlSpeaker
 	fn_803A37F0_impl,   // WPADGetSpeakerVolume
 	fn_803A39C0_impl,   // WPADCanSendStreamData
 	fn_803A3A50_impl,   // WPADSendStreamData
+	fn_803A3CA0_impl,   // WPADIsDpdEnabled
+	fn_803A3D30_impl,   // WPADControlDpd
 	fn_803B7F70_impl,   // KPADReadCore
 	fn_80357660_impl,   // PADRead
 	fn_8038AAA0_impl,   // SIGetType
@@ -38693,6 +38694,6 @@ static const uint32_t Deltas[] = {
 
 // last three: the HOME menu module recompiled at its boot-time link address (tools/rso.py),
 // text begin, end and FNV-1a hash; used only once the module in memory matches
-extern const PPCRegionCode Code = { "SNCP8P", 0, FuncMappings, Originals, 167, Deltas, 0, 0, 0 };
+extern const PPCRegionCode Code = { "SNCP8P", 0, FuncMappings, Originals, 168, Deltas, 0, 0, 0 };
 
 }   // namespace sncp8p

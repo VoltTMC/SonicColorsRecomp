@@ -116,6 +116,7 @@ WPADGetRadioSensitivity
 WPADGetSpeakerVolume
 WPADGetStatus
 WPADInit
+WPADIsDpdEnabled
 WPADIsMotorEnabled
 WPADIsSpeakerEnabled
 WPADProbe
