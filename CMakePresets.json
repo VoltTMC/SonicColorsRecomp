@@ -43,7 +43,7 @@
             "displayName": "Linux (clang)",
             "description": "clang; SDL3, dxvk-native and vkd3d-shader are downloaded (docs/linux.md)",
             "inherits": "base",
-            "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++" },
+            "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++", "SCR_ONLINE": "ON" },
             "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
         },
         {
@@ -54,7 +54,8 @@
             "cacheVariables": {
                 "CMAKE_C_FLAGS": "-march=x86-64-v3",
                 "CMAKE_CXX_FLAGS": "-march=x86-64-v3",
-                "SCR_OUT_DIR": "${sourceDir}/out-deck"
+                "SCR_OUT_DIR": "${sourceDir}/out-deck",
+                "SCR_ONLINE": "OFF"
             }
         },
         {
@@ -65,9 +66,17 @@
             "toolchainFile": "${sourceDir}/cmake/toolchains/mingw-w64-x86_64.cmake",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-                "SCR_OUT_DIR": "${sourceDir}/out-windows"
+                "SCR_OUT_DIR": "${sourceDir}/out-windows",
+                "SCR_ONLINE": "OFF"
             },
             "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
+        },
+        {
+            "name": "windows-mingw-dev",
+            "displayName": "Windows (MinGW-w64 cross, development)",
+            "description": "windows-mingw plus online multiplayer; output in out-windows-dev/",
+            "inherits": "windows-mingw",
+            "cacheVariables": { "SCR_OUT_DIR": "${sourceDir}/out-windows-dev", "SCR_ONLINE": "ON" }
         },
         {
             "name": "windows-mingw-debug",
@@ -89,6 +98,7 @@
         { "name": "linux-clang", "configurePreset": "linux-clang" },
         { "name": "linux-v3", "configurePreset": "linux-v3" },
         { "name": "windows-mingw", "configurePreset": "windows-mingw" },
+        { "name": "windows-mingw-dev", "configurePreset": "windows-mingw-dev" },
         { "name": "windows-mingw-debug", "configurePreset": "windows-mingw-debug" }
     ]
 }

@@ -2,6 +2,7 @@
 /build/
 /out/
 /out-windows/
+/out-windows-dev/
 /dist/
 compile_commands.json
 .ninja_*

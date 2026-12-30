@@ -329,14 +329,16 @@ int main(int argc, char** argv)
     }
     std::string root = Platform_UserDir().string();   // the exe directory on Windows
     {
-        // Two copies on one PC (netplay testing): SCR_NET_NAME gives each its own log.
         std::string logName = "SonicColorsRecomp";
+#ifdef SCR_ONLINE
+        // Two copies on one PC (netplay testing): SCR_NET_NAME gives each its own log.
         if (const char* nn = std::getenv("SCR_NET_NAME"); nn && nn[0])
         {
             logName += '-';
             for (const char* c = nn; *c && logName.size() < 48; c++)
                 logName += std::isalnum((unsigned char)*c) ? *c : '_';
         }
+#endif
         Log_Open((root + "/" + logName + ".log").c_str());
     }
     Config_Load(root + "/config.ini");

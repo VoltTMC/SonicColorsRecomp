@@ -523,6 +523,7 @@ void AudioTab(SettingsHost host)
     Setting(host, "remote_speaker");
 }
 
+#ifdef SCR_ONLINE
 void OnlineTab(SettingsHost host)
 {
     Config& c = g_config;
@@ -685,6 +686,7 @@ void OnlineTab(SettingsHost host)
     if (host == SettingsHost::InGame)
         ImGui::TextDisabled("Multiplayer settings take effect the next time the game starts.");
 }
+#endif
 
 void SystemTab(SettingsHost host)
 {
@@ -1327,7 +1329,11 @@ void SettingsUI_Draw(SettingsHost host)
     if (ImGui::BeginTabBar("settings"))
     {
         struct Tab { const char* name; void (*draw)(SettingsHost); };
-        static const Tab tabs[] = { { "Video", VideoTab }, { "Input", InputTab }, { "Audio", AudioTab }, { "System", SystemTab }, { "Online", OnlineTab } };
+        static const Tab tabs[] = { { "Video", VideoTab }, { "Input", InputTab }, { "Audio", AudioTab }, { "System", SystemTab },
+#ifdef SCR_ONLINE
+                                    { "Online", OnlineTab },
+#endif
+        };
         // test aid: SCR_UI_SHOT_SUBTAB=<tab name> (legacy BKR_*) opens that tab first
         static const char* shotTab = EnvGet("SCR_UI_SHOT_SUBTAB", "BKR_UI_SHOT_SUBTAB");
         static int shotFrames = 0;

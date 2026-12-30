@@ -21,6 +21,12 @@ stage() {   # stage <AppDir>: everything except the shader cache
     local appdir=$1
     local exe=$out/$APP bin=$1/usr/bin lic=$1/usr/share/licenses/$APP
     [ -x "$exe" ] || { echo "build first (cmake --build --preset linux-clang)"; exit 1; }
+    # Online multiplayer is for development builds only (CMake SCR_ONLINE). SCR_ALLOW_ONLINE=1
+    # packages one anyway, to share a development build.
+    if [ "${SCR_ALLOW_ONLINE:-0}" != 1 ] && grep -aq SCR_NET_MODE "$exe"; then
+        echo "error: $exe has online multiplayer; release packages must be built with SCR_ONLINE=OFF" >&2
+        exit 1
+    fi
     rm -rf "$appdir"
     mkdir -p "$bin/shadercache" "$lic" "$appdir/usr/share/applications" "$appdir/usr/share/icons/hicolor/scalable/apps"
     cp "$exe" "$bin/"

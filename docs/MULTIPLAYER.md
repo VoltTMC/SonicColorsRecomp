@@ -1,5 +1,8 @@
 # Multiplayer guide
 
+> **Development builds only.** Release downloads do not include online play for now. Build with
+> a development preset (`linux-clang` or `windows-mingw-dev`) or pass `-DSCR_ONLINE=ON` to CMake.
+
 Play Sonic Colors alongside friends. Everyone runs their own game, and you see each other as
 Sonics in the same stage, each in their own colour. Nobody can affect anyone else's game; you
 only see each other.

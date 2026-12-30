@@ -7,12 +7,17 @@
 // and only player state is exchanged; nothing is written back into the game).
 //
 // One game hosts (UDP, relays every client's state to the others), the rest join it.
+// Development builds only (CMake SCR_ONLINE): without it netplay_off.cpp replaces the rest and
+// the calls below do nothing.
+//
 // Settings: config.ini [Netplay] (mode = off | host | join, address, port, name), each
 // overridable for a second copy on the same PC with SCR_NET_MODE / SCR_NET_ADDR /
 // SCR_NET_PORT / SCR_NET_NAME.
 
 // Guest thread: a verified player-shell pointer was seen this frame (PlayerGetPos etc.).
 enum class NetShellSource { GetPosPtr, GetPos, GetWorldMtx, BoostTick, BoostEnter, Count };
+
+#ifdef SCR_ONLINE
 void Netplay_NotePlayerShell(uint32_t shellEa, NetShellSource src);
 // Guest thread, once per sim frame (Perf_OnGuestFrameEnd): reads the local player state.
 void Netplay_OnSimFrameEnd();
@@ -43,3 +48,10 @@ struct NetScreenMarker
 std::vector<NetScreenMarker> Netplay_ScreenMarkers(float rx, float ry, float rw, float rh);
 // Text for the on-screen netplay panel (render thread).
 std::vector<std::string> Netplay_OverlayLines();
+
+#else
+inline void Netplay_NotePlayerShell(uint32_t, NetShellSource) {}
+inline void Netplay_OnSimFrameEnd() {}
+inline void Netplay_OnCalcWorld(uint32_t) {}
+inline void Netplay_OnXfWrite(uint32_t, uint32_t) {}
+#endif

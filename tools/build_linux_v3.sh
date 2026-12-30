@@ -16,6 +16,7 @@ if [[ "${1:-}" != "--inside" ]]; then
     else echo "podman or docker is required" >&2; exit 1; fi
     exec "$runtime" run --rm --network=host \
         -e SCR_VERSION="${SCR_VERSION:-}" \
+        -e SCR_ALLOW_ONLINE="${SCR_ALLOW_ONLINE:-0}" \
         -v "$root":/src -w /src \
         ubuntu:24.04 bash /src/tools/build_linux_v3.sh --inside
 fi
@@ -30,7 +31,8 @@ apt-get install -y --no-install-recommends \
     libwayland-dev wayland-protocols libxkbcommon-dev libdecor-0-dev \
     libpulse-dev libasound2-dev libdbus-1-dev libudev-dev libdrm-dev libgbm-dev libvulkan-dev
 
-cmake --preset linux-v3
+online=OFF; [ "${SCR_ALLOW_ONLINE:-0}" = 1 ] && online=ON   # development packages only
+cmake --preset linux-v3 -DSCR_ONLINE=$online
 cmake --build --preset linux-v3 --target SonicColorsRecomp music_asset
 
 exe=/src/out-deck/SonicColorsRecomp

@@ -557,6 +557,7 @@ void Overlay_BuildFrame(float w, float h)
         ImGui::End();
     }
 
+#ifdef SCR_ONLINE
     if (Netplay_Enabled() && !s_open)
     {
         // Other players' markers, drawn over the game image.
@@ -609,6 +610,7 @@ void Overlay_BuildFrame(float w, float h)
         }
         ImGui::End();
     }
+#endif
 
     if (showHints && !s_open)
     {

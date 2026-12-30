@@ -41,6 +41,10 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "" FORCE)
 endif()
 
+# SCR_ONLINE: online multiplayer (runtime/net/netplay*). Development builds only for now: off
+# unless a development preset turns it on, and the packaging scripts refuse a build that has it.
+option(SCR_ONLINE "Build online multiplayer (development builds only)" OFF)
+
 # SCR_CALL_COUNTS: instrumented build counting calls to every game function, for
 # frame-rate analysis with TAS scripts (docs/tas.md); the exe is SonicColorsRecomp_counts.
 option(SCR_CALL_COUNTS "Count calls to every recompiled function" OFF)
@@ -1698,6 +1702,9 @@ endif()
 # shared code, plus one platform's implementation of runtime/platform/*.h
 file(GLOB_RECURSE RUNTIME_SOURCES CONFIGURE_DEPENDS runtime/*.cpp)
 list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/(install|platform)/")
+if(NOT SCR_ONLINE)
+    list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/net/netplay(_puppet)?[.]cpp$")
+endif()
 if(WIN32)
     file(GLOB PLATFORM_SOURCES CONFIGURE_DEPENDS runtime/platform/win32/*.cpp)
 else()
@@ -1708,6 +1715,9 @@ list(APPEND RUNTIME_SOURCES ${PLATFORM_SOURCES})
 list(APPEND RUNTIME_SOURCES runtime/platform/run_process.cpp)
 list(APPEND RUNTIME_SOURCES runtime/platform/sdl_gamepad.cpp)
 add_executable(SonicColorsRecomp ${RUNTIME_SOURCES})
+if(SCR_ONLINE)
+    target_compile_definitions(SonicColorsRecomp PRIVATE SCR_ONLINE)
+endif()
 target_include_directories(SonicColorsRecomp PRIVATE runtime runtime/cpu generated)
 if(TARGET vulkan_headers OR DEFINED vulkan_headers_SOURCE_DIR)
     target_include_directories(SonicColorsRecomp PRIVATE ${vulkan_headers_SOURCE_DIR}/include)

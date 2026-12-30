@@ -1,5 +1,9 @@
 # Netplay — player-state sync (proof of concept)
 
+Development builds only: CMake `SCR_ONLINE` (off by default, on in the `linux-clang` and
+`windows-mingw-dev` presets). The packaging scripts refuse a build that has it unless
+`SCR_ALLOW_ONLINE=1`.
+
 SMOO-style: each player runs their own game and only **player state** goes over the
 network. Nothing received is written into the game yet, and other players are not drawn
 in the world. They appear only in a text panel at the top right.
