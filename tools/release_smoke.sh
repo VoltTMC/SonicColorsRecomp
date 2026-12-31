@@ -1,7 +1,7 @@
 #!/bin/bash
 # Release gate: runs a packaged build the way a new player gets it (no config.ini, no saves,
 # default settings) and fails on what v0.5.8 shipped with. Run it on every package BEFORE
-# publishing. About 110 s; opens three game windows.
+# publishing. About 120 s; opens three game windows.
 #
 #   tools/release_smoke.sh dist/SonicColorsRecomp-vX-linux-x86_64.AppImage
 #   tools/release_smoke.sh dist/SonicColorsRecomp-vX-windows-x86_64.zip      (needs wine)
@@ -56,7 +56,15 @@ run() {   # run <name> <seconds> <input script>
     env -i "${envs[@]}" timeout "$2" "${cmd[@]}" --skip-launcher --no-vsync --nobox --data "$data" \
         --input-script "$3" >"$work/$1.log" 2>&1
     echo $? >"$work/$1.exit"
-    [ $windows = 0 ] || env -i "${envs[@]}" wineserver -k 2>/dev/null
+    if [ $windows = 1 ]; then
+        # A restart on Windows is a new process, and the old one exits with 0: the new one must
+        # still be running a while later. (On Linux the process replaces itself.)
+        if [ "$1" = reset ] && [ "$(cat "$work/$1.exit")" = 0 ]; then
+            sleep 15
+            ps -eo args | grep -F "$(basename "$work")\\reset\\" | grep -qF 'SonicColorsRecomp.exe' && touch "$work/reset.again"
+        fi
+        env -i "${envs[@]}" wineserver -k 2>/dev/null
+    fi
 }
 
 echo "0.5 0.1 NONE" >"$work/idle.txt"
@@ -66,12 +74,12 @@ echo '62.0 0.15 HOME' >>"$work/home.txt"
 cp "$work/home.txt" "$work/reset.txt"
 click() { printf '%s 0.7 PX=%s+PY=%s\n%s 0.15 A+PX=%s+PY=%s\n%s 0.9 PX=%s+PY=%s\n' "$1" "$4" "$5" "$2" "$4" "$5" "$3" "$4" "$5"; }
 { click 64.0 64.7 64.85 .5 .87      # Wii Remote Settings
-  click 66.5 67.2 67.35 .615 .6     # Reconnect: the menu searches for about 20 s
-  printf '93.0 0.15 HOME\n96.0 0.15 HOME\n'; } >>"$work/home.txt"   # back, close
+  click 66.5 67.2 67.35 .615 .6     # Reconnect: the menu takes no input for up to 30 s
+  printf '100.0 0.15 HOME\n104.0 0.15 HOME\n'; } >>"$work/home.txt"   # back, close
 { click 64.0 64.7 64.85 .74 .49     # Reset
   click 67.0 67.7 67.85 .354 .75; } >>"$work/reset.txt"               # Yes
 (run movie 60 "$work/idle.txt") &
-(run home 108 "$work/home.txt") &
+(run home 116 "$work/home.txt") &
 (run reset 84 "$work/reset.txt") &
 wait
 
@@ -83,6 +91,7 @@ else ok "movie: decoder blocked only $starved ms of every second"; fi
 
 for n in movie home reset; do
     code=$(cat "$work/$n.exit")
+    [ $n = reset ] && [ -f "$work/reset.again" ] && code=124
     if [ "$code" != 124 ] || grep -qE 'host exception|FATAL|watchdog stall' "$work/$n.log"; then
         bad "$n run: crashed, hung or quit early (exit $code)"
         grep -m4 -E 'host exception|in guest function|FATAL|watchdog stall|^\[E\]' "$work/$n.log" | sed 's/^/        /'
@@ -101,7 +110,7 @@ if [ "${draws:-0}" -gt 1500 ]; then ok "stage reached ($draws draws in a frame)"
 else bad "stage not reached (at most ${draws:-0} draws in a frame)"; fi
 
 if grep -q 'game requested reset: restarting' "$work/reset.log" &&
-   { [ $windows = 1 ] || [ "$(grep -c 'WPAD: init' "$work/reset.log")" -ge 2 ]; }; then ok "HOME Menu: Reset restarts the game"
+   { [ -f "$work/reset.again" ] || [ "$(grep -c 'WPAD: init' "$work/reset.log")" -ge 2 ]; }; then ok "HOME Menu: Reset restarts the game"
 else bad "HOME Menu: Reset does not restart the game"; fi
 
 if ! grep -aq SCR_NET_MODE "$main"; then bad "online play is missing from the package"
