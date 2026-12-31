@@ -136,6 +136,12 @@ WPADSendStreamData           func 803A3A50  # SEL
 # The mode is WPADCB+0x910, the enabled flag WPADCB+0x838. Un-hooked, ControlDpd writes through the
 # WPAD control block that the HLE WPADInit never sets up: the HOME Menu crashed there (issue 29).
 WPADIsDpdEnabled             func 803A3CA0
+# HOME Menu > Wii Remote Settings > Reconnect (hbm_moduleD.rso imports; addresses from sonic2010.sel)
+WPADStartFastSimpleSync      func 803A00D0
+WPADStopSimpleSync           func 803A00E0
+WPADSetSimpleSyncCallback    func 803A00F0
+# __OSReboot(resetCode, bootDol): only OSRestart (80341990, HOME Menu > Reset) calls it
+OSReboot                     func 80341520
 WPADControlDpd               func 803A3D30
 # KPADReadCore: fn_803B7F70 — polls GetStatus/Probe; size 0x808
 KPADReadCore                 func 803B7F70

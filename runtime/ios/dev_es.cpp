@@ -4,18 +4,27 @@
 #include "../kernel/memory.h"
 #include "../log.h"
 #include "../region.h"
+#include "../game_addrs.h"
 #include "../platform/platform.h"
 
 #include <vector>
 
 // The console is leaving the game: "Wii Menu" from the HOME menu (ES_LaunchTitle)
-// or power off simply quit; "Reset" (STM hot reset) restarts the executable.
+// or power off simply quit; "Reset" (OSReboot below, STM hot reset) restarts the executable,
+// past the launcher: the player asked for the title screen.
 [[noreturn]] static void LeaveGame(bool restart)
 {
     LOG_INFO("{}", restart ? "game requested reset: restarting" : "game requested exit");
-    if (restart) Platform_Restart(false, false);
+    if (restart) Platform_Restart(true, true);
     { void Gamepad_StopRumble(); Gamepad_StopRumble(); }
     Platform_ExitProcess(0);
+}
+
+// Reloads the game through the disc's apploader, which does not exist here: it failed with
+// "Disc error occurred!" and returned to the Wii Menu, so "Reset" closed the game.
+PPC_OVERRIDE(OSReboot)
+{
+    LeaveGame(true);
 }
 
 

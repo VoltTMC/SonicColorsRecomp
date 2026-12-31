@@ -60,6 +60,12 @@ struct PendingCb
 };
 std::deque<PendingCb> s_pending;
 
+// "Reconnect" in the HOME Menu: a real console searches for remotes for a while and then
+// reports how many it found. The menu waits for that report without a way out.
+constexpr uint64_t kSyncSeconds = 3;   // time to press a button on controllers 2-4
+uint32_t s_syncCb = 0;
+uint64_t s_syncDueTb = 0;              // 0: not searching
+
 // Remote 1 is always present (keyboard works without a pad); 2-4 follow the controllers.
 // Like real remotes, 2-4 stay off after the game disconnects them (it does so for the
 // extra remotes in single-player menus) until a button on that controller is pressed.
@@ -125,8 +131,16 @@ void WPAD_Pump(PPCContext& ctx, uint8_t* base)
         if (p.speakerChan >= 0 && p.speakerOn >= 0) s_chan[p.speakerChan].speaker = p.speakerOn != 0;
         if (p.func) CallGuest(ctx, base, p.func, p.r3, p.r4);
     }
-    // Real Wii Remotes report at ~200 Hz; deliver the samples that are due.
     uint64_t now = Timebase_Now();
+    if (s_syncDueTb && now >= s_syncDueTb)
+    {
+        s_syncDueTb = 0;
+        uint32_t found = 0;
+        for (int c = 0; c < 4; c++) found += Connected(c) ? 1 : 0;
+        LOG_INFO("WPAD: reconnect finished, {} controller(s)", found);
+        if (s_syncCb) CallGuest(ctx, base, s_syncCb, 1 /* done */, found);
+    }
+    // Real Wii Remotes report at ~200 Hz; deliver the samples that are due.
     uint64_t period = TB_FREQ / 200;
     for (int c = 0; c < 4; c++)
     {
@@ -289,6 +303,28 @@ PPC_OVERRIDE(WPADGetDataFormat)
 PPC_OVERRIDE(WPADIsDpdEnabled)
 {
     ctx.r[3] = s_chan[ctx.r[3] & 3].dpd ? 1 : 0;
+}
+
+// WPADSimpleSyncCallback WPADSetSimpleSyncCallback(WPADSimpleSyncCallback cb): returns the old one
+PPC_OVERRIDE(WPADSetSimpleSyncCallback)
+{
+    const uint32_t old = s_syncCb;
+    s_syncCb = ctx.r[3];
+    ctx.r[3] = old;
+}
+
+// BOOL WPADStartFastSimpleSync(void)
+PPC_OVERRIDE(WPADStartFastSimpleSync)
+{
+    if (!s_syncDueTb) s_syncDueTb = Timebase_Now() + kSyncSeconds * TB_FREQ;
+    ctx.r[3] = 1;
+}
+
+// BOOL WPADStopSimpleSync(void): the search ends early and still reports
+PPC_OVERRIDE(WPADStopSimpleSync)
+{
+    if (s_syncDueTb) s_syncDueTb = Timebase_Now();
+    ctx.r[3] = 1;
 }
 
 // s32 WPADDisconnect(s32 chan)

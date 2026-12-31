@@ -57,6 +57,7 @@ OSFatal
 OSInitContext
 OSLoadContext
 OSPanic
+OSReboot
 OSReport
 OSResumeThread
 OSSaveContext
@@ -126,4 +127,7 @@ WPADSetConnectCallback
 WPADSetDataFormat
 WPADSetExtensionCallback
 WPADSetSamplingCallback
+WPADSetSimpleSyncCallback
+WPADStartFastSimpleSync
+WPADStopSimpleSync
 sprintf
