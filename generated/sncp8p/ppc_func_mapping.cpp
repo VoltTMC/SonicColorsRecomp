@@ -38567,6 +38567,7 @@ static const PPCFunc Originals[] = {
 	fn_805B07D0_impl,   // DrawResMdlDirectly
 	nullptr,   // CalcViewCpu
 	nullptr,   // EnvelopeWorld
+	fn_805BA4B0_impl,   // ScnMdlSimpleDtor
 	fn_803C6920_impl,   // CModelImplCreateWrap
 	nullptr,   // CModelImplCreate
 	fn_80379820_impl,   // sprintf
@@ -38698,6 +38699,6 @@ static const uint32_t Deltas[] = {
 
 // last three: the HOME menu module recompiled at its boot-time link address (tools/rso.py),
 // text begin, end and FNV-1a hash; used only once the module in memory matches
-extern const PPCRegionCode Code = { "SNCP8P", 0, FuncMappings, Originals, 172, Deltas, 0, 0, 0 };
+extern const PPCRegionCode Code = { "SNCP8P", 0, FuncMappings, Originals, 173, Deltas, 0, 0, 0 };
 
 }   // namespace sncp8p

@@ -296,3 +296,12 @@ Second audit (2026-12-22):
 
 - Wisp forms, and models that are separate from Sonic's body (if any).
 - IPv6, any security or authentication beyond the packet magic.
+
+## Deleted models
+
+The spin ball (`chr_homing_SD`) and its effect (`eff_sonic_ya_m_spinattack`) are created and
+deleted with every spin, without a new body or stage. Draw arguments cached from them point into
+the model itself (the replacement is ScnMdl +0x144), so they must go when the model does:
+`ScnMdlSimpleDtor` (fn_805BA4B0, runs for every nw4r model) calls `ForgetModel`. Before that, a
+player still spinning after your own effect was deleted could crash your game (v0.5.9 and older).
+Until the game makes the model again, puppets draw it from its ResMdl.

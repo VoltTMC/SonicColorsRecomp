@@ -98,6 +98,7 @@ PlayerRayCast
 PlayerWispCancel
 SIGetType
 ScnMdlSimpleCalcWorld
+ScnMdlSimpleDtor
 SelectThread
 SendMessage
 StateMachineChange

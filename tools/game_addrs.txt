@@ -94,6 +94,9 @@ DrawResMdlDirectly           func 805B07D0
 #   Called by the runtime, not overridden.
 CalcViewCpu                  func 805AE000
 EnvelopeWorld                func 805AF500
+# Netplay puppets: nw4r ScnMdlSimple destructor (r3=this, r4=delete flag). ScnMdl's own
+#   destructor (805BCF50) calls it, so it runs for every model the game deletes.
+ScnMdlSimpleDtor             func 805BA4B0
 # A3j: ViewA/B/C (805AE820/805AE340/805AE000) and G3dProc are NOT hooked —
 #   PPC_OVERRIDE late-faults (guest EA 818000a8). Provenance via CalcWorld this
 #   fields (+0xF4 ViewPos, +0xF8 ViewNrm, +0xFC ViewEnv) + A3h palette join.

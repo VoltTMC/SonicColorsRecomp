@@ -716,6 +716,7 @@ constexpr int kMaxVirtualScansPerFrame = 4;
 std::vector<uint32_t> s_resFiles;
 std::vector<uint32_t> s_resFileFrom;        // ResMdls already checked for their file
 std::atomic<uint32_t> s_virtualDraws{ 0 };
+std::atomic<uint32_t> s_forgotten{ 0 };     // cached draws dropped because the game deleted the model
 
 bool ReadCStr(uint32_t a, std::string& out)
 {
@@ -858,6 +859,29 @@ void ResetModelCaches()
     s_sceneSlots.clear();
     s_calcedLast.clear();
     s_playerMdls.clear();
+}
+
+// The game is deleting this model: forget every address into it. The spin ball and its effect
+// are created and deleted with each spin, without a new body or stage, so ResetModelCaches
+// does not cover them. A crash came from that: the other player was still spinning after our
+// own effect was deleted, and the puppet was drawn with the freed model's replacement.
+// Its puppet copies are drawn from the ResMdl (VirtualMdl) until the game makes the model again.
+void ForgetModel(uint32_t scn)
+{
+    std::erase_if(s_calls, [&](const auto& kv) {
+        if (kv.second.scn != scn) return false;
+        s_replSnaps.erase((uint32_t)(kv.first >> 8));
+        s_forgotten.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    });
+    std::erase_if(s_mdlByKey, [&](const auto& kv) { return kv.second.scn == scn; });
+    std::erase_if(s_sceneSlots, [&](const auto& kv) { return kv.second.scn == scn; });
+    std::erase_if(s_playerMdls, [&](const PlayerMdl& m) { return m.scn == scn; });
+    std::erase_if(s_cands, [&](const Cand& c) { return c.scn == scn; });
+    std::erase_if(s_drawLog, [&](const auto& d) { return d.first == scn; });
+    std::erase(s_calcedLast, scn);
+    s_loggedMdls.erase(scn);
+    if (s_sonicScn == scn) s_sonicScn = 0;
 }
 
 // Cached-call entries for a virtual model (scn 0), one per pass it has, so anchors draw it.
@@ -1414,12 +1438,12 @@ std::string NetPuppet_DebugLine()
     std::lock_guard lk(s_failMu);
     return std::format("puppets: {} ({} with bones){} · drawn {} last frame · my bones {} · player models {} · "
                        "their draws {} / hook {} · CalcView {} · view: entry-0 error {:.3f}, bones disagree {}, "
-                       "entry-0 fallbacks {} · material-snapshot draws {} · not-drawn-here draws {} · body builds: bones {} / rigid {} (why {}) · skin pass NodeMix {:08x} "
+                       "entry-0 fallbacks {} · material-snapshot draws {} · not-drawn-here draws {} · deleted-model draws dropped {} · body builds: bones {} / rigid {} (why {}) · skin pass NodeMix {:08x} "
                        "moved {:.3f}{}{}",
                        s_puppetCount.load(), s_remoteBones.load(), s_ghost ? " · ghost on" : "",
                        s_drawsLastFrame.load(), s_boneCount.load(), s_playerMdlCount.load(), s_sonicDrawCalls.load(),
                        s_hookCalls.load(), s_calcViewCalls.load(), s_viewEntry0Err.load(), s_viewDisagree.load(),
-                       s_viewFromEntry0.load(), s_snapDraws.load(), s_virtualDraws.load(), s_boneBuilds.load(), s_rigidBodyBuilds.load(), s_rigidWhy.load(),
+                       s_viewFromEntry0.load(), s_snapDraws.load(), s_virtualDraws.load(), s_forgotten.load(), s_boneBuilds.load(), s_rigidBodyBuilds.load(), s_rigidWhy.load(),
                        s_envNodeMix.load(), s_envMoved.load(), s_lastFail.empty() ? "" : " · last failure: ",
                        s_lastFail);
 }
@@ -1492,6 +1516,13 @@ void DrawPuppets(PPCContext& ctx, uint8_t* base, uint8_t pass, uint32_t curKey, 
             if (!b)
             {
                 if (isBody) s_bodyDiag.noBuild++;
+                continue;
+            }
+            // Last line of defence: a replacement or vis array outside guest RAM would crash
+            // the game's draw.
+            if (const uint32_t r = ci->second.r9; r && (!GuestOk(r + kReplSize) || (Read32(r + 4) && !ReplVis(r))))
+            {
+                Fail("bad replacement");
                 continue;
             }
             if (isBody) { s_bodyDiag.drawn++; if (!curKey) s_bodyDiag.drawnAtScene++; }
@@ -1722,4 +1753,11 @@ PPC_OVERRIDE(DrawResMdlDirectly)
         DrawPuppets(ctx, base, pass, calced ? m.key : 0,
                     std::find(s_companionKeys.begin(), s_companionKeys.end(), m.key) != s_companionKeys.end());
     for (int i = 0; i < 8; i++) ctx.r[3 + i] = saved[i];
+}
+
+// nw4r ScnMdlSimple destructor: runs for every model the game deletes, before it is freed.
+PPC_OVERRIDE(ScnMdlSimpleDtor)
+{
+    if (s_enabled && ctx.r[3]) ForgetModel(ctx.r[3]);
+    PPC_ORIGINAL(ScnMdlSimpleDtor);
 }
