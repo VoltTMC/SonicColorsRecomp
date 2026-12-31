@@ -314,7 +314,7 @@ struct Puppet
     NetBonePose bones;     // shown this frame: interpolated
     NetBonePose prev, latest;   // the two newest bone updates
     int64_t arrivalMs = 0;      // when `latest` arrived
-    float intervalMs = 33.3f;   // measured gap between updates
+    float intervalMs = 16.7f;   // measured gap between updates
     float lastTarget[3]{};      // the previous update's position, and the typical move per
     float stepAvg = 0;          // update: a far bigger jump is a respawn or teleport
     bool fresh = true;
@@ -1356,7 +1356,7 @@ void NetPuppet_OnFrame(uint32_t sonicScn, uint32_t bodyEa, const NetPuppetTarget
     }
 
     std::erase_if(s_puppets, [&](const auto& kv) { return !want.count(kv.first); });
-    const float a = 1.0f - std::exp(-dt / 50.0f);   // ~50 ms smoothing over 30 Hz updates
+    const float a = 1.0f - std::exp(-dt / 30.0f);   // ~30 ms smoothing over 60 Hz updates
     uint32_t withBones = 0;
     for (auto& [id, t] : want)
     {

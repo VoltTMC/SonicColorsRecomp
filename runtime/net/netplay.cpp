@@ -79,7 +79,8 @@ constexpr uint8_t kRejectPassword = 1;
 constexpr uint8_t kRejectFull = 2;
 constexpr size_t kMaxClients = 8;   // players besides the host (= puppets drawn, 8)
 constexpr uint8_t kFlagPlayerValid = 1;
-constexpr int kSendHz = 30;
+constexpr int kSendHz = 60;            // at most; never more than one update per game frame
+constexpr int64_t kKeepAliveMs = 100;  // while the game makes no new frames (loading)
 constexpr int64_t kTimeoutMs = 5000;
 constexpr uint64_t kShellStaleFrames = 60;   // no player hook for this long → not in a stage
 
@@ -527,8 +528,10 @@ void NetThread()
     std::vector<Client> clients;
     std::vector<Client> rejects;   // refused addresses (rate-limits the reject replies)
     uint32_t seq = 0;
-    const int64_t sendEveryMs = 1000 / kSendHz;
-    int64_t nextSend = NowMs();
+    const double sendEveryMs = 1000.0 / kSendHz;
+    double nextSend = (double)NowMs();
+    uint32_t sentFrame = 0;   // the game frame last sent, and when
+    int64_t sentMs = 0;
 
     auto sendTo = [&](const StatePkt& p, const sockaddr_in& to) {
         sendto(sock, (const char*)&p, (int)sizeof(p), 0, (const sockaddr*)&to, sizeof(to));
@@ -537,7 +540,7 @@ void NetThread()
     for (;;)
     {
         // Wait for a packet or the next send slot.
-        const int64_t waitMs = std::max<int64_t>(0, nextSend - NowMs());
+        const int64_t waitMs = std::max<int64_t>(0, (int64_t)std::ceil(nextSend - (double)NowMs()));
 #ifdef _WIN32
         WSAPOLLFD pfd{ sock, POLLRDNORM, 0 };
         WSAPoll(&pfd, 1, (int)waitMs);
@@ -741,9 +744,18 @@ void NetThread()
         }
 
         // Send our own state.
-        if (now >= nextSend)
+        if ((double)now >= nextSend)
         {
-            nextSend = std::max(nextSend + sendEveryMs, now - sendEveryMs);
+            {
+                // The same frame twice would show as a stutter: look again shortly instead.
+                std::lock_guard lk(s_mu);
+                if (s_haveLocal && s_local.simFrame == sentFrame && now - sentMs < kKeepAliveMs)
+                {
+                    nextSend = (double)now + 2;
+                    continue;
+                }
+            }
+            nextSend = std::max(nextSend + sendEveryMs, (double)now);
             StatePkt p{};
             static PosePkt pose[(kNetMaxBones + kBonesPerPacket - 1) / kBonesPerPacket];
             int poseParts = 0;
@@ -761,6 +773,8 @@ void NetThread()
             }
             if (have)
             {
+                sentFrame = p.simFrame;
+                sentMs = now;
                 p.seq = ++seq;
                 for (int i = 0; i < poseParts; i++) pose[i].seq = seq;
                 models.seq = seq;

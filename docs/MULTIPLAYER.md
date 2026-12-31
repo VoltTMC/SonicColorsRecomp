@@ -110,6 +110,13 @@ as Host address. No port forwarding or public IP is needed.
 The netplay panel at the top of the screen shows whether you're hosting or connected, and
 lists the other players with their stage and distance.
 
+## Upload speed
+
+The game sends up to 60 updates a second, about 1 Mbit/s for each player you send to. Joiners
+upload only to the host. The host also passes everyone's updates on, so it needs far more:
+about 1 Mbit/s of upload for 2 players, 10 for 4, and 70 for a full session of 9. If other players stutter
+or drop out, let the person with the fastest upload host, or play with fewer people.
+
 ## Privacy
 
 Players connect directly to the host, so the host and the joiners see each other's IP

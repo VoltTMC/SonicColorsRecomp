@@ -10,7 +10,7 @@ in the world. They appear only in a text panel at the top right.
 
 Code: [`runtime/net/netplay.cpp`](../runtime/net/netplay.cpp).
 
-## What is sent (30×/s, UDP, 108-byte state packet, protocol v7)
+## What is sent (up to 60×/s, once per game frame, UDP, 108-byte state packet, protocol v7)
 
 | Field | Source |
 |-------|--------|
@@ -179,7 +179,7 @@ Code: [`runtime/net/netplay_puppet.cpp`](../runtime/net/netplay_puppet.cpp).
   each puppet draw sets its own bits and restores the local ones afterwards. Without that,
   the ghost's body vanished when you balled up, and showed a stale pose when it did. The log
   prints `[NET] body visible nodes: a -> b` on changes (first 20).
-- Both are sent at 30 Hz and relayed by the host like state packets.
+- Both are sent with each state packet (up to 60 Hz) and relayed by the host like state packets.
 - **Rebuild:** for each puppet model, copy the local World palette.
   - Body with bones: replace each bone entry with `W_puppet · bone`.
   - Other models: carry the palette rigidly, `W_puppet · rel · World[0]⁻¹ · World`, so the
@@ -206,7 +206,7 @@ Code: [`runtime/net/netplay_puppet.cpp`](../runtime/net/netplay_puppet.cpp).
     - It has no animation (the ball doesn't spin), until this game draws the model itself;
       from then on it uses the real draw arguments.
     - The panel counts "not-drawn-here draws"; the log names each one once.
-  - Bones update at 30 Hz with no interpolation yet; position is smoothed (~50 ms).
+  - Bones update at up to 60 Hz; position is smoothed (~30 ms).
 - **Smoothing:** bone updates carry their send sequence. Each puppet shows the previous update
   blending into the latest over the measured gap between updates (one update of delay), so
   the animation is continuous at any frame rate. Model roots (drawnRel) blend the same way.
