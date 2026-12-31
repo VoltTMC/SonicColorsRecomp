@@ -535,7 +535,14 @@ void OnlineTab(SettingsHost host)
     auto finished = [&] {
         if (ImGui::IsItemDeactivatedAfterEdit()) Changed(host, true);
     };
-    ImGui::SeparatorText("Multiplayer");
+    ImGui::SeparatorText("Multiplayer (experimental)");
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, 0.55f, 0.35f, 1.f));
+    ImGui::TextWrapped("Heavily experimental and unfinished. It can crash or freeze the game, or draw things wrongly, "
+                       "and you lose anything the game has not saved yet. Leave it off for normal play.");
+    ImGui::PopStyleColor();
+    Check(host, "Turn on experimental online play", c.netExperimental, true,
+          "Off: the game never uses the network for online play. Players who connect see each other's IP address.");
+    if (!c.netExperimental) return;
     ImGui::TextDisabled("Play alongside friends in their own games: you see each other as Sonics in the same stage.");
 
     static const char* const kModes[] = { "off", "host", "join" };
@@ -1331,7 +1338,7 @@ void SettingsUI_Draw(SettingsHost host)
         struct Tab { const char* name; void (*draw)(SettingsHost); };
         static const Tab tabs[] = { { "Video", VideoTab }, { "Input", InputTab }, { "Audio", AudioTab }, { "System", SystemTab },
 #ifdef SCR_ONLINE
-                                    { "Online", OnlineTab },
+                                    { "Online (experimental)", OnlineTab },
 #endif
         };
         // test aid: SCR_UI_SHOT_SUBTAB=<tab name> (legacy BKR_*) opens that tab first

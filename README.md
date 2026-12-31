@@ -25,7 +25,7 @@ You must own the game. No disc image or assets are shipped in this repository or
 2. Install a build from [Releases](https://github.com/VoltTMC/SonicColorsRecomp/releases), or use [RecompLauncher](https://recomplauncher.com) (Easy Setup picks your disc and extracts game data).
 3. Or run the built-in launcher and choose **Install from disc image…**.
 
-**Multiplayer (development builds only):** play alongside friends, each in your own game and seeing each other in the same stage. It is still being worked on, so release downloads leave it out. To try it, build from source with a development preset (`linux-clang` or `windows-mingw-dev`); see the [multiplayer guide](docs/MULTIPLAYER.md).
+**Multiplayer (heavily experimental):** play alongside friends, each in your own game and seeing each other in the same stage. It is unfinished and **can crash or freeze the game**, so it is off until you turn it on in **Settings → Online (experimental)**. See the [multiplayer guide](docs/MULTIPLAYER.md).
 
 ## Play a build (no compile)
 

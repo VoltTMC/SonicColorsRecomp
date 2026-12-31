@@ -11,7 +11,7 @@
 #         2. the HOME Menu opens in a stage without a crash (issue 29), its Reconnect button comes
 #            back and the stage goes on after closing it; its Reset button restarts the game
 #         3. the stage is reached, with no crash, hang or early exit
-#         4. online multiplayer is not in the package
+#         4. online play is in the package but stays off until the player turns it on
 #         5. no local branch holds a commit missing from HEAD (backup/* is ignored; set
 #            SCR_ALLOW_UNMERGED=1 after looking at the list)
 # Needs a desktop session and the game's data (SCR_DATA, default game/SNCP8P).
@@ -104,8 +104,9 @@ if grep -q 'game requested reset: restarting' "$work/reset.log" &&
    { [ $windows = 1 ] || [ "$(grep -c 'WPAD: init' "$work/reset.log")" -ge 2 ]; }; then ok "HOME Menu: Reset restarts the game"
 else bad "HOME Menu: Reset does not restart the game"; fi
 
-if grep -aq SCR_NET_MODE "$main"; then bad "online multiplayer is in the package"
-else ok "no online multiplayer"; fi
+if ! grep -aq SCR_NET_MODE "$main"; then bad "online play is missing from the package"
+elif grep -q '\[NET\]' "$work"/{movie,home,reset}.log; then bad "online play started without being turned on"
+else ok "online play is included and off by default"; fi
 
 unmerged=""
 while read -r b; do

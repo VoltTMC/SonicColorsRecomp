@@ -89,6 +89,7 @@ struct Config
     bool movieModsEnabled = true;
     std::string movieModsDir;   // empty: <user>/movie
     // [Netplay] online player-state sync (runtime/net/netplay.h); env SCR_NET_* overrides
+    bool netExperimental = false;  // the player turned the experimental online play on
     std::string netMode = "off";   // off | host | join
     std::string netAddress;        // join: host name or IP (optionally host:port)
     int netPort = 27020;           // UDP port to host on / join

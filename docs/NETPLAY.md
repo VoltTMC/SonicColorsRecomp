@@ -1,8 +1,8 @@
 # Netplay — player-state sync (proof of concept)
 
-Development builds only: CMake `SCR_ONLINE` (off by default, on in the `linux-clang` and
-`windows-mingw-dev` presets). The packaging scripts refuse a build that has it unless
-`SCR_ALLOW_ONLINE=1`.
+Experimental: every build has it (CMake `SCR_ONLINE`, on by default), and it does nothing until
+the player turns it on (`[Netplay] enabled = 1`, or `SCR_NET_MODE` in the environment). `mode`
+alone, for example from an older `config.ini`, does not start it.
 
 SMOO-style: each player runs their own game and only **player state** goes over the
 network. Nothing received is written into the game yet, and other players are not drawn
@@ -52,6 +52,8 @@ screen. With an automatic colour, your own Sonic stays blue.
 
 ```ini
 [Netplay]
+; experimental online play: 0 (default) or 1
+enabled = 1
 ; mode: off | host | join (client works too)
 mode = host
 ; address (join only): host name or IP, optionally host:port

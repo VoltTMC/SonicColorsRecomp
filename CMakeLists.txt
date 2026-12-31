@@ -41,9 +41,9 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "" FORCE)
 endif()
 
-# SCR_ONLINE: online multiplayer (runtime/net/netplay*). Development builds only for now: off
-# unless a development preset turns it on, and the packaging scripts refuse a build that has it.
-option(SCR_ONLINE "Build online multiplayer (development builds only)" OFF)
+# SCR_ONLINE: online multiplayer (runtime/net/netplay*). Experimental: every build has it,
+# and it does nothing until the player turns it on in Settings.
+option(SCR_ONLINE "Build online multiplayer (experimental, off in the game by default)" ON)
 
 # SCR_CALL_COUNTS: instrumented build counting calls to every game function, for
 # frame-rate analysis with TAS scripts (docs/tas.md); the exe is SonicColorsRecomp_counts.

@@ -8,7 +8,8 @@
             "binaryDir": "${sourceDir}/build/${presetName}",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-                "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+                "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+                "SCR_ONLINE": "ON"
             }
         },
         {
@@ -43,7 +44,7 @@
             "displayName": "Linux (clang)",
             "description": "clang; SDL3, dxvk-native and vkd3d-shader are downloaded (docs/linux.md)",
             "inherits": "base",
-            "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++", "SCR_ONLINE": "ON" },
+            "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++" },
             "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
         },
         {
@@ -54,8 +55,7 @@
             "cacheVariables": {
                 "CMAKE_C_FLAGS": "-march=x86-64-v3 -ffp-contract=off",
                 "CMAKE_CXX_FLAGS": "-march=x86-64-v3 -ffp-contract=off",
-                "SCR_OUT_DIR": "${sourceDir}/out-deck",
-                "SCR_ONLINE": "OFF"
+                "SCR_OUT_DIR": "${sourceDir}/out-deck"
             }
         },
         {
@@ -66,17 +66,16 @@
             "toolchainFile": "${sourceDir}/cmake/toolchains/mingw-w64-x86_64.cmake",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-                "SCR_OUT_DIR": "${sourceDir}/out-windows",
-                "SCR_ONLINE": "OFF"
+                "SCR_OUT_DIR": "${sourceDir}/out-windows"
             },
             "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
         },
         {
             "name": "windows-mingw-dev",
             "displayName": "Windows (MinGW-w64 cross, development)",
-            "description": "windows-mingw plus online multiplayer; output in out-windows-dev/",
+            "description": "windows-mingw with its output in out-windows-dev/",
             "inherits": "windows-mingw",
-            "cacheVariables": { "SCR_OUT_DIR": "${sourceDir}/out-windows-dev", "SCR_ONLINE": "ON" }
+            "cacheVariables": { "SCR_OUT_DIR": "${sourceDir}/out-windows-dev" }
         },
         {
             "name": "windows-mingw-debug",

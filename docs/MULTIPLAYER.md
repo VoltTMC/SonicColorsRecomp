@@ -1,7 +1,7 @@
 # Multiplayer guide
 
-> **Development builds only.** Release downloads do not include online play for now. Build with
-> a development preset (`linux-clang` or `windows-mingw-dev`) or pass `-DSCR_ONLINE=ON` to CMake.
+> **Heavily experimental.** Online play is unfinished. It can crash or freeze the game, or draw
+> things wrongly, and you lose anything the game has not saved yet. It is off until you turn it on.
 
 Play Sonic Colors alongside friends. Everyone runs their own game, and you see each other as
 Sonics in the same stage, each in their own colour. Nobody can affect anyone else's game; you
@@ -12,7 +12,8 @@ other.
 
 ## Settings
 
-Open **Settings → Online**, in the launcher or in the in-game menu. In-game changes apply the
+Open **Settings → Online (experimental)** and tick **Turn on experimental online play**. The
+other settings appear once it is on. You can do this in the launcher or in the in-game menu. In-game changes apply the
 next time the game starts.
 
 | Setting | What it does |

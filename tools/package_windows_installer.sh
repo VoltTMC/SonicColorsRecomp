@@ -24,12 +24,6 @@ version_numeric=$(echo "$version" | sed -E 's/[^0-9.].*$//;s/\.$//')
 APP=SonicColorsRecomp
 exe=$out/$APP.exe
 [ -f "$exe" ] || { echo "build first: cmake --preset windows-mingw && cmake --build --preset windows-mingw"; exit 1; }
-# Online multiplayer is for development builds only (CMake SCR_ONLINE). SCR_ALLOW_ONLINE=1
-# packages one anyway, to share a development build.
-if [ "${SCR_ALLOW_ONLINE:-0}" != 1 ] && grep -aq SCR_NET_MODE "$exe"; then
-    echo "error: $exe has online multiplayer; release packages must be built with SCR_ONLINE=OFF" >&2
-    exit 1
-fi
 
 stage=$root/dist/$APP-install
 rm -rf "$stage"

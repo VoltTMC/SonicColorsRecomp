@@ -126,6 +126,18 @@ int main()
     Config_Load(tmp.string());
     CHECK(g_config.hostFpsCap == -1);
 
+    // Experimental online play: off for a new player and for an older file that has only a mode.
+    CHECK(!Config{}.netExperimental);
+    { std::ofstream(tmp) << "[Netplay]\nmode = host\n"; }
+    g_config = Config{};
+    Config_Load(tmp.string());
+    CHECK(g_config.netMode == "host" && !g_config.netExperimental);
+    g_config.netExperimental = true;
+    CHECK(Config_Save());
+    g_config = Config{};
+    Config_Load(tmp.string());
+    CHECK(g_config.netMode == "host" && g_config.netExperimental);
+
     g_config.stickDeadzone = 0.10f;
     g_config.stickDeadzoneRight = 0.40f;
     g_config.triggerDeadzone = 0.05f;

@@ -175,13 +175,15 @@ std::string Config_Text(const Config& c)
 #else
     // No online play in this build: keep settings made by a development build, add none.
     const Config def;
-    const bool netSection = c.netMode != def.netMode || c.netAddress != def.netAddress || c.netPort != def.netPort ||
+    const bool netSection = c.netExperimental || c.netMode != def.netMode || c.netAddress != def.netAddress || c.netPort != def.netPort ||
                             c.netName != def.netName || c.netPassword != def.netPassword || c.netColor != def.netColor;
 #endif
     if (netSection)
     {
         s += "\n[Netplay]\n";
-        s += "; online player-state sync (proof of concept). mode = off, host or join.\n";
+        s += "; EXPERIMENTAL online play: it can crash or freeze the game. Nothing below counts while enabled = 0.\n";
+        s += std::format("enabled = {}\n", Bool(c.netExperimental));
+        s += "; mode = off, host or join.\n";
         s += "; host: others join this PC on UDP <port>. join: address = host name or IP of the host.\n";
         s += std::format("mode = {}\naddress = {}\nport = {}\nname = {}\n", c.netMode, c.netAddress, c.netPort, c.netName);
         s += "; optional: only players with the same password can join (not encryption).\n";
@@ -847,7 +849,8 @@ void Config_Load(const std::string& path)
         }
         else if (section == "netplay")
         {
-            if (key == "mode") c.netMode = val;
+            if (key == "enabled") c.netExperimental = ParseBool(val);
+            else if (key == "mode") c.netMode = val;
             else if (key == "address") c.netAddress = Utf8Prefix(val, 120);
             else if (key == "port") c.netPort = std::clamp(atoi(val.c_str()), 1, 65535);
             else if (key == "name") c.netName = Utf8Prefix(val, 15);

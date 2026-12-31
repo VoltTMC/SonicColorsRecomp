@@ -234,7 +234,7 @@ bool s_markSelf = false;   // SCR_NET_MARK_SELF=1: also mark the local player (a
 void ResolveSettings()
 {
     std::call_once(s_cfgOnce, [] {
-        std::string m = EnvOr("SCR_NET_MODE", g_config.netMode);
+        std::string m = EnvOr("SCR_NET_MODE", g_config.netExperimental ? g_config.netMode : "off");
         for (auto& ch : m) ch = (char)std::tolower((unsigned char)ch);
         s_mode = m == "host" ? Mode::Host : (m == "join" || m == "client") ? Mode::Join : Mode::Off;
         if (s_mode == Mode::Off && !m.empty() && m != "off")
@@ -279,6 +279,7 @@ void ResolveSettings()
             LOG_WARN("[NET] join mode needs an address (config.ini [Netplay] address or SCR_NET_ADDR); netplay off");
             s_mode = Mode::Off;
         }
+        if (s_mode != Mode::Off) LOG_WARN("[NET] EXPERIMENTAL online play is on ({})", m);
     });
 }
 
@@ -404,6 +405,21 @@ std::string FixedStr(const char (&src)[16])
     return std::string(src, strnlen(src, sizeof(src)));
 }
 
+// Text from other players ends up in the log and on screen: one line, no control characters.
+void CleanText(char (&s)[16])
+{
+    s[15] = 0;
+    for (char& c : s)
+        if (c && ((unsigned char)c < 0x20 || c == 0x7F)) c = '?';
+}
+
+// An address for the log, which players post publicly: only the first half of it.
+std::string LogAddr(const sockaddr_in& a)
+{
+    const uint32_t ip = ntohl(a.sin_addr.s_addr);
+    return std::format("{}.{}.x.x", ip >> 24, ip >> 16 & 0xFF);
+}
+
 // Received pose checks: finite, a position inside any level, a rotation of unit-sized rows.
 bool PoseSane(const StatePkt& p)
 {
@@ -491,7 +507,7 @@ void NetThread()
         if (getaddrinfo(s_hostName.c_str(), nullptr, &hints, &res) != 0 || !res)
         {
             SetStatus(std::format("can't resolve '{}'", s_hostName));
-            LOG_WARN("[NET] can't resolve host '{}'", s_hostName);
+            LOG_WARN("[NET] can't resolve the host address");
             CloseSock(sock);
             return;
         }
@@ -505,7 +521,7 @@ void NetThread()
             s_hostLabel = std::format("{}:{}", ip, s_port);
             s_status = "connecting to " + s_hostLabel;
         }
-        LOG_INFO("[NET] joining {}:{} as '{}' (id {:08x})", ip, s_port, s_name, s_playerId);
+        LOG_INFO("[NET] joining {}:{} as '{}' (id {:08x})", LogAddr(hostAddr), s_port, s_name, s_playerId);
     }
 
     std::vector<Client> clients;
@@ -548,10 +564,8 @@ void NetThread()
                 std::lock_guard lk(s_mu);
                 if (version != s_otherVersion || now - s_otherVersionMs > 60000)
                 {
-                    char ip[INET_ADDRSTRLEN]{};
-                    inet_ntop(AF_INET, &from.sin_addr, ip, sizeof(ip));
                     LOG_WARN("[NET] {} uses a different version of the game (netplay protocol {}, this build {}); "
-                             "ignored. Everyone needs the same build.", ip, version, kProtoVersion);
+                             "ignored. Everyone needs the same build.", LogAddr(from), version, kProtoVersion);
                 }
                 s_otherVersion = version;
                 s_otherVersionMs = now;
@@ -592,6 +606,7 @@ void NetThread()
                     if (type != kPktState || n != (int)sizeof(StatePkt)) continue;
                     StatePkt j{};
                     std::memcpy(&j, raw, sizeof(j));
+                    CleanText(j.name);
                     const bool idTaken = j.playerId == s_playerId ||
                                          std::any_of(clients.begin(), clients.end(),
                                                      [&](const Client& c) { return c.playerId == j.playerId; });
@@ -600,8 +615,6 @@ void NetThread()
                                            : clients.size() >= kMaxClients ? kRejectFull : 0;
                     if (reason)
                     {
-                        char ip[INET_ADDRSTRLEN]{};
-                        inet_ntop(AF_INET, &from.sin_addr, ip, sizeof(ip));
                         bool told = false;
                         for (auto& rj : rejects)
                             if (SameAddr(rj.addr, from))
@@ -616,7 +629,7 @@ void NetThread()
                             {
                                 if (rejects.size() >= 64) rejects.erase(rejects.begin());
                                 rejects.push_back({ from, 0, now });
-                                LOG_INFO("[NET] refused {}:{} ('{}'): {}", ip, ntohs(from.sin_port), FixedStr(j.name),
+                                LOG_INFO("[NET] refused {}:{} ('{}'): {}", LogAddr(from), ntohs(from.sin_port), FixedStr(j.name),
                                          RejectText(reason));
                             }
                             RejectPkt rp{};
@@ -630,9 +643,7 @@ void NetThread()
                     }
                     clients.push_back({ from, j.playerId, now });
                     std::erase_if(rejects, [&](const Client& c) { return SameAddr(c.addr, from); });
-                    char ip[INET_ADDRSTRLEN]{};
-                    inet_ntop(AF_INET, &from.sin_addr, ip, sizeof(ip));
-                    LOG_INFO("[NET] client {}:{} joined ('{}', id {:08x})", ip, ntohs(from.sin_port), FixedStr(j.name),
+                    LOG_INFO("[NET] client {}:{} joined ('{}', id {:08x})", LogAddr(from), ntohs(from.sin_port), FixedStr(j.name),
                              j.playerId);
                     cl = &clients.back();
                 }
@@ -645,12 +656,14 @@ void NetThread()
                 if (n != (int)sizeof(p)) continue;
                 std::memcpy(&p, raw, sizeof(p));
                 if (p.playerId == s_playerId) continue;
-                p.name[15] = 0;
-                p.stage[15] = 0;
+                CleanText(p.name);
+                CleanText(p.stage);
                 // Senders only mark finite poses valid; anything else is a hostile or broken
                 // peer, and one NaN would stick in the puppet's smoothing.
                 if ((p.flags & kFlagPlayerValid) && !PoseSane(p)) p.flags &= (uint8_t)~kFlagPlayerValid;
                 std::lock_guard lk(s_mu);
+                // A host can relay at most kMaxClients players: more ids are a hostile one.
+                if (s_remotes.size() >= kMaxClients && !s_remotes.count(p.playerId)) continue;
                 Remote& r = s_remotes[p.playerId];
                 if (r.received && p.seq > r.pkt.seq + 1) r.lost += p.seq - r.pkt.seq - 1;
                 if (!r.received || p.seq > r.pkt.seq || p.seq + 1000 < r.pkt.seq)   // drop reordered
@@ -1155,7 +1168,7 @@ std::vector<std::string> Netplay_OverlayLines()
     const int64_t now = NowMs();
     std::lock_guard lk(s_mu);
     if (s_mode == Mode::Host)
-        out.push_back(std::format("Netplay: {} · {} client(s)", s_status, s_clientCount));
+        out.push_back(std::format("Netplay: {} · {} player(s) joined", s_status, s_clientCount));
     else if (s_hostLabel.empty())
         out.push_back(std::format("Netplay: {}", s_status));   // a setup error
     else if (s_rejected && now - s_rejectedMs < kTimeoutMs)
@@ -1167,7 +1180,8 @@ std::vector<std::string> Netplay_OverlayLines()
         out.push_back(std::format("Netplay: lost the host {} (no answer for {} s)", s_hostLabel,
                                   (now - s_hostHeardMs) / 1000));
     else
-        out.push_back(std::format("Netplay: connected to {}", s_hostLabel));
+        out.push_back(std::string("Netplay: connected to the host"));
+    out.push_back("Experimental: the game may crash");
     if (s_otherVersionMs && now - s_otherVersionMs < 10000)
         out.push_back(std::format("A player with a different version of the game is trying to connect "
                                   "(netplay {}, yours {}): everyone needs the same build.",

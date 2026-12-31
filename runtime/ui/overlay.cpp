@@ -605,6 +605,7 @@ void Overlay_BuildFrame(float w, float h)
             for (size_t i = 0; i < lines.size(); i++)
             {
                 if (i == 0) ImGui::TextDisabled("%s", lines[i].c_str());
+                else if (i == 1) ImGui::TextColored(ImVec4(1.f, 0.55f, 0.35f, 1.f), "%s", lines[i].c_str());
                 else ImGui::TextUnformatted(lines[i].c_str());
             }
         }

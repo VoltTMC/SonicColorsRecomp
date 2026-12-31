@@ -7,11 +7,11 @@
 // and only player state is exchanged; nothing is written back into the game).
 //
 // One game hosts (UDP, relays every client's state to the others), the rest join it.
-// Development builds only (CMake SCR_ONLINE): without it netplay_off.cpp replaces the rest and
-// the calls below do nothing.
+// Experimental: off until the player turns it on (config.ini [Netplay] enabled). In a build
+// without it (CMake SCR_ONLINE=OFF) netplay_off.cpp replaces the rest and the calls below do nothing.
 //
-// Settings: config.ini [Netplay] (mode = off | host | join, address, port, name), each
-// overridable for a second copy on the same PC with SCR_NET_MODE / SCR_NET_ADDR /
+// Settings: config.ini [Netplay] (enabled, mode = off | host | join, address, port, name);
+// setting SCR_NET_MODE counts as turning it on. All but enabled are overridable for a second copy on the same PC with SCR_NET_MODE / SCR_NET_ADDR /
 // SCR_NET_PORT / SCR_NET_NAME.
 
 // Guest thread: a verified player-shell pointer was seen this frame (PlayerGetPos etc.).
